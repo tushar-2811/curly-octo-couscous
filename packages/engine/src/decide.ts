@@ -10,6 +10,8 @@ export interface Decision {
   needs: Need[];
   /** Post a short "Looking into it…" first, because the answer needs slow lookups. */
   ackFirst: boolean;
+  /** A request to change Jira tickets: plan and make the changes, then reply. */
+  actOnJira?: boolean;
 }
 
 export interface DecisionPolicy {
@@ -76,6 +78,16 @@ export function decide(
     case 'feedback':
       return decision('reply', 'Feedback on earlier work; acknowledging it', ['memory']);
     case 'work_request':
+      // Ticket work it can do itself now: comment, move, take the ticket.
+      if (c.references.jira_keys.length > 0 || c.needs.includes('jira')) {
+        return {
+          action: 'reply',
+          reasons: ['A request about a Jira ticket: making the change and confirming it'],
+          needs: [...new Set<Need>(['jira', ...c.needs])],
+          ackFirst: true,
+          actOnJira: true,
+        };
+      }
       return decision(
         'acknowledge',
         'A work request: acknowledged and recorded (doing the work comes in Phase 3)',

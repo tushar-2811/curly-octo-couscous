@@ -236,6 +236,99 @@ describe.skipIf(!url)('processing messages', () => {
     expect(result.replies[0]!.sources).toHaveLength(1);
   });
 
+  it('does ticket work it is asked for, then confirms it with @mentions', async () => {
+    const ticket = {
+      key: 'PF-77',
+      url: 'https://example.atlassian.net/browse/PF-77',
+      type: 'Story',
+      summary: 'Snapshot widget',
+      status: 'To Do',
+      statusCategory: 'To Do',
+      assignee: null,
+      reporter: 'Mia',
+      assigneeAccount: null,
+      reporterAccount: { accountId: 'acc-mia', displayName: 'Mia' },
+      commenters: [],
+      priority: null,
+      created: null,
+      updated: null,
+      due: null,
+      labels: [],
+      parent: null,
+      sprint: null,
+      description: '',
+      comments: [],
+    };
+    const done: string[] = [];
+    const jira = {
+      site: 'example.atlassian.net',
+      allows: () => true,
+      getIssue: async () => ticket,
+      searchText: async () => [],
+    };
+    const jiraWriter = {
+      allows: () => true,
+      myself: async () => ({ accountId: 'acc-nova', displayName: 'Nova', email: null }),
+      findUser: async () => null,
+      transitions: async () => [{ id: '21', name: 'Start', to: 'In Progress' }],
+      transition: async (key: string) => void done.push(`move ${key}`),
+      comment: async (key: string) => {
+        done.push(`comment ${key}`);
+        return { id: 'c' };
+      },
+      assign: async (key: string) => void done.push(`assign ${key}`),
+    };
+    const { message } = await receive({
+      source: 'google_chat',
+      body: 'Nova, can you pick up PF-77 and let Mia know?',
+      mentions: [`nova@${domain}`],
+    });
+    llm.next.push(
+      answer({
+        intent: 'work_request',
+        needs: ['jira'],
+        references: { jira_keys: ['PF-77'], repos: [], people: [], urls: [] },
+      }),
+      {
+        act: true,
+        confidence: 0.9,
+        reason: 'Pick it up',
+        actions: [
+          { kind: 'assign_to_me', key: 'PF-77', comment: '', mention: [], to_status: '' },
+          {
+            kind: 'comment',
+            key: 'PF-77',
+            comment: 'Picked this up.',
+            mention: ['Mia'],
+            to_status: '',
+          },
+        ],
+      },
+    );
+    llm.replies.push({
+      reply: 'Done, I took PF-77 and told @Mia.',
+      answered: 'yes',
+      used_sources: [],
+    });
+    const before = llm.requests.length;
+    const result = await processMessage(
+      { db, llm, jira, jiraWriter, logger: silent },
+      ctx.orgId,
+      message.id,
+    );
+    expect(result.decision.action).toBe('reply');
+    expect(done).toEqual(['assign PF-77', 'comment PF-77']);
+    const prompt = llm.requests[before + 2]!.input;
+    expect(prompt).toContain(
+      'Jira changes you made just now: assigned PF-77 to yourself; commented on PF-77, mentioning Mia.',
+    );
+    expect(prompt).toContain('People you can @mention: Mia');
+    const reply = result.replies.find((r) => r.kind === 'reply')!;
+    // In a shared space it mentions the sender; Mia is the sender here, already mentioned.
+    expect(reply.body).toBe('Done, I took PF-77 and told @Mia.');
+    expect(reply.mentions).toEqual([{ name: 'Mia', email: `mia@${domain}`, chat_user: null }]);
+  });
+
   it('answers ticket questions from Jira', async () => {
     const jira = {
       site: 'example.atlassian.net',
@@ -258,6 +351,9 @@ describe.skipIf(!url)('processing messages', () => {
         sprint: null,
         description: '',
         comments: [],
+        assigneeAccount: null,
+        reporterAccount: null,
+        commenters: [],
       }),
       searchText: async () => [],
     };
@@ -324,7 +420,7 @@ describe.skipIf(!url)('processing messages', () => {
     expect(result.facts.in_my_thread).toBe(true);
     const classifierPrompt = llm.requests.at(-2)!.input;
     expect(classifierPrompt).toContain('Mia: who is working on PF-7614?');
-    expect(classifierPrompt).toContain('Nova: PF-7614 is assigned to Chirag.');
+    expect(classifierPrompt).toContain('Nova: @Mia PF-7614 is assigned to Chirag.');
     expect(asked.at(-1)).toBe('PF-7614');
     expect(llm.requests.at(-1)!.input).toContain('PF-7614 was mentioned just before');
   });

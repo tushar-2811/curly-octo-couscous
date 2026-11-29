@@ -11,6 +11,10 @@ export interface JiraEvidence {
   notes: string[];
   /** Jira is configured and answered. */
   available: boolean;
+  /** The tickets themselves (for @mentions and actions). */
+  issues: JiraIssue[];
+  /** True when the tickets came from a text search rather than a key: never act on those. */
+  searched: boolean;
 }
 
 /** Words that say nothing about which ticket is meant. */
@@ -82,10 +86,12 @@ export async function jiraEvidence(
   }
   const keys = named.length > 0 ? named : fromContext;
   if (!jira) {
-    return { items: [], notes: [], available: false };
+    return { items: [], notes: [], available: false, issues: [], searched: false };
   }
-  if (keys.length === 0 && !input.needed) return { items: [], notes: [], available: true };
-  if (fromContext.length > 0 && !input.needed) return { items: [], notes: [], available: true };
+  if (keys.length === 0 && !input.needed)
+    return { items: [], notes: [], available: true, issues: [], searched: false };
+  if (fromContext.length > 0 && !input.needed)
+    return { items: [], notes: [], available: true, issues: [], searched: false };
 
   const started = performance.now();
   const notes: string[] = [];
@@ -134,7 +140,13 @@ export async function jiraEvidence(
       },
       'jira looked up',
     );
-    return { items: issues.map(toEvidence), notes, available: true };
+    return {
+      items: issues.map(toEvidence),
+      notes,
+      available: true,
+      issues,
+      searched: keys.length === 0,
+    };
   } catch (err) {
     const code = err instanceof JiraError ? err.code : 'unknown';
     input.logger.error({ err, code, keys }, 'jira lookup failed');
@@ -142,6 +154,8 @@ export async function jiraEvidence(
       items: [],
       notes: [`Jira could not be reached just now (${code}), so ticket details are unknown.`],
       available: true,
+      issues: [],
+      searched: false,
     };
   }
 }

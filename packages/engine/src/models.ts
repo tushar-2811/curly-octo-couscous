@@ -1,5 +1,5 @@
 import { VoyageEmbedder, type Embedder } from './embeddings';
-import { JiraCloudClient, type JiraReader } from './jira';
+import { JiraCloudClient, type JiraReader, type JiraWriter } from './jira';
 import { OpenAiLlm, type StructuredLlm } from './llm';
 
 export interface ModelSettings {
@@ -13,6 +13,8 @@ export interface ModelSettings {
   ATLASSIAN_ACCESS_TOKEN?: string | undefined;
   /** Comma-separated project keys the employee may read, e.g. "PF". Empty: all. */
   JIRA_PROJECTS?: string | undefined;
+  /** Let employees change tickets (comment, move, take). */
+  JIRA_ACTIONS_ENABLED?: boolean;
 }
 
 /** The language model and embedder from settings; each is null until its key is set. */
@@ -20,7 +22,18 @@ export function createModels(settings: ModelSettings): {
   llm: StructuredLlm | null;
   embedder: Embedder | null;
   jira: JiraReader | null;
+  /** Set only when Jira is configured and JIRA_ACTIONS_ENABLED is on. */
+  jiraWriter: JiraWriter | null;
 } {
+  const jira =
+    settings.JIRA_BASE_URL && settings.ATLASSIAN_EMAIL && settings.ATLASSIAN_ACCESS_TOKEN
+      ? new JiraCloudClient({
+          baseUrl: settings.JIRA_BASE_URL,
+          email: settings.ATLASSIAN_EMAIL,
+          apiToken: settings.ATLASSIAN_ACCESS_TOKEN,
+          projects: (settings.JIRA_PROJECTS ?? '').split(','),
+        })
+      : null;
   return {
     llm: settings.OPENAI_API_KEY
       ? new OpenAiLlm({
@@ -32,14 +45,7 @@ export function createModels(settings: ModelSettings): {
     embedder: settings.VOYAGE_API_KEY
       ? new VoyageEmbedder({ apiKey: settings.VOYAGE_API_KEY, model: settings.VOYAGE_MODEL })
       : null,
-    jira:
-      settings.JIRA_BASE_URL && settings.ATLASSIAN_EMAIL && settings.ATLASSIAN_ACCESS_TOKEN
-        ? new JiraCloudClient({
-            baseUrl: settings.JIRA_BASE_URL,
-            email: settings.ATLASSIAN_EMAIL,
-            apiToken: settings.ATLASSIAN_ACCESS_TOKEN,
-            projects: (settings.JIRA_PROJECTS ?? '').split(','),
-          })
-        : null,
+    jira,
+    jiraWriter: jira && settings.JIRA_ACTIONS_ENABLED ? jira : null,
   };
 }

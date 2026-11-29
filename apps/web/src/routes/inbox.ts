@@ -214,6 +214,7 @@ export function registerInboxRoutes(app: FastifyInstance, deps: AuthDeps): void 
               llm: engine.llm,
               embedder: engine.embedder ?? null,
               jira: engine.jira ?? null,
+              jiraWriter: engine.jiraWriter ?? null,
               logger: request.log as unknown as Logger,
             },
             ctx.orgId,

@@ -44,6 +44,10 @@ export const aiEnvSchema = z.object({
     .trim()
     .regex(/^([A-Z][A-Z0-9_]*)?(,\s*[A-Z][A-Z0-9_]*)*$/, 'Use project keys like PF,WEB')
     .optional(),
+  /** Let employees comment on, move and take Jira tickets (in JIRA_PROJECTS only). */
+  JIRA_ACTIONS_ENABLED: z.stringbool().default(false),
+  /** Most Jira changes one employee may make in an hour. */
+  JIRA_ACTIONS_PER_HOUR: z.coerce.number().int().min(1).max(500).default(20),
 });
 
 /**

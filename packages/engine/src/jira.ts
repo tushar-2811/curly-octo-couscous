@@ -1,12 +1,17 @@
 /**
- * Reading Jira (Phase 2, slice 6). Read-only: the employee can look tickets up to answer
- * questions, never change them. Behind an interface so tests use a fake and the Atlassian
- * account can later be the employee's own.
+ * Jira for AI employees: reading tickets to answer questions (JiraReader), and, when
+ * enabled, commenting, moving and taking tickets (JiraWriter). Behind interfaces so tests
+ * use a fake and the Atlassian account can later be the employee's own.
  */
 export interface JiraComment {
   author: string;
   created: string;
   text: string;
+}
+
+export interface JiraPerson {
+  accountId: string;
+  displayName: string;
 }
 
 export interface JiraIssue {
@@ -18,6 +23,10 @@ export interface JiraIssue {
   statusCategory: string | null;
   assignee: string | null;
   reporter: string | null;
+  assigneeAccount: JiraPerson | null;
+  reporterAccount: JiraPerson | null;
+  /** People who commented recently. */
+  commenters: JiraPerson[];
   priority: string | null;
   created: string | null;
   updated: string | null;
@@ -40,8 +49,42 @@ export interface JiraReader {
   allows(key: string): boolean;
 }
 
+export interface JiraUser extends JiraPerson {
+  email: string | null;
+}
+
+export interface JiraTransition {
+  id: string;
+  /** The transition's name, e.g. "Start progress". */
+  name: string;
+  /** The status it leads to, e.g. "In Progress". */
+  to: string;
+}
+
+/** Atlassian Document Format, as much as comments need. */
+export interface AdfNode {
+  type: string;
+  version?: number;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  marks?: { type: string; attrs?: Record<string, unknown> }[];
+  content?: AdfNode[];
+}
+
+export interface JiraWriter {
+  /** The Atlassian account the API token belongs to. */
+  myself(): Promise<JiraUser>;
+  /** The account for an email address, when Jira lets us see it. */
+  findUser(email: string): Promise<JiraUser | null>;
+  transitions(key: string): Promise<JiraTransition[]>;
+  transition(key: string, transitionId: string): Promise<void>;
+  comment(key: string, body: AdfNode): Promise<{ id: string }>;
+  assign(key: string, accountId: string): Promise<void>;
+  allows(key: string): boolean;
+}
+
 export type JiraErrorCode =
-  'auth' | 'forbidden' | 'rate_limited' | 'timeout' | 'unavailable' | 'bad_request';
+  'not_found' | 'auth' | 'forbidden' | 'rate_limited' | 'timeout' | 'unavailable' | 'bad_request';
 
 export class JiraError extends Error {
   readonly retryable: boolean;
@@ -134,7 +177,7 @@ export interface JiraCloudOptions {
 }
 
 /** Jira Cloud REST API v3 with an Atlassian API token (Basic auth). */
-export class JiraCloudClient implements JiraReader {
+export class JiraCloudClient implements JiraReader, JiraWriter {
   readonly site: string;
   private readonly auth: string;
   private readonly projects: Set<string>;
@@ -164,7 +207,11 @@ export class JiraCloudClient implements JiraReader {
     );
     if (!fields) return null;
     const comments = await this.request<{
-      comments?: { author?: { displayName?: string }; created?: string; body?: unknown }[];
+      comments?: {
+        author?: { displayName?: string; accountId?: string };
+        created?: string;
+        body?: unknown;
+      }[];
     }>('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=5`);
     return this.toIssue(fields.key, fields.fields, comments?.comments ?? []);
   }
@@ -189,8 +236,24 @@ export class JiraCloudClient implements JiraReader {
   private toIssue(
     key: string,
     f: Record<string, unknown>,
-    comments: { author?: { displayName?: string }; created?: string; body?: unknown }[],
+    comments: {
+      author?: { displayName?: string; accountId?: string };
+      created?: string;
+      body?: unknown;
+    }[],
   ): JiraIssue {
+    const account = (v: unknown): JiraPerson | null =>
+      v && typeof v === 'object' && 'accountId' in v
+        ? {
+            accountId: String((v as { accountId: unknown }).accountId),
+            displayName: String((v as { displayName?: unknown }).displayName ?? 'Someone'),
+          }
+        : null;
+    const commenters: JiraPerson[] = [];
+    for (const c of comments) {
+      const a = account(c.author);
+      if (a && !commenters.some((x) => x.accountId === a.accountId)) commenters.push(a);
+    }
     const name = (v: unknown) =>
       v && typeof v === 'object' && 'name' in v ? String((v as { name: unknown }).name) : null;
     const person = (v: unknown) =>
@@ -211,6 +274,9 @@ export class JiraCloudClient implements JiraReader {
       statusCategory: status?.statusCategory?.name ?? null,
       assignee: person(f.assignee),
       reporter: person(f.reporter),
+      assigneeAccount: account(f.assignee),
+      reporterAccount: account(f.reporter),
+      commenters,
       priority: name(f.priority),
       created: typeof f.created === 'string' ? f.created : null,
       updated: typeof f.updated === 'string' ? f.updated : null,
@@ -230,6 +296,90 @@ export class JiraCloudClient implements JiraReader {
     };
   }
 
+  // ── Writing ─────────────────────────────────────────────────────────────────────────
+
+  private me: JiraUser | null = null;
+
+  async myself(): Promise<JiraUser> {
+    if (this.me) return this.me;
+    const u = await this.request<{ accountId: string; displayName: string; emailAddress?: string }>(
+      'GET',
+      '/rest/api/3/myself',
+    );
+    if (!u) throw new JiraError('auth', 'Jira did not return the account for this token');
+    this.me = { accountId: u.accountId, displayName: u.displayName, email: u.emailAddress ?? null };
+    return this.me;
+  }
+
+  async findUser(email: string): Promise<JiraUser | null> {
+    const users = await this.request<
+      {
+        accountId: string;
+        displayName: string;
+        emailAddress?: string;
+        accountType?: string;
+        active?: boolean;
+      }[]
+    >('GET', `/rest/api/3/user/search?query=${encodeURIComponent(email)}&maxResults=5`);
+    const people = (users ?? []).filter((u) => u.active !== false && u.accountType !== 'app');
+    const exact = people.find((u) => u.emailAddress?.toLowerCase() === email.toLowerCase());
+    // Jira often hides emails; a single match for the address is still that person.
+    const u = exact ?? (people.length === 1 ? people[0] : undefined);
+    return u
+      ? { accountId: u.accountId, displayName: u.displayName, email: u.emailAddress ?? null }
+      : null;
+  }
+
+  async transitions(key: string): Promise<JiraTransition[]> {
+    if (!this.allows(key)) return [];
+    const out = await this.request<{
+      transitions?: { id: string; name: string; to?: { name?: string } }[];
+    }>('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`);
+    return (out?.transitions ?? []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      to: t.to?.name ?? t.name,
+    }));
+  }
+
+  async transition(key: string, transitionId: string): Promise<void> {
+    this.mustAllow(key);
+    await this.write('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, {
+      transition: { id: transitionId },
+    });
+  }
+
+  async comment(key: string, body: AdfNode): Promise<{ id: string }> {
+    this.mustAllow(key);
+    const out = await this.write<{ id: string }>(
+      'POST',
+      `/rest/api/3/issue/${encodeURIComponent(key)}/comment`,
+      { body },
+    );
+    return { id: out.id };
+  }
+
+  async assign(key: string, accountId: string): Promise<void> {
+    this.mustAllow(key);
+    await this.write('PUT', `/rest/api/3/issue/${encodeURIComponent(key)}/assignee`, { accountId });
+  }
+
+  private mustAllow(key: string): void {
+    if (!this.allows(key)) throw new JiraError('forbidden', `${key} is not in an allowed project`);
+  }
+
+  /** A change: never retried (it may have happened), and a 404 is an error. */
+  private async write<T = unknown>(
+    method: 'POST' | 'PUT',
+    path: string,
+    body: unknown,
+  ): Promise<T> {
+    const out = await this.once<T>(method, path, body);
+    if (out === null)
+      throw new JiraError('not_found', 'The ticket was not found, or you cannot see it', 404);
+    return out;
+  }
+
   /** Null on 404 (missing or not visible to this account). */
   private async request<T>(
     method: 'GET' | 'POST',
@@ -246,7 +396,11 @@ export class JiraCloudClient implements JiraReader {
     }
   }
 
-  private async once<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T | null> {
+  private async once<T>(
+    method: 'GET' | 'POST' | 'PUT',
+    path: string,
+    body?: unknown,
+  ): Promise<T | null> {
     let response: Response;
     try {
       response = await fetch(`${this.options.baseUrl.replace(/\/$/, '')}${path}`, {
@@ -275,6 +429,7 @@ export class JiraCloudClient implements JiraReader {
       if (s >= 500) throw new JiraError('unavailable', `Jira error ${s}`, s);
       throw new JiraError('bad_request', `Jira rejected the request: ${detail}`, s);
     }
+    if (response.status === 204) return {} as T;
     return (await response.json()) as T;
   }
 }

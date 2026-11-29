@@ -1,4 +1,4 @@
-import type { Embedder, JiraReader, StructuredLlm } from '@aiw/engine';
+import type { Embedder, JiraReader, JiraWriter, StructuredLlm } from '@aiw/engine';
 import type { MessageDispatcher } from './messages';
 import { withTenant, type Database, type Kysely, type Member } from '@aiw/db';
 import { addLogContext } from '@aiw/logger';
@@ -32,6 +32,8 @@ export interface AuthDeps {
     llm: StructuredLlm | null;
     embedder?: Embedder | null;
     jira?: JiraReader | null;
+    /** Test messages only plan Jira changes; they never make them. */
+    jiraWriter?: JiraWriter | null;
     /** Processing in the worker. Absent in tests: messages are processed in the request. */
     dispatcher?: MessageDispatcher;
     allowTestMessages: boolean;

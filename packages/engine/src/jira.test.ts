@@ -18,6 +18,9 @@ const issue = (key: string, over: Partial<JiraIssue> = {}): JiraIssue => ({
   statusCategory: 'In Progress',
   assignee: 'Mia',
   reporter: 'Raj',
+  assigneeAccount: { accountId: 'acc-mia', displayName: 'Mia' },
+  reporterAccount: { accountId: 'acc-raj', displayName: 'Raj' },
+  commenters: [],
   priority: 'Medium',
   created: '2026-11-01T10:00:00.000+0000',
   updated: '2026-11-25T10:00:00.000+0000',
@@ -170,6 +173,12 @@ describe('finding tickets for a reply', () => {
     const out = await run(jira, { text: 'PF-1?' });
     expect(out).toMatchObject({ items: [], available: true });
     expect(out.notes[0]).toMatch(/could not be reached/);
-    expect(await run(null, { text: 'PF-1?' })).toEqual({ items: [], notes: [], available: false });
+    expect(await run(null, { text: 'PF-1?' })).toEqual({
+      items: [],
+      notes: [],
+      available: false,
+      issues: [],
+      searched: false,
+    });
   });
 });

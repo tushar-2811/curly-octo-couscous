@@ -81,6 +81,14 @@ if (models.embedder) logger.info({ model: models.embedder.model }, 'memory embed
 else logger.warn('memory embeddings are off: VOYAGE_API_KEY is not set');
 if (models.jira) logger.info({ site: models.jira.site }, 'jira reading enabled');
 else logger.warn('jira is off: set JIRA_BASE_URL, ATLASSIAN_EMAIL and ATLASSIAN_ACCESS_TOKEN');
+if (models.jiraWriter) {
+  logger.info(
+    { projects: config.JIRA_PROJECTS ?? 'all', per_hour: config.JIRA_ACTIONS_PER_HOUR },
+    'jira actions enabled: employees can comment on, move and take tickets',
+  );
+} else if (models.jira) {
+  logger.info('jira actions are off (JIRA_ACTIONS_ENABLED); employees only read tickets');
+}
 
 const chatSettings =
   config.GOOGLE_CLIENT_ID &&
@@ -119,7 +127,13 @@ const worker = await Worker.create({
   namespace: config.TEMPORAL_NAMESPACE,
   taskQueue: config.TEMPORAL_TASK_QUEUE,
   ...workflowSource(),
-  activities: createActivities({ logger, db, ...models, google }),
+  activities: createActivities({
+    logger,
+    db,
+    ...models,
+    jiraActionsPerHour: config.JIRA_ACTIONS_PER_HOUR,
+    google,
+  }),
   interceptors: { activity: [() => ({ inbound: new ActivityLoggingInterceptor(logger) })] },
 });
 

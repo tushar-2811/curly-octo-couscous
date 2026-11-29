@@ -75,8 +75,17 @@ export {
   JiraError,
   type JiraIssue,
   type JiraReader,
+  type JiraWriter,
 } from './jira';
 export { jiraEvidence } from './jira-evidence';
+export {
+  commentAdf,
+  JIRA_ACTIONS_PROMPT_VERSION,
+  runJiraActions,
+  type JiraActionOutcome,
+} from './jira-actions';
+export { orgChartEvidence } from './org-chart';
+export { applyMentions, chatMentionText, mentionablePeople, type Mentionable } from './mentions';
 export {
   conversationsToDigest,
   extractConversationFacts,

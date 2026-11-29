@@ -343,6 +343,43 @@ export interface OutboundMessagesTable {
   sent_at: Timestamp | null;
   /** The Chat message created for it. */
   external_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Who the reply @mentions; the body has "@Name" for each. */
+  mentions: ColumnType<ReplyMention[], string | undefined, string>;
+}
+
+export interface ReplyMention {
+  name: string;
+  email: string | null;
+  /** Chat user resource (users/123), when known. */
+  chat_user: string | null;
+}
+
+/** A person's Chat user id, learnt from their messages. */
+export interface ChatPeopleTable {
+  org_id: string;
+  email: string;
+  chat_user: string;
+  display_name: string | null;
+  updated_at: Timestamp;
+}
+
+export type JiraActionKind = 'comment' | 'transition' | 'assign';
+
+/** A Jira change the employee made (or decided not to), once per message and step. */
+export interface JiraActionsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  message_id: string;
+  seq: number;
+  issue_key: string;
+  kind: JiraActionKind;
+  request: ColumnType<Record<string, unknown>, string, string>;
+  status: Generated<'planned' | 'done' | 'skipped' | 'failed'>;
+  result: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
+  error: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
 }
 
 /** An employee's Workspace Events subscription to its Chat messages. */
@@ -393,6 +430,8 @@ export interface Database {
   'conversations.outbound_messages': OutboundMessagesTable;
   'conversations.chat_subscriptions': ChatSubscriptionsTable;
   'conversations.gmail_mailboxes': GmailMailboxesTable;
+  'conversations.chat_people': ChatPeopleTable;
+  'conversations.jira_actions': JiraActionsTable;
   'knowledge.memory_items': MemoryItemsTable;
   'knowledge.space_members': SpaceMembersTable;
   'knowledge.memory_sources': MemorySourcesTable;
@@ -418,3 +457,4 @@ export type MemoryItem = Selectable<MemoryItemsTable>;
 export type OutboundMessage = Selectable<OutboundMessagesTable>;
 export type ChatSubscription = Selectable<ChatSubscriptionsTable>;
 export type GmailMailbox = Selectable<GmailMailboxesTable>;
+export type JiraAction = Selectable<JiraActionsTable>;

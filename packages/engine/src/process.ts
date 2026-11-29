@@ -23,7 +23,9 @@ import type { Embedder } from './embeddings';
 import { loadConversation } from './context';
 import { jiraEvidence } from './jira-evidence';
 import { orgChartEvidence } from './org-chart';
-import type { JiraReader } from './jira';
+import type { JiraReader, JiraWriter } from './jira';
+import { runJiraActions } from './jira-actions';
+import { applyMentions, mentionablePeople } from './mentions';
 import { embedQuery, readersFor, rememberMessage, searchMemory } from './memory';
 import { decide, DEFAULT_POLICY, type Decision, type DecisionPolicy } from './decide';
 import { computeFacts, type AddressingFacts } from './facts';
@@ -37,6 +39,10 @@ export interface EngineDeps {
   embedder?: Embedder | null;
   /** Read-only Jira. Null when not configured: questions that need it say so. */
   jira?: JiraReader | null;
+  /** Changing Jira tickets. Null unless enabled: requests are answered without changes. */
+  jiraWriter?: JiraWriter | null;
+  /** Most Jira changes one employee may make in an hour (default 20). */
+  jiraActionsPerHour?: number;
   /** Send a queued reply right away (Chat). Used for "Looking into it…" before slow work. */
   deliverNow?: (reply: OutboundMessage) => Promise<OutboundMessage>;
   logger: Logger;
@@ -361,6 +367,55 @@ export async function processMessage(
         'org chart looked up',
       );
     }
+    // A request to change tickets: do it now, within the guardrails, then confirm in the reply.
+    const channel = message.source === 'gmail' ? ('email' as const) : ('chat' as const);
+    const jiraNotes: string[] = [];
+    if (decision.actOnJira) {
+      if (!deps.jiraWriter) {
+        jiraNotes.push(
+          'You cannot change Jira tickets yet (it is not switched on). Say what you would do instead.',
+        );
+      } else if (jira.searched || jira.issues.length === 0) {
+        jiraNotes.push('Jira was not changed: no ticket was named, so ask which ticket they mean.');
+      } else {
+        const actions = await runJiraActions(
+          {
+            db: deps.db,
+            llm: deps.llm,
+            writer: deps.jiraWriter,
+            logger: log,
+            perHour: deps.jiraActionsPerHour ?? 20,
+          },
+          {
+            orgId,
+            employee: { id: employee.id, name: employee.display_name },
+            message: saved.updated,
+            thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
+            issues: jira.issues,
+            channel,
+          },
+        );
+        jiraNotes.push(...actions.notes);
+      }
+    }
+    // Who the reply may @mention: the sender and the people the answer is about.
+    const mentionable = await withTenant(deps.db, orgId, (trx) =>
+      mentionablePeople(trx, {
+        employeeId: employee.id,
+        sender: {
+          memberId: message.sender_member_id,
+          name: message.sender_name,
+          email: message.sender_email,
+        },
+        memberIds: orgChart.items.filter((i) => i.kind === 'person').map((i) => i.id),
+        names: jira.issues.flatMap((i) =>
+          [i.assignee, i.reporter].filter((n): n is string => Boolean(n)),
+        ),
+      }),
+    ).catch((err: unknown) => {
+      log.warn({ err }, 'could not list people to mention');
+      return [];
+    });
     // The org chart and tickets first: they are the current state; memory is what people said.
     const evidence: Evidence[] = [
       ...orgChart.items,
@@ -378,7 +433,8 @@ export async function processMessage(
     try {
       const draft = await draftReply(deps.llm, {
         employee: { name: employee.display_name, role: employee.title ?? employee.role_key },
-        channel: message.source === 'gmail' ? 'email' : 'chat',
+        channel,
+        mentionable: mentionable.map((p) => p.name),
         senderName: message.sender_name ?? message.sender_email ?? 'Someone',
         where:
           message.space_type === 'email'
@@ -393,14 +449,20 @@ export async function processMessage(
         unavailable: decision.needs.filter(
           (n) => n !== 'memory' && n !== 'people_directory' && !(n === 'jira' && jira.available),
         ),
-        notes: [...jira.notes, ...orgChart.notes],
+        notes: [...jira.notes, ...orgChart.notes, ...jiraNotes],
+      });
+      const mentioned = applyMentions(draft.reply, mentionable, {
+        channel,
+        inSpace: message.space_type === 'space' || message.space_type === 'group',
+        senderEmail: message.sender_email,
       });
       row = {
         ...base,
         kind: 'reply',
         // Email carries a signature; Chat shows who sent it.
         body:
-          message.source === 'gmail' ? `${draft.reply}\n\n${employee.display_name}` : draft.reply,
+          channel === 'email' ? `${mentioned.body}\n\n${employee.display_name}` : mentioned.body,
+        mentions: JSON.stringify(mentioned.mentions),
         status: outStatus,
         answered: draft.answered,
         sources: JSON.stringify(
@@ -519,6 +581,8 @@ async function insertReplies(
     input_tokens: number | null;
     output_tokens: number | null;
     error_code: string | null;
+    /** JSON list of who the reply @mentions. */
+    mentions?: string;
   }[],
 ): Promise<OutboundMessage[]> {
   return withTenant(deps.db, orgId, (trx) =>

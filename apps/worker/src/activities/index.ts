@@ -9,6 +9,7 @@ import {
   type GoogleWorkspace,
   type Embedder,
   type JiraReader,
+  type JiraWriter,
   type StructuredLlm,
 } from '@aiw/engine';
 import type { Logger } from '@aiw/logger';
@@ -23,6 +24,8 @@ export interface ActivityDeps {
   llm?: StructuredLlm | null;
   embedder?: Embedder | null;
   jira?: JiraReader | null;
+  jiraWriter?: JiraWriter | null;
+  jiraActionsPerHour?: number;
   /** Google Chat, when set up: replies are posted as the employee. */
   google?: GoogleWorkspace | null;
 }
@@ -78,6 +81,8 @@ export function createActivities(deps: ActivityDeps) {
             llm: deps.llm ?? null,
             embedder: deps.embedder ?? null,
             jira: deps.jira ?? null,
+            jiraWriter: deps.jiraWriter ?? null,
+            ...(deps.jiraActionsPerHour ? { jiraActionsPerHour: deps.jiraActionsPerHour } : {}),
             logger: deps.logger,
             ...(deps.google
               ? {
