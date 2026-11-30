@@ -61,43 +61,67 @@ export function normalizeSiteUrl(value: string): string {
   return `https://${url.host.toLowerCase()}`;
 }
 
-const GITHUB_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
+/** Code hosts the git tool can use. Bitbucket first. */
+export const CODE_HOSTS = ['bitbucket', 'github'] as const;
+export type CodeHost = (typeof CODE_HOSTS)[number];
 
-/** "https://github.com/acme" or "@acme" → "acme" (a GitHub organization or user). */
-export function normalizeGitHubOwner(value: string): string {
-  const owner = value
+const HOST_SITE: Record<CodeHost, string> = { bitbucket: 'bitbucket.org', github: 'github.com' };
+/** GitHub names; Bitbucket workspace and repository slugs (lowercase there). */
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
+
+/** The site address of a code host: "https://bitbucket.org". */
+export function codeHostUrl(host: CodeHost): string {
+  return `https://${HOST_SITE[host]}`;
+}
+
+function stripSite(host: CodeHost, value: string): string {
+  return value
     .trim()
-    .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
-    .replace(/^@/, '')
-    .split('/')[0]!
-    .trim();
-  if (!GITHUB_NAME.test(owner)) {
+    .replace(new RegExp(`^(https?://)?(www\\.)?${HOST_SITE[host].replace('.', '\\.')}/`, 'i'), '')
+    .replace(/^@/, '');
+}
+
+/**
+ * Whose repositories: a Bitbucket workspace or a GitHub organization or user.
+ * "https://bitbucket.org/acme/web" → "acme".
+ */
+export function normalizeCodeOwner(host: CodeHost, value: string): string {
+  let owner = stripSite(host, value).split('/')[0]!.trim();
+  if (host === 'bitbucket') owner = owner.toLowerCase();
+  if (!NAME.test(owner)) {
     throw new WorkforceError(
       'invalid_value',
-      'Enter the GitHub organization or user, like acme',
+      host === 'bitbucket'
+        ? 'Enter the Bitbucket workspace, like yourcompany'
+        : 'Enter the GitHub organization or user, like yourcompany',
       'owner',
     );
   }
   return owner;
 }
 
-/** Repository names ("acme/web" or "web"), without duplicates. */
-export function normalizeRepos(owner: string, repos: string[]): string[] {
+/** Repository names ("acme/web", "web.git", or a link), without duplicates. */
+export function normalizeRepos(host: CodeHost, owner: string, repos: string[]): string[] {
   const names = [
     ...new Set(
       repos
-        .map((r) => r.trim().replace(/\.git$/i, ''))
+        .map((r) =>
+          stripSite(host, r)
+            .replace(/\.git$/i, '')
+            .replace(/\/+$/, ''),
+        )
         .filter(Boolean)
         .map((r) => {
-          const parts = r.replace(/^https?:\/\/(www\.)?github\.com\//i, '').split('/');
-          if (parts.length === 2 && parts[0]!.toLowerCase() !== owner.toLowerCase()) {
+          const parts = r.split('/');
+          if (parts.length >= 2 && parts[0]!.toLowerCase() !== owner.toLowerCase()) {
             throw new WorkforceError('invalid_value', `${r} is not in ${owner}`, 'repos');
           }
-          return parts.at(-1)!;
+          const name = parts.length >= 2 ? parts[1]! : parts[0]!;
+          return host === 'bitbucket' ? name.toLowerCase() : name;
         }),
     ),
   ];
-  const bad = names.find((n) => !GITHUB_NAME.test(n));
+  const bad = names.find((n) => !NAME.test(n));
   if (bad) throw new WorkforceError('invalid_value', `"${bad}" is not a repository name`, 'repos');
   return names;
 }

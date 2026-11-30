@@ -165,7 +165,8 @@ export interface Integration {
   site: string;
   /** Ticket trackers: allowed project keys. */
   projects: string[];
-  /** Code hosts: whose repositories, and which ones may be used. */
+  /** Code hosts: which host ("bitbucket", "github"), whose repositories, which ones. */
+  host: string | null;
   owner: string | null;
   repos: string[];
   updated_at: string;

@@ -1,6 +1,13 @@
 import { createDb, pingDb } from '@aiw/db';
 import { createLogger, resolveLogFormat, startTelemetry, stopTelemetry } from '@aiw/logger';
-import { createModels, GitHubClient, JiraCloudClient, TicketDirectory } from '@aiw/engine';
+import {
+  BitbucketClient,
+  createModels,
+  GitHubClient,
+  JiraCloudClient,
+  TicketDirectory,
+  type CodeHostClient,
+} from '@aiw/engine';
 import { SecretBox } from '@aiw/platform';
 import { CHAT_SCOPES, GMAIL_SCOPES, IDENTITY_SCOPES } from '@aiw/workforce';
 import { buildApp } from './app';
@@ -51,13 +58,16 @@ const tools: ToolDeps | undefined = toolSecrets
       secrets: toolSecrets,
       verify: async ({ kind, baseUrl, settings, email, secret }) => {
         if (kind === 'git_host') {
-          const github = new GitHubClient(secret);
+          const code: CodeHostClient =
+            settings.host === 'github'
+              ? new GitHubClient(secret)
+              : new BitbucketClient(email ?? '', secret);
           const owner = settings.owner ?? '';
-          const account = await github.me();
-          if (!(await github.ownerExists(owner))) return { account, missing: [owner] };
-          const access = await github.repoAccess(owner, settings.repos ?? []);
+          const account = await code.me();
+          if (!(await code.ownerExists(owner))) return { account, missing: [owner] };
+          const access = await code.repoAccess(owner, settings.repos ?? []);
           return {
-            account,
+            account: { ...account, email: account.email ?? email },
             missing: access.filter((a) => !a.read).map((a) => `${owner}/${a.repo}`),
           };
         }

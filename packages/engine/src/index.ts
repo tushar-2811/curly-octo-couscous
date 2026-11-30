@@ -182,11 +182,13 @@ export {
   stripQuoted,
   OUTBOUND_HEADER,
 } from './google/email';
-// Code hosts: GitHub, the account an AI employee uses for code.
+// Code hosts: Bitbucket and GitHub, the account an AI employee uses for code.
 export {
   CodeHostError,
-  GitHubClient,
   type CodeHostAccount,
+  type CodeHostClient,
   type CodeHostErrorCode,
   type RepoAccess,
-} from './code/github';
+} from './code/types';
+export { BitbucketClient, BITBUCKET_GIT_USER, BITBUCKET_SCOPES } from './code/bitbucket';
+export { GitHubClient } from './code/github';

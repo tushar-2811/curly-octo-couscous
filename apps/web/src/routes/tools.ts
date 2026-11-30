@@ -12,7 +12,9 @@ import {
   disconnectTool,
   getIntegration,
   listIntegrations,
-  normalizeGitHubOwner,
+  CODE_HOSTS,
+  codeHostUrl,
+  normalizeCodeOwner,
   normalizeProjects,
   normalizeRepos,
   normalizeSiteUrl,
@@ -36,8 +38,10 @@ const kindParam = z.object({ kind: z.enum(AVAILABLE_TOOLS as unknown as [string,
 const toolParams = kindParam.extend({ id: z.uuid('Not a valid id') });
 
 /** For people: "Jira", "GitHub". */
-const TOOL_NAMES: Record<string, string> = { jira: 'Jira', git_host: 'GitHub' };
-const toolName = (kind: string) => TOOL_NAMES[kind] ?? kind;
+const TOOL_NAMES: Record<string, string> = { jira: 'Jira', git_host: 'Bitbucket or GitHub' };
+const HOST_NAMES: Record<string, string> = { bitbucket: 'Bitbucket', github: 'GitHub' };
+const toolName = (kind: string, host?: string) =>
+  (host && HOST_NAMES[host]) || TOOL_NAMES[kind] || kind;
 
 /** Jira: where it is and which projects. */
 const ticketTrackerBody = z.object({
@@ -45,9 +49,10 @@ const ticketTrackerBody = z.object({
   projects: z.array(z.string().trim().max(20)).max(50).default([]),
 });
 
-/** GitHub: whose repositories and which ones. */
+/** Bitbucket or GitHub: which host, whose repositories and which ones. */
 const codeHostBody = z.object({
-  owner: z.string().trim().min(1, 'Enter the GitHub organization or user').max(200),
+  host: z.enum(CODE_HOSTS).default('bitbucket'),
+  owner: z.string().trim().min(1, 'Enter the workspace or organization').max(200),
   repos: z.array(z.string().trim().max(200)).max(100).default([]),
 });
 
@@ -70,6 +75,7 @@ export function integrationDto(i: Integration) {
     base_url: i.base_url,
     site: new URL(i.base_url).host,
     projects: i.settings.projects ?? [],
+    host: i.settings.host ?? null,
     owner: i.settings.owner ?? null,
     repos: i.settings.repos ?? [],
     updated_at: new Date(i.updated_at).toISOString(),
@@ -110,8 +116,8 @@ function requireAdminActor(member: Member): void {
 }
 
 /** A tool refusing an account, as a problem the form can show next to its fields. */
-function toolProblem(kind: string, err: unknown, log: FastifyBaseLogger): AppError {
-  const name = toolName(kind);
+function toolProblem(kind: string, err: unknown, log: FastifyBaseLogger, host?: string): AppError {
+  const name = toolName(kind, host);
   const code = (err as { code?: unknown } | null)?.code;
   log.warn({ err, code, kind }, 'checking the tool account failed');
   if (code === 'auth') {
@@ -120,8 +126,8 @@ function toolProblem(kind: string, err: unknown, log: FastifyBaseLogger): AppErr
         {
           path: 'api_token',
           message:
-            kind === 'jira'
-              ? 'Jira did not accept this email and API token'
+            kind === 'jira' || host === 'bitbucket'
+              ? `${name} did not accept this email and API token`
               : `${name} did not accept this token`,
         },
       ],
@@ -167,9 +173,9 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
     let settings: IntegrationSettings;
     if (kind === 'git_host') {
       const body = codeHostBody.parse(request.body);
-      const owner = normalizeGitHubOwner(body.owner);
-      baseUrl = 'https://github.com';
-      settings = { host: 'github', owner, repos: normalizeRepos(owner, body.repos) };
+      const owner = normalizeCodeOwner(body.host, body.owner);
+      baseUrl = codeHostUrl(body.host);
+      settings = { host: body.host, owner, repos: normalizeRepos(body.host, owner, body.repos) };
     } else {
       const body = ticketTrackerBody.parse(request.body);
       baseUrl = normalizeSiteUrl(body.base_url);
@@ -197,7 +203,9 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
         `Set up ${toolName(kind)} for the organization first`,
       );
     }
-    if (kind === 'jira' && !body.account_email) {
+    // Atlassian tools (Jira, Bitbucket) sign in with the account's email and an API token.
+    const atlassian = kind === 'jira' || integration.settings.host === 'bitbucket';
+    if (atlassian && !body.account_email) {
       throw new AppError(422, 'validation_failed', 'Enter the email of its account', undefined, {
         errors: [{ path: 'account_email', message: 'Enter the email of its Atlassian account' }],
       });
@@ -213,7 +221,7 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
         secret: body.api_token,
       });
     } catch (err) {
-      throw toolProblem(kind, err, request.log);
+      throw toolProblem(kind, err, request.log, integration.settings.host);
     }
     if (checked.missing.length > 0) {
       const what = kind === 'git_host' ? 'repository' : 'project';
@@ -221,7 +229,7 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
         422,
         'tool_projects',
         `This account cannot open every allowed ${what}`,
-        `Give it access to ${checked.missing.join(', ')} in ${toolName(kind)}, or change the allowed ${what === 'repository' ? 'repositories' : 'projects'}.`,
+        `Give it access to ${checked.missing.join(', ')} in ${toolName(kind, integration.settings.host)}, or change the allowed ${what === 'repository' ? 'repositories' : 'projects'}.`,
       );
     }
     const { tool, replaced } = await withTenant(deps.db, ctx.orgId, async (trx) => {
@@ -290,14 +298,14 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
       if (code === 'unavailable' || code === 'timeout' || code === 'rate_limited') {
-        throw toolProblem(kind, err, request.log);
+        throw toolProblem(kind, err, request.log, found.integration.settings.host);
       }
       result = {
         ok: false,
         error:
           code === 'auth'
-            ? `${toolName(kind)} no longer accepts its token`
-            : `${toolName(kind)} refused it (${String(code ?? 'unknown')})`,
+            ? `${toolName(kind, found.integration.settings.host)} no longer accepts its token`
+            : `${toolName(kind, found.integration.settings.host)} refused it (${String(code ?? 'unknown')})`,
       };
     }
     const tool = await withTenant(deps.db, ctx.orgId, async (trx) => {

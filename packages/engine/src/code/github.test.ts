@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CodeHostError, GitHubClient } from './github';
+import { GitHubClient } from './github';
+import { CodeHostError } from './types';
 
 /** A fake GitHub API: the token's user, one organization, its repositories. */
 function fakeGitHub(token: string) {

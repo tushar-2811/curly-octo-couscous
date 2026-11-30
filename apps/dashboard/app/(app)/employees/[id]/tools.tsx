@@ -7,6 +7,7 @@ import { FormAlert } from '@/components/form-alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/ui/field';
+import { SelectField } from '@/components/ui/select-field';
 import { clientFetch, ClientApiError } from '@/lib/client-api';
 import type {
   Employee,
@@ -21,7 +22,7 @@ import { formatDateTime } from '@/lib/utils';
 
 const LABELS: Record<string, string> = {
   jira: 'Jira',
-  git_host: 'GitHub',
+  git_host: 'Bitbucket or GitHub',
   figma: 'Figma',
 };
 
@@ -412,7 +413,24 @@ function ConnectForm({
   );
 }
 
-/** GitHub: the organization's repositories, and the employee's own GitHub account. */
+const HOSTS = {
+  bitbucket: {
+    name: 'Bitbucket',
+    site: 'bitbucket.org',
+    owner: 'Bitbucket workspace',
+    ownerHint: 'As in bitbucket.org/yourcompany.',
+  },
+  github: {
+    name: 'GitHub',
+    site: 'github.com',
+    owner: 'GitHub organization or user',
+    ownerHint: 'As in github.com/yourcompany.',
+  },
+} as const;
+type Host = keyof typeof HOSTS;
+const hostOf = (i: Integration | null): Host => (i?.host === 'github' ? 'github' : 'bitbucket');
+
+/** The organization's code host (Bitbucket or GitHub), and the employee's own account on it. */
 function GitTool({
   employee,
   integration,
@@ -429,6 +447,7 @@ function GitTool({
   const [editing, setEditing] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const status = tool?.status ?? 'missing';
+  const host = HOSTS[hostOf(integration)];
   return (
     <div className="space-y-3">
       <div className="flex items-start gap-3">
@@ -441,11 +460,12 @@ function GitTool({
         )}
         <div className="min-w-0 flex-1">
           <p className="font-medium">
-            GitHub{!required && <span className="font-normal text-gray-600"> · optional</span>}
+            {integration ? host.name : 'Bitbucket or GitHub'}
+            {!required && <span className="font-normal text-gray-600"> · optional</span>}
           </p>
           {integration ? (
             <p className="text-gray-600 [overflow-wrap:anywhere]">
-              github.com/{integration.owner} ·{' '}
+              {host.site}/{integration.owner} ·{' '}
               {integration.repos.length > 0
                 ? `repositories ${integration.repos.join(', ')}`
                 : 'every repository its account can open'}
@@ -465,8 +485,8 @@ function GitTool({
           ) : (
             <p className="text-gray-600">
               {canEdit
-                ? 'First, choose whose repositories AI employees may use. This is set once for the organization.'
-                : 'An admin needs to set up GitHub for the organization first.'}
+                ? 'First, choose where your code is and which repositories AI employees may use. This is set once for the organization.'
+                : 'An admin needs to set up the code host for the organization first.'}
             </p>
           )}
         </div>
@@ -484,6 +504,7 @@ function GitTool({
               tool={tool}
               intake={null}
               canEdit={canEdit}
+              hostName={host.name}
               onReplace={() => setReplacing(true)}
             />
           ) : canEdit ? (
@@ -502,7 +523,7 @@ function GitTool({
   );
 }
 
-/** Whose repositories AI employees may use, and which ones. */
+/** Where the organization's code is, and which repositories AI employees may use. */
 function ReposForm({
   integration,
   onDone,
@@ -512,6 +533,7 @@ function ReposForm({
 }) {
   const router = useRouter();
   const form = useFormErrors();
+  const [host, setHost] = useState<Host>(hostOf(integration));
   const [owner, setOwner] = useState(integration?.owner ?? '');
   const [repos, setRepos] = useState(integration?.repos.join(', ') ?? '');
   const [pending, setPending] = useState(false);
@@ -524,6 +546,7 @@ function ReposForm({
       await clientFetch('/v1/integrations/git_host', {
         method: 'PUT',
         body: {
+          host,
           owner,
           repos: repos
             .split(/[,\s]+/)
@@ -545,7 +568,7 @@ function ReposForm({
       onSubmit={onSubmit}
       noValidate
       className="space-y-3 rounded-md border border-gray-300 p-4"
-      aria-label="GitHub for the organization"
+      aria-label="Code host for the organization"
     >
       {form.alert && (
         <FormAlert
@@ -554,9 +577,20 @@ function ReposForm({
           requestId={form.alert.requestId}
         />
       )}
+      <SelectField
+        id="code-host"
+        label="Where your code is"
+        value={host}
+        onChange={(e) => setHost(e.target.value as Host)}
+        options={[
+          { value: 'bitbucket', label: 'Bitbucket' },
+          { value: 'github', label: 'GitHub' },
+        ]}
+        disabled={pending}
+      />
       <Field
-        id="github-owner"
-        label="GitHub organization or user"
+        id="code-owner"
+        label={HOSTS[host].owner}
         value={owner}
         onChange={(e) => {
           setOwner(e.target.value);
@@ -564,12 +598,12 @@ function ReposForm({
         }}
         error={form.fieldErrors.owner}
         placeholder="yourcompany"
-        hint="As in github.com/yourcompany."
+        hint={HOSTS[host].ownerHint}
         disabled={pending}
         autoComplete="off"
       />
       <Field
-        id="github-repos"
+        id="code-repos"
         label="Repositories AI employees may use"
         value={repos}
         onChange={(e) => {
@@ -596,7 +630,7 @@ function ReposForm({
   );
 }
 
-/** Connect the employee's own GitHub account with a token, checked before it is saved. */
+/** Connect the employee's own Bitbucket or GitHub account, checked before it is saved. */
 function GitConnectForm({
   employee,
   integration,
@@ -610,8 +644,12 @@ function GitConnectForm({
 }) {
   const router = useRouter();
   const form = useFormErrors();
+  const bitbucket = hostOf(integration) === 'bitbucket';
+  const host = HOSTS[hostOf(integration)];
+  const [email, setEmail] = useState(employee.email ?? '');
   const [token, setToken] = useState('');
   const [pending, setPending] = useState(false);
+  const repos = integration.repos.length > 0 ? ` (${integration.repos.join(', ')})` : '';
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -620,7 +658,7 @@ function GitConnectForm({
     try {
       await clientFetch(`/v1/employees/${employee.id}/tools/git_host`, {
         method: 'POST',
-        body: { api_token: token.trim() },
+        body: { api_token: token.trim(), ...(bitbucket ? { account_email: email.trim() } : {}) },
       });
       setToken('');
       onDone();
@@ -637,25 +675,43 @@ function GitConnectForm({
       onSubmit={onSubmit}
       noValidate
       className="space-y-3 rounded-md border border-gray-300 p-4"
-      aria-label={`${employee.display_name}'s GitHub account`}
+      aria-label={`${employee.display_name}'s ${host.name} account`}
     >
-      <p className="text-gray-600">
-        Sign in to GitHub as {employee.display_name}’s own account, create a fine-grained personal
-        access token for {integration.owner}
-        {integration.repos.length > 0 ? ` (${integration.repos.join(', ')})` : ''} with read and
-        write access to contents and pull requests, and paste it here. It is checked with GitHub,
-        then stored encrypted.{' '}
-        <a
-          href="https://github.com/settings/personal-access-tokens/new"
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-gray-600"
-        >
-          Create a token
-          <ExternalLink className="size-3" aria-hidden />
-          <span className="sr-only">(opens GitHub)</span>
-        </a>
-      </p>
+      {bitbucket ? (
+        <p className="text-gray-600">
+          Sign in to Atlassian as {employee.display_name}’s own account, create an API token with
+          scopes, choose Bitbucket and give it: read:user, read:repository, write:repository,
+          read:pullrequest and write:pullrequest. It needs access to {integration.owner}
+          {repos}. Paste it here; it is checked with Bitbucket, then stored encrypted.{' '}
+          <a
+            href="https://id.atlassian.com/manage-profile/security/api-tokens"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-gray-600"
+          >
+            Create an API token
+            <ExternalLink className="size-3" aria-hidden />
+            <span className="sr-only">(opens Atlassian)</span>
+          </a>
+        </p>
+      ) : (
+        <p className="text-gray-600">
+          Sign in to GitHub as {employee.display_name}’s own account, create a fine-grained personal
+          access token for {integration.owner}
+          {repos} with read and write access to contents and pull requests, and paste it here. It is
+          checked with GitHub, then stored encrypted.{' '}
+          <a
+            href="https://github.com/settings/personal-access-tokens/new"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-gray-600"
+          >
+            Create a token
+            <ExternalLink className="size-3" aria-hidden />
+            <span className="sr-only">(opens GitHub)</span>
+          </a>
+        </p>
+      )}
       {form.alert && (
         <FormAlert
           title={form.alert.title}
@@ -663,10 +719,25 @@ function GitConnectForm({
           requestId={form.alert.requestId}
         />
       )}
+      {bitbucket && (
+        <Field
+          id="code-email"
+          type="email"
+          label="Its Atlassian account email"
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            form.touch('account_email');
+          }}
+          error={form.fieldErrors.account_email}
+          disabled={pending}
+          autoComplete="off"
+        />
+      )}
       <Field
-        id="github-token"
+        id="code-token"
         type="password"
-        label="Personal access token"
+        label={bitbucket ? 'API token' : 'Personal access token'}
         value={token}
         onChange={(e) => {
           setToken(e.target.value);
@@ -678,7 +749,7 @@ function GitConnectForm({
       />
       <div className="flex gap-2">
         <Button type="submit" size="sm" loading={pending}>
-          {pending ? 'Checking with GitHub' : replacing ? 'Replace account' : 'Connect'}
+          {pending ? `Checking with ${host.name}` : replacing ? 'Replace account' : 'Connect'}
         </Button>
         {replacing && (
           <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onDone}>
@@ -695,12 +766,15 @@ function Connected({
   tool,
   intake,
   canEdit,
+  hostName = 'its code host',
   onReplace,
 }: {
   employee: Employee;
   tool: EmployeeTool;
   intake: TicketIntakeStatus | null;
   canEdit: boolean;
+  /** For code hosts: "Bitbucket" or "GitHub". */
+  hostName?: string;
   onReplace: () => void;
 }) {
   const jira = tool.kind === 'jira';
@@ -838,7 +912,7 @@ function Connected({
         <p className="text-gray-600">
           {jira
             ? `${employee.display_name} will stop reading and changing Jira. Its API token is deleted here; revoke it in Atlassian too.`
-            : `${employee.display_name} will stop using GitHub. Its token is deleted here; revoke it in GitHub too.`}
+            : `${employee.display_name} will stop using ${hostName}. Its token is deleted here; revoke it in ${hostName} too.`}
         </p>
       )}
     </div>

@@ -83,7 +83,9 @@ export {
   getIntegration,
   listIntegrations,
   listTools,
-  normalizeGitHubOwner,
+  CODE_HOSTS,
+  codeHostUrl,
+  normalizeCodeOwner,
   normalizeProjects,
   normalizeRepos,
   normalizeSiteUrl,
@@ -91,4 +93,5 @@ export {
   saveIntegration,
   toolAvailable,
   updateTool,
+  type CodeHost,
 } from './tools';

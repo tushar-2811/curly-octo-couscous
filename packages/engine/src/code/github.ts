@@ -1,46 +1,12 @@
-/**
- * GitHub, as the code host an AI employee uses (the "git_host" tool). For now it checks an
- * account while connecting it during onboarding: who the token belongs to, and which of the
- * organization's allowed repositories it can open. Code questions and ticket work are done
- * by a coding agent working in a checkout made with this account (later steps).
- */
+import { CodeHostError, type CodeHostAccount, type CodeHostClient, type RepoAccess } from './types';
 
-export type CodeHostErrorCode =
-  'auth' | 'forbidden' | 'not_found' | 'rate_limited' | 'timeout' | 'unavailable' | 'bad_request';
-
-/** A failed code host call. `retryable` errors are worth trying again later. */
-export class CodeHostError extends Error {
-  readonly retryable: boolean;
-  constructor(
-    public readonly code: CodeHostErrorCode,
-    message: string,
-    public readonly status?: number,
-  ) {
-    super(message);
-    this.name = 'CodeHostError';
-    this.retryable = code === 'rate_limited' || code === 'timeout' || code === 'unavailable';
-  }
-}
-
-export interface CodeHostAccount {
-  id: string;
-  /** The login, e.g. "nova-ai". */
-  name: string;
-  email: string | null;
-}
-
-export interface RepoAccess {
-  repo: string;
-  /** It can open the repository. */
-  read: boolean;
-  /** It can push branches (needed to open pull requests later). */
-  write: boolean;
-}
+/** GitHub as a code host, with a personal access token. */
 
 const API = 'https://api.github.com';
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 
-export class GitHubClient {
+export class GitHubClient implements CodeHostClient {
+  readonly host = 'github';
   constructor(
     private readonly token: string,
     private readonly options: { timeoutMs?: number; fetch?: typeof fetch } = {},
