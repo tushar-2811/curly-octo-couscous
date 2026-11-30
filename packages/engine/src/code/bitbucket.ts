@@ -22,7 +22,10 @@ const SLUG = /^[A-Za-z0-9_.-]{1,100}$/;
 
 export class BitbucketClient implements CodeHostClient {
   readonly host = 'bitbucket';
-  private readonly auth: string;
+  private auth: string;
+  private readonly bearer: string;
+  /** Basic (email + token) is tried first; Bearer (token alone) when Basic is refused. */
+  private triedBearer = false;
 
   constructor(
     email: string,
@@ -30,6 +33,7 @@ export class BitbucketClient implements CodeHostClient {
     private readonly options: { timeoutMs?: number; fetch?: typeof fetch } = {},
   ) {
     this.auth = `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`;
+    this.bearer = `Bearer ${token}`;
   }
 
   async me(): Promise<CodeHostAccount> {
@@ -79,6 +83,26 @@ export class BitbucketClient implements CodeHostClient {
 
   /** Null on 404 (missing, or not visible to this account). */
   private async get<T = unknown>(path: string): Promise<T | null> {
+    try {
+      return await this.once<T>(path);
+    } catch (err) {
+      // A refused email + token: the token may still work alone (Bearer).
+      if (err instanceof CodeHostError && err.code === 'auth' && !this.triedBearer) {
+        this.triedBearer = true;
+        const basic = this.auth;
+        this.auth = this.bearer;
+        try {
+          return await this.once<T>(path);
+        } catch (again) {
+          this.auth = basic;
+          throw again;
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async once<T>(path: string): Promise<T | null> {
     let res: Response;
     try {
       res = await (this.options.fetch ?? fetch)(`${API}${path}`, {
@@ -95,8 +119,13 @@ export class BitbucketClient implements CodeHostClient {
     if (!res.ok) {
       const detail = (await res.text().catch(() => '')).slice(0, 300);
       const s = res.status;
-      if (s === 401)
-        throw new CodeHostError('auth', 'Bitbucket rejected the email and API token', s);
+      if (s === 401) {
+        throw new CodeHostError(
+          'auth',
+          'Bitbucket rejected the email and API token: use the email of the Atlassian account that created it, and an "API token with scopes" for Bitbucket',
+          s,
+        );
+      }
       if (s === 403) {
         throw new CodeHostError(
           'forbidden',

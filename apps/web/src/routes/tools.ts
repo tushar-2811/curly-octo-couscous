@@ -126,9 +126,11 @@ function toolProblem(kind: string, err: unknown, log: FastifyBaseLogger, host?: 
         {
           path: 'api_token',
           message:
-            kind === 'jira' || host === 'bitbucket'
-              ? `${name} did not accept this email and API token`
-              : `${name} did not accept this token`,
+            host === 'bitbucket'
+              ? 'Bitbucket did not accept this email and API token. Use the email of the Atlassian account that created the token, and create it with "Create API token with scopes", choosing Bitbucket.'
+              : kind === 'jira'
+                ? `${name} did not accept this email and API token`
+                : `${name} did not accept this token`,
         },
       ],
     });

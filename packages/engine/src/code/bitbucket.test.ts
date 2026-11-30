@@ -47,6 +47,22 @@ describe('Bitbucket client', () => {
     expect(bb.calls.some((c) => c.includes('..'))).toBe(false);
   });
 
+  it('tries the token alone when Bitbucket refuses the email and token', async () => {
+    const seen: string[] = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      seen.push(auth.split(' ')[0]!);
+      return auth === 'Bearer ATATT-token'
+        ? new Response(JSON.stringify({ account_id: 'acc-2', display_name: 'Nova' }), {
+            status: 200,
+          })
+        : new Response('{}', { status: 401 });
+    };
+    const client = new BitbucketClient('wrong@co.test', 'ATATT-token', { fetch: fetchImpl });
+    expect(await client.me()).toMatchObject({ id: 'acc-2' });
+    expect(seen).toEqual(['Basic', 'Bearer']);
+  });
+
   it('turns a refused token into an auth error', async () => {
     const bb = fakeBitbucket('nova@co.test', 'ATATT-token');
     const client = new BitbucketClient('nova@co.test', 'wrong', { fetch: bb.fetchImpl });

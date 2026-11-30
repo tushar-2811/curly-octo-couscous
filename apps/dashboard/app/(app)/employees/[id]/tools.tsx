@@ -67,6 +67,9 @@ export function Tools({
               {w.key === 'git_host' ? (
                 <GitTool
                   employee={employee}
+                  atlassianEmail={
+                    tools.connected.find((t) => t.kind === 'jira')?.account_email ?? null
+                  }
                   integration={tools.integrations.find((i) => i.kind === 'git_host') ?? null}
                   tool={tools.connected.find((t) => t.kind === 'git_host') ?? null}
                   required={w.required}
@@ -433,12 +436,15 @@ const hostOf = (i: Integration | null): Host => (i?.host === 'github' ? 'github'
 /** The organization's code host (Bitbucket or GitHub), and the employee's own account on it. */
 function GitTool({
   employee,
+  atlassianEmail,
   integration,
   tool,
   required,
   canEdit,
 }: {
   employee: Employee;
+  /** The email of its Atlassian account, from its Jira connection: Bitbucket uses the same. */
+  atlassianEmail: string | null;
   integration: Integration | null;
   tool: EmployeeTool | null;
   required: boolean;
@@ -510,6 +516,7 @@ function GitTool({
           ) : canEdit ? (
             <GitConnectForm
               employee={employee}
+              atlassianEmail={atlassianEmail}
               integration={integration}
               replacing={Boolean(tool)}
               onDone={() => setReplacing(false)}
@@ -633,11 +640,13 @@ function ReposForm({
 /** Connect the employee's own Bitbucket or GitHub account, checked before it is saved. */
 function GitConnectForm({
   employee,
+  atlassianEmail,
   integration,
   replacing,
   onDone,
 }: {
   employee: Employee;
+  atlassianEmail: string | null;
   integration: Integration;
   replacing: boolean;
   onDone: () => void;
@@ -646,7 +655,7 @@ function GitConnectForm({
   const form = useFormErrors();
   const bitbucket = hostOf(integration) === 'bitbucket';
   const host = HOSTS[hostOf(integration)];
-  const [email, setEmail] = useState(employee.email ?? '');
+  const [email, setEmail] = useState(atlassianEmail ?? '');
   const [token, setToken] = useState('');
   const [pending, setPending] = useState(false);
   const repos = integration.repos.length > 0 ? ` (${integration.repos.join(', ')})` : '';
@@ -724,6 +733,7 @@ function GitConnectForm({
           id="code-email"
           type="email"
           label="Its Atlassian account email"
+          hint="The account that created the API token (the same one as for Jira)."
           value={email}
           onChange={(e) => {
             setEmail(e.target.value);
