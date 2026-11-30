@@ -83,6 +83,10 @@ const app = await buildApp({
       ),
       // Typed test messages are for trying the classifier before Chat and Gmail intake.
       allowTestMessages: config.APP_ENV === 'local' || config.APP_ENV === 'dev',
+      jiraIntakeOrgId:
+        config.JIRA_INTAKE_ENABLED && models.jiraWriter && config.JIRA_ORG_ID
+          ? config.JIRA_ORG_ID
+          : null,
     },
     onboarding: new TemporalOnboardingSignals(
       {

@@ -12,6 +12,8 @@ export interface Mentionable {
   email: string | null;
   chat_user: string | null;
   memberId: string | null;
+  /** Jira account id, for mentions in Jira comments. */
+  jira_account?: string | null;
 }
 
 const MAX_PEOPLE = 12;
@@ -48,9 +50,17 @@ export async function mentionablePeople(
   trx: Tx,
   input: {
     employeeId: string;
-    sender: { memberId: string | null; name: string | null; email: string | null };
+    sender: {
+      memberId: string | null;
+      name: string | null;
+      email: string | null;
+      /** Their account on the source (Jira), so they can be mentioned without an email. */
+      externalId?: string | null;
+    };
     memberIds: string[];
     names: string[];
+    /** People known only on the source, e.g. a ticket's reporter in Jira. */
+    extra?: Mentionable[];
   },
 ): Promise<Mentionable[]> {
   const names = [...new Set(input.names.map((n) => n.trim().toLowerCase()).filter(Boolean))];
@@ -80,12 +90,13 @@ export async function mentionablePeople(
   const senderMember = members.find((m) => m.id === input.sender.memberId);
   const senderName = senderMember?.display_name ?? input.sender.name;
   const senderEmail = senderMember?.email ?? input.sender.email;
-  if (senderName && senderEmail) {
+  if (senderName && (senderEmail || input.sender.externalId)) {
     add({
       name: senderName,
-      email: senderEmail.toLowerCase(),
+      email: senderEmail?.toLowerCase() ?? null,
       chat_user: null,
       memberId: input.sender.memberId,
+      jira_account: input.sender.externalId ?? null,
     });
   }
   for (const m of members) {
@@ -95,6 +106,11 @@ export async function mentionablePeople(
       chat_user: null,
       memberId: m.id,
     });
+  }
+  for (const p of input.extra ?? []) {
+    const same = people.find((x) => x.name.toLowerCase() === p.name.toLowerCase());
+    if (same) same.jira_account ??= p.jira_account ?? null;
+    else add(p);
   }
   const emails = people.map((p) => p.email).filter((e): e is string => Boolean(e));
   if (emails.length > 0) {
@@ -116,7 +132,13 @@ export async function mentionablePeople(
 export function applyMentions(
   text: string,
   people: Mentionable[],
-  options: { channel: 'chat' | 'email'; inSpace: boolean; senderEmail: string | null },
+  options: {
+    channel: 'chat' | 'email' | 'jira';
+    inSpace: boolean;
+    senderEmail: string | null;
+    /** Who the sender is when there is no email (a Jira account). */
+    senderName?: string | null;
+  },
 ): { body: string; mentions: ReplyMention[] } {
   let body = text;
   const firsts = new Map<string, number>();
@@ -141,13 +163,20 @@ export function applyMentions(
     for (const p of people) body = body.replace(new RegExp(`@${escape(p.name)}\\b`, 'gi'), p.name);
     return { body, mentions: [] };
   }
-  const sender = people.find((p) => p.email && p.email === options.senderEmail);
+  const sender =
+    people.find((p) => p.email && p.email === options.senderEmail) ??
+    (options.senderName ? people.find((p) => p.name === options.senderName) : undefined);
   if (options.inSpace && sender && !new RegExp(`@${escape(sender.name)}\\b`, 'i').test(body)) {
     body = `@${sender.name} ${body}`;
   }
   const mentions = people
     .filter((p) => new RegExp(`@${escape(p.name)}\\b`, 'i').test(body))
-    .map((p) => ({ name: p.name, email: p.email, chat_user: p.chat_user }));
+    .map((p) => ({
+      name: p.name,
+      email: p.email,
+      chat_user: p.chat_user,
+      ...(p.jira_account ? { jira_account: p.jira_account } : {}),
+    }));
   return { body, mentions };
 }
 

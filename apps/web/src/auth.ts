@@ -34,6 +34,8 @@ export interface AuthDeps {
     jira?: JiraReader | null;
     /** Test messages only plan Jira changes; they never make them. */
     jiraWriter?: JiraWriter | null;
+    /** The organization whose Jira ticket comments AI employees read and answer. */
+    jiraIntakeOrgId?: string | null;
     /** Processing in the worker. Absent in tests: messages are processed in the request. */
     dispatcher?: MessageDispatcher;
     allowTestMessages: boolean;

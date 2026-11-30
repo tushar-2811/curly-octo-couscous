@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   issueEvidenceText,
   JiraError,
+  OWN_COMMENT_PROPERTY,
   type AdfNode,
   type JiraIssue,
   type JiraTransition,
@@ -116,7 +117,7 @@ export interface JiraActionRequest {
   thread: { sender: string; text: string }[];
   /** Tickets named in the conversation (not found by a search). */
   issues: JiraIssue[];
-  channel: 'chat' | 'email';
+  channel: 'chat' | 'email' | 'jira';
 }
 
 export interface JiraActionOutcome {
@@ -454,7 +455,8 @@ export async function runJiraActions(
 
   const outcomes: JiraActionOutcome[] = [];
   const requester = request.message.sender_name ?? request.message.sender_email ?? 'a colleague';
-  const via = request.channel === 'email' ? 'email' : 'Google Chat';
+  const via =
+    request.channel === 'email' ? 'email' : request.channel === 'jira' ? 'Jira' : 'Google Chat';
   for (const [seq, step] of steps.entries()) {
     const issue = issues.find((i) => i.key === step.key)!;
     const kind = step.kind === 'assign_to_me' ? 'assign' : step.kind;
@@ -628,7 +630,12 @@ async function perform(
   if (mentions.length === 0) await resolve(fallback);
   if (mentions.length === 0) return skip('nobody on the ticket could be @mentioned');
   const footer = `${ctx.request.employee.name} (AI employee), asked by ${ctx.requester} in ${ctx.via}`;
-  if (!dryRun) await deps.writer.comment(issue.key, commentAdf(mentions, text, footer));
+  if (!dryRun) {
+    // Tagged, so the employee never reads its own comment as a message.
+    await deps.writer.comment(issue.key, commentAdf(mentions, text, footer), {
+      [OWN_COMMENT_PROPERTY]: { employee_id: ctx.request.employee.id, kind: 'action' },
+    });
+  }
   return done(summaryOf(kind, issue.key, mentions.map((m) => m.name).join(', ')));
 }
 

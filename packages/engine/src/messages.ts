@@ -30,6 +30,8 @@ export interface InboundInput {
   to: string[];
   cc: string[];
   sentAt: Date;
+  /** The sender's account on the source (their Jira account id). */
+  senderExternalId?: string | null;
   /** Email only: Message-ID and References headers, for threading the reply. */
   emailMessageId?: string | null;
   emailReferences?: string | null;
@@ -79,6 +81,7 @@ export async function recordInbound(
       to_addresses: input.to.map((a) => a.trim().toLowerCase()),
       cc_addresses: input.cc.map((a) => a.trim().toLowerCase()),
       sent_at: input.sentAt,
+      sender_external_id: input.senderExternalId?.slice(0, 200) ?? null,
       email_message_id: input.emailMessageId?.slice(0, 998) ?? null,
       email_references: input.emailReferences?.slice(0, 8000) ?? null,
       last_error: null,

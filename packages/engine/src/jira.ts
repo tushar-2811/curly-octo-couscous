@@ -71,6 +71,31 @@ export interface AdfNode {
   content?: AdfNode[];
 }
 
+/** A ticket comment as Jira stores it, for reading comments as messages. */
+export interface JiraRawComment {
+  id: string;
+  created: string;
+  author: { accountId: string; displayName: string; email: string | null } | null;
+  /** Atlassian Document Format. */
+  body: unknown;
+  /** Comment properties (key → value), e.g. the tag on the employee's own comments. */
+  properties: Record<string, unknown>;
+}
+
+/** Reading recent ticket activity (Jira as an intake). */
+export interface JiraFeed {
+  readonly site: string;
+  /** Tickets updated in the last `minutes`, in allowed projects, newest first. */
+  recentlyUpdated(minutes: number, limit: number): Promise<{ key: string; summary: string }[]>;
+  /** A ticket's newest comments, with their properties. */
+  listComments(key: string, max: number): Promise<JiraRawComment[]>;
+  allows(key: string): boolean;
+}
+
+/** Hidden comment property on everything an employee writes in Jira: finds a reply already
+ * posted, and keeps the employee from answering itself. */
+export const OWN_COMMENT_PROPERTY = 'aiw.outbound';
+
 export interface JiraWriter {
   /** The Atlassian account the API token belongs to. */
   myself(): Promise<JiraUser>;
@@ -78,7 +103,12 @@ export interface JiraWriter {
   findUser(email: string): Promise<JiraUser | null>;
   transitions(key: string): Promise<JiraTransition[]>;
   transition(key: string, transitionId: string): Promise<void>;
-  comment(key: string, body: AdfNode): Promise<{ id: string }>;
+  /** Add a comment, tagged with hidden properties (see OWN_COMMENT_PROPERTY). */
+  comment(
+    key: string,
+    body: AdfNode,
+    properties?: Record<string, unknown>,
+  ): Promise<{ id: string }>;
   assign(key: string, accountId: string): Promise<void>;
   allows(key: string): boolean;
 }
@@ -177,7 +207,7 @@ export interface JiraCloudOptions {
 }
 
 /** Jira Cloud REST API v3 with an Atlassian API token (Basic auth). */
-export class JiraCloudClient implements JiraReader, JiraWriter {
+export class JiraCloudClient implements JiraReader, JiraWriter, JiraFeed {
   readonly site: string;
   private readonly auth: string;
   private readonly projects: Set<string>;
@@ -349,14 +379,71 @@ export class JiraCloudClient implements JiraReader, JiraWriter {
     });
   }
 
-  async comment(key: string, body: AdfNode): Promise<{ id: string }> {
+  async comment(
+    key: string,
+    body: AdfNode,
+    properties: Record<string, unknown> = {},
+  ): Promise<{ id: string }> {
     this.mustAllow(key);
+    const props = Object.entries(properties).map(([k, value]) => ({ key: k, value }));
     const out = await this.write<{ id: string }>(
       'POST',
       `/rest/api/3/issue/${encodeURIComponent(key)}/comment`,
-      { body },
+      { body, ...(props.length > 0 ? { properties: props } : {}) },
     );
     return { id: out.id };
+  }
+
+  // ── Recent activity ─────────────────────────────────────────────────────────────────
+
+  async recentlyUpdated(
+    minutes: number,
+    limit: number,
+  ): Promise<{ key: string; summary: string }[]> {
+    const scope =
+      this.projects.size > 0 ? `project in (${[...this.projects].join(', ')}) AND ` : '';
+    const m = Math.max(1, Math.min(Math.ceil(minutes), 7 * 24 * 60));
+    const out = await this.request<{ issues?: { key: string; fields: { summary?: string } }[] }>(
+      'POST',
+      '/rest/api/3/search/jql',
+      {
+        jql: `${scope}updated >= -${m}m ORDER BY updated DESC`,
+        maxResults: Math.min(Math.max(limit, 1), 100),
+        fields: ['summary'],
+      },
+    );
+    return (out?.issues ?? [])
+      .filter((i) => this.allows(i.key))
+      .map((i) => ({ key: i.key, summary: String(i.fields.summary ?? '') }));
+  }
+
+  async listComments(key: string, max: number): Promise<JiraRawComment[]> {
+    if (!this.allows(key)) return [];
+    const out = await this.request<{
+      comments?: {
+        id: string;
+        created?: string;
+        author?: { accountId?: string; displayName?: string; emailAddress?: string };
+        body?: unknown;
+        properties?: { key: string; value: unknown }[];
+      }[];
+    }>(
+      'GET',
+      `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=${Math.min(Math.max(max, 1), 50)}&expand=properties`,
+    );
+    return (out?.comments ?? []).map((c) => ({
+      id: c.id,
+      created: c.created ?? '',
+      author: c.author?.accountId
+        ? {
+            accountId: c.author.accountId,
+            displayName: c.author.displayName ?? 'Someone',
+            email: c.author.emailAddress?.toLowerCase() ?? null,
+          }
+        : null,
+      body: c.body,
+      properties: Object.fromEntries((c.properties ?? []).map((p) => [p.key, p.value])),
+    }));
   }
 
   async assign(key: string, accountId: string): Promise<void> {

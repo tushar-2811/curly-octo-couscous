@@ -3,6 +3,7 @@ import { createDb } from '@aiw/db';
 import { createModels, GoogleTokenBroker, GoogleWorkspace } from '@aiw/engine';
 import { SecretBox } from '@aiw/platform';
 import { GoogleRunner } from './google-runner';
+import { JiraRunner } from './jira-runner';
 import { fileURLToPath } from 'node:url';
 import { createLogger, resolveLogFormat, startTelemetry, stopTelemetry } from '@aiw/logger';
 import { Client, Connection } from '@temporalio/client';
@@ -177,12 +178,33 @@ const googleIntake =
       })
     : null;
 googleIntake?.start();
+
+// Jira as an intake: replies are Jira comments, so it needs Jira writing too.
+const jiraIntake =
+  config.JIRA_INTAKE_ENABLED && models.jiraWriter && config.JIRA_ORG_ID
+    ? new JiraRunner({
+        db,
+        feed: models.jiraWriter,
+        client,
+        taskQueue: config.TEMPORAL_TASK_QUEUE,
+        logger,
+        orgId: config.JIRA_ORG_ID,
+        pollSeconds: config.JIRA_POLL_SECONDS,
+      })
+    : null;
+if (jiraIntake) jiraIntake.start();
+else if (config.JIRA_INTAKE_ENABLED) {
+  logger.warn(
+    'jira intake is off: it needs JIRA_ACTIONS_ENABLED, the Jira settings and JIRA_ORG_ID',
+  );
+}
 setTimeout(() => void sweep(), 5000);
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     clearInterval(sweepTimer);
     void googleIntake?.stop();
+    void jiraIntake?.stop();
     logger.info({ signal }, 'shutting down worker; finishing in-flight tasks');
     worker.shutdown();
   });

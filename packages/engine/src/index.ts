@@ -73,10 +73,14 @@ export {
   JIRA_KEY,
   JiraCloudClient,
   JiraError,
+  OWN_COMMENT_PROPERTY,
+  type JiraFeed,
   type JiraIssue,
   type JiraReader,
   type JiraWriter,
 } from './jira';
+export { noteJiraPollError, pollJiraComments } from './jira-intake';
+export { replyAdf, sendJiraReply, type JiraChannel } from './jira-reply';
 export { jiraEvidence } from './jira-evidence';
 export {
   commentAdf,
@@ -119,7 +123,7 @@ export {
   postChatReply,
   type ChatDeps,
 } from './google/chat';
-export { sendQueuedReplies, sendReply } from './google/delivery';
+export { sendQueuedReplies, sendReply, type DeliveryDeps } from './google/delivery';
 export {
   ensureGmailWatch,
   gmailEmployees,

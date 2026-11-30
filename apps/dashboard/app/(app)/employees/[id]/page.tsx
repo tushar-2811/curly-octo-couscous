@@ -3,10 +3,12 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { LoadError } from '@/components/load-error';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { apiFetch, getMe } from '@/lib/api';
 import { ApiError } from '@/lib/api-error';
 import { listPeople, listUnits } from '@/lib/structure';
-import type { EmployeeDetail, MemberRow, OrgUnit } from '@/lib/types';
+import type { EmployeeDetail, JiraIntakeStatus, MemberRow, OrgUnit } from '@/lib/types';
+import { formatDateTime } from '@/lib/utils';
 import { EmployeeState } from '../employee-state';
 import { GoogleAccount, type LinkResult } from './google-account';
 import { Lifecycle } from './lifecycle';
@@ -63,7 +65,16 @@ export default async function EmployeePage({
     );
   }
 
-  const { employee, template, onboarding, identities, google_configured, chat, gmail } = detail;
+  const {
+    employee,
+    template,
+    onboarding,
+    identities,
+    google_configured,
+    chat,
+    gmail,
+    jira_intake,
+  } = detail;
   const terminated = employee.status === 'terminated';
 
   return (
@@ -127,6 +138,7 @@ export default async function EmployeePage({
           isAdmin={isAdmin}
           result={linkResult}
         />
+        {jira_intake && <JiraIntake name={employee.display_name} status={jira_intake} />}
         <Profile
           employee={employee}
           template={template}
@@ -145,5 +157,33 @@ function BackLink() {
     <Link href="/employees" className="mb-4 inline-block text-sm text-gray-600 hover:text-black">
       ← AI employees
     </Link>
+  );
+}
+
+/** Whether ticket comments that address the employee are being read, and any error. */
+function JiraIntake({ name, status }: { name: string; status: JiraIntakeStatus }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Jira</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-1 text-sm">
+        <p>
+          Comments that mention {name} on tickets{status.site ? ` at ${status.site}` : ''} are
+          answered with a Jira comment.
+        </p>
+        {status.last_error ? (
+          <p role="alert" className="font-semibold text-red-600 [overflow-wrap:anywhere]">
+            Error: reading Jira comments failed: {status.last_error}
+          </p>
+        ) : (
+          <p className="text-gray-600">
+            {status.last_polled_at
+              ? `Last checked ${formatDateTime(status.last_polled_at)}`
+              : 'Starting… The worker checks within a minute.'}
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }

@@ -128,7 +128,7 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
   app.get('/v1/employees/:id', async (request) => {
     const { ctx } = await requireMember(request, db);
     const { id } = idParam.parse(request.params);
-    const [row, identities, chatSub, mailbox] = await withTenant(db, ctx.orgId, (trx) =>
+    const [row, identities, chatSub, mailbox, jiraCursor] = await withTenant(db, ctx.orgId, (trx) =>
       Promise.all([
         getEmployee(trx, id),
         listIdentities(trx, id),
@@ -149,6 +149,11 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
             'last_error',
           ])
           .where('employee_id', '=', id)
+          .executeTakeFirst(),
+        trx
+          .selectFrom('conversations.jira_cursors')
+          .select(['site', 'last_polled_at', 'last_error'])
+          .where('org_id', '=', ctx.orgId)
           .executeTakeFirst(),
       ]),
     );
@@ -173,6 +178,14 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
             }
           : null,
       },
+      jira_intake:
+        deps.engine?.jiraIntakeOrgId === ctx.orgId
+          ? {
+              site: jiraCursor?.site ?? null,
+              last_polled_at: iso(jiraCursor?.last_polled_at ?? null),
+              last_error: jiraCursor?.last_error ?? null,
+            }
+          : null,
       gmail: {
         configured: Boolean(deps.google?.scopes?.some((s) => s.includes('/auth/gmail.'))),
         mailbox: mailbox

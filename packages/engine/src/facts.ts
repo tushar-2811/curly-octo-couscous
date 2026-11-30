@@ -34,7 +34,7 @@ export interface AddressingFacts {
 }
 
 export interface FactsInput {
-  source: 'google_chat' | 'gmail' | 'simulated';
+  source: 'google_chat' | 'gmail' | 'jira' | 'simulated';
   spaceType: 'direct' | 'group' | 'space' | 'email' | null;
   senderEmail: string | null;
   body: string;
@@ -86,7 +86,9 @@ export function computeFacts(
     name_in_text: nameAppears(employee.displayName, `${message.subject ?? ''}\n${message.body}`),
     in_my_thread: context.inMyThread,
     sender_is_member: context.senderIsMember,
-    sender_in_domain: inDomain(message.senderEmail, context.orgDomain),
+    // The Jira site belongs to the organization (JIRA_ORG_ID): its people are colleagues,
+    // even when Jira hides their email.
+    sender_in_domain: message.source === 'jira' || inDomain(message.senderEmail, context.orgDomain),
     from_self: message.senderEmail !== null && isMe(message.senderEmail),
   };
 }

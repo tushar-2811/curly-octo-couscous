@@ -1,5 +1,5 @@
 import { VoyageEmbedder, type Embedder } from './embeddings';
-import { JiraCloudClient, type JiraReader, type JiraWriter } from './jira';
+import { JiraCloudClient, type JiraFeed, type JiraReader, type JiraWriter } from './jira';
 import { OpenAiLlm, type StructuredLlm } from './llm';
 
 export interface ModelSettings {
@@ -23,7 +23,7 @@ export function createModels(settings: ModelSettings): {
   embedder: Embedder | null;
   jira: JiraReader | null;
   /** Set only when Jira is configured and JIRA_ACTIONS_ENABLED is on. */
-  jiraWriter: JiraWriter | null;
+  jiraWriter: (JiraWriter & JiraFeed) | null;
 } {
   const jira =
     settings.JIRA_BASE_URL && settings.ATLASSIAN_EMAIL && settings.ATLASSIAN_ACCESS_TOKEN

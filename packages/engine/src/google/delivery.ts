@@ -1,16 +1,27 @@
 import { withTenant, type Database, type Kysely, type OutboundMessage } from '@aiw/db';
 import type { Logger } from '@aiw/logger';
+import { JiraError } from '../jira';
+import { sendJiraReply, type JiraChannel } from '../jira-reply';
 import { postChatReply } from './chat';
 import { GoogleApiError } from './errors';
 import { sendEmailReply } from './gmail';
 import type { GoogleWorkspace } from './workspace';
 
-type DeliveryDeps = { db: Kysely<Database>; google: GoogleWorkspace; logger: Logger };
+class NotConfigured extends Error {}
 
-const CHANNEL = { google_chat: 'chat', gmail: 'email' } as const;
+export type DeliveryDeps = {
+  db: Kysely<Database>;
+  /** Chat and email; null when Google is not set up. */
+  google?: GoogleWorkspace | null;
+  /** Jira comments; null when Jira writing is off. */
+  jira?: JiraChannel | null;
+  logger: Logger;
+};
+
+const CHANNEL = { google_chat: 'chat', gmail: 'email', jira: 'jira' } as const;
 
 /**
- * Send one queued reply where its message came from: Chat or email. Safe to repeat (each
+ * Send one queued reply where its message came from: Chat, email or a Jira comment. Safe to repeat (each
  * channel finds a reply it already sent). Retryable failures throw; others mark the reply
  * failed. Test messages and replies already sent are left as they are.
  */
@@ -40,17 +51,34 @@ export async function sendReply(
       ])
       .where('id', '=', reply.in_reply_to)
       .executeTakeFirstOrThrow();
-    return { reply, inbound };
+    const employee = await trx
+      .selectFrom('workforce.members')
+      .select('display_name')
+      .where('id', '=', reply.employee_id)
+      .executeTakeFirstOrThrow();
+    return { reply, inbound: { ...inbound, employeeName: employee.display_name } };
   });
   if (reply.status !== 'queued' || inbound.source === 'simulated') return reply;
   const channel = CHANNEL[inbound.source];
   const auth = { orgId, employeeId: reply.employee_id };
   const started = performance.now();
   try {
-    const out =
-      inbound.source === 'gmail'
-        ? await sendEmailReply(deps, auth, reply, inbound)
-        : await postChatReply(deps, auth, reply, inbound);
+    let out: { externalId: string; alreadySent: boolean };
+    if (inbound.source === 'jira') {
+      if (!deps.jira) throw new NotConfigured('Jira writing is off (JIRA_ACTIONS_ENABLED)');
+      out = await sendJiraReply({ jira: deps.jira, logger: deps.logger }, reply, {
+        reply_thread: inbound.reply_thread,
+        employeeName: inbound.employeeName,
+        employeeId: reply.employee_id,
+      });
+    } else {
+      if (!deps.google) throw new NotConfigured('Google is not set up');
+      const google = { ...deps, google: deps.google };
+      out =
+        inbound.source === 'gmail'
+          ? await sendEmailReply(google, auth, reply, inbound)
+          : await postChatReply(google, auth, reply, inbound);
+    }
     const sent = await withTenant(deps.db, orgId, (trx) =>
       trx
         .updateTable('conversations.outbound_messages')
@@ -72,12 +100,17 @@ export async function sendReply(
     );
     return sent;
   } catch (err) {
-    const code = err instanceof GoogleApiError ? err.code : 'unknown';
+    const code =
+      err instanceof GoogleApiError || err instanceof JiraError
+        ? err.code
+        : err instanceof NotConfigured
+          ? 'not_configured'
+          : 'unknown';
     deps.logger.error(
       { err, reply_id: reply.id, channel, code },
       `sending reply by ${channel} failed`,
     );
-    if (err instanceof GoogleApiError && err.retryable) throw err;
+    if ((err instanceof GoogleApiError || err instanceof JiraError) && err.retryable) throw err;
     return withTenant(deps.db, orgId, (trx) =>
       trx
         .updateTable('conversations.outbound_messages')

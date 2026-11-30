@@ -329,6 +329,44 @@ describe.skipIf(!url)('processing messages', () => {
     expect(reply.mentions).toEqual([{ name: 'Mia', email: `mia@${domain}`, chat_user: null }]);
   });
 
+  it('answers a Jira comment about its own ticket, @mentioning the commenter', async () => {
+    const asked: string[] = [];
+    const jira = {
+      site: 'example.atlassian.net',
+      allows: () => true,
+      getIssue: async (key: string) => {
+        asked.push(key);
+        return null;
+      },
+      searchText: async () => [],
+    };
+    const { message } = await receive({
+      source: 'jira',
+      externalId: `PF-88/comment/${run}`,
+      threadKey: 'jira:PF-88',
+      replyThread: 'PF-88',
+      spaceName: 'jira:PF-88',
+      spaceType: 'space',
+      senderExternalId: 'acc-mia',
+      body: '@Nova what is left here?',
+      mentions: [`nova@${domain}`],
+    });
+    llm.next.push(
+      answer({ needs: [], references: { jira_keys: [], repos: [], people: [], urls: [] } }),
+    );
+    llm.replies.push({ reply: 'Only QA is left.', answered: 'yes', used_sources: [] });
+    const before = llm.requests.length;
+    const result = await processMessage({ db, llm, jira, logger: silent }, ctx.orgId, message.id);
+    expect(asked).toEqual(['PF-88']);
+    expect(llm.requests[before + 1]!.input).toContain('Channel: Jira comment');
+    // One reply, no "looking into it" comment, starting with the commenter's mention.
+    expect(result.replies.map((r) => r.kind)).toEqual(['reply']);
+    expect(result.replies[0]!.body).toBe('@Mia Only QA is left.');
+    expect(result.replies[0]!.mentions).toEqual([
+      { name: 'Mia', email: `mia@${domain}`, chat_user: null, jira_account: 'acc-mia' },
+    ]);
+  });
+
   it('answers ticket questions from Jira', async () => {
     const jira = {
       site: 'example.atlassian.net',

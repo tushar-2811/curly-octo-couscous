@@ -48,6 +48,15 @@ export const aiEnvSchema = z.object({
   JIRA_ACTIONS_ENABLED: z.stringbool().default(false),
   /** Most Jira changes one employee may make in an hour. */
   JIRA_ACTIONS_PER_HOUR: z.coerce.number().int().min(1).max(500).default(20),
+  /**
+   * Read ticket comments that address an AI employee and answer them in Jira. Needs
+   * JIRA_ACTIONS_ENABLED (replies are comments) and JIRA_ORG_ID.
+   */
+  JIRA_INTAKE_ENABLED: z.stringbool().default(false),
+  /** The organization this Jira site belongs to (its AI employees are the ones addressed). */
+  JIRA_ORG_ID: z.uuid('Use the organization id').optional(),
+  /** How often ticket comments are read. */
+  JIRA_POLL_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
 });
 
 /**

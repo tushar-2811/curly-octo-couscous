@@ -3,13 +3,14 @@ import {
   EngineError,
   extractConversationFacts,
   GoogleApiError,
+  JiraError,
   processMessage,
   sendQueuedReplies,
   sendReply,
   type GoogleWorkspace,
   type Embedder,
+  type JiraChannel,
   type JiraReader,
-  type JiraWriter,
   type StructuredLlm,
 } from '@aiw/engine';
 import type { Logger } from '@aiw/logger';
@@ -24,7 +25,8 @@ export interface ActivityDeps {
   llm?: StructuredLlm | null;
   embedder?: Embedder | null;
   jira?: JiraReader | null;
-  jiraWriter?: JiraWriter | null;
+  /** Changing tickets and posting replies as Jira comments; null unless enabled. */
+  jiraWriter?: JiraChannel | null;
   jiraActionsPerHour?: number;
   /** Google Chat, when set up: replies are posted as the employee. */
   google?: GoogleWorkspace | null;
@@ -148,16 +150,24 @@ export function createActivities(deps: ActivityDeps) {
       orgId: string;
       messageId: string;
     }): Promise<{ sent: number; failed: number }> {
-      if (!deps.google) return { sent: 0, failed: 0 };
+      if (!deps.google && !deps.jiraWriter) return { sent: 0, failed: 0 };
       try {
         return await sendQueuedReplies(
-          { db: requireDb(), google: deps.google, logger: deps.logger },
+          {
+            db: requireDb(),
+            google: deps.google ?? null,
+            jira: deps.jiraWriter ?? null,
+            logger: deps.logger,
+          },
           input.orgId,
           input.messageId,
         );
       } catch (err) {
         if (err instanceof GoogleApiError && !err.retryable) {
           throw ApplicationFailure.nonRetryable(err.message, `Google:${err.code}`);
+        }
+        if (err instanceof JiraError && !err.retryable) {
+          throw ApplicationFailure.nonRetryable(err.message, `Jira:${err.code}`);
         }
         throw err;
       }

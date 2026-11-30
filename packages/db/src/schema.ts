@@ -205,7 +205,7 @@ export interface OutboxEventsTable {
   dead: Generated<boolean>;
 }
 
-export type MessageSource = 'google_chat' | 'gmail' | 'simulated';
+export type MessageSource = 'google_chat' | 'gmail' | 'jira' | 'simulated';
 export type SpaceType = 'direct' | 'group' | 'space' | 'email';
 export type MessageStatus = 'received' | 'processing' | 'decided' | 'failed';
 export type DecisionAction =
@@ -241,6 +241,8 @@ export interface InboundMessagesTable {
   /** Email only: the Message-ID and References headers, for threading a reply. */
   email_message_id: ColumnType<string | null, string | null | undefined, string | null>;
   email_references: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The sender's account on the source, e.g. their Jira account id. */
+  sender_external_id: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
 /** What the employee decided to do with a message, and why. */
@@ -352,6 +354,18 @@ export interface ReplyMention {
   email: string | null;
   /** Chat user resource (users/123), when known. */
   chat_user: string | null;
+  /** Jira account id, for replies posted as Jira comments. */
+  jira_account?: string | null;
+}
+
+/** How far an organization's Jira ticket comments have been read. */
+export interface JiraCursorsTable {
+  org_id: string;
+  site: string;
+  last_comment_at: Timestamp;
+  last_polled_at: Timestamp | null;
+  last_error: string | null;
+  updated_at: Timestamp;
 }
 
 /** A person's Chat user id, learnt from their messages. */
@@ -432,6 +446,7 @@ export interface Database {
   'conversations.gmail_mailboxes': GmailMailboxesTable;
   'conversations.chat_people': ChatPeopleTable;
   'conversations.jira_actions': JiraActionsTable;
+  'conversations.jira_cursors': JiraCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;
   'knowledge.space_members': SpaceMembersTable;
   'knowledge.memory_sources': MemorySourcesTable;

@@ -146,6 +146,14 @@ export interface EmployeeDetail {
   google_configured: boolean;
   chat?: ChatStatus;
   gmail?: GmailStatus;
+  /** Present when this organization's Jira ticket comments are read. */
+  jira_intake?: JiraIntakeStatus | null;
+}
+
+export interface JiraIntakeStatus {
+  site: string | null;
+  last_polled_at: string | null;
+  last_error: string | null;
 }
 
 export interface ChatStatus {

@@ -299,7 +299,7 @@ export async function processMessage(
     // Slow lookups ahead: save and send "Looking into it…" before doing them.
     // Email gets one complete reply; a separate "looking into it" email would be noise.
     const ackRows =
-      decision.ackFirst && message.source !== 'gmail'
+      decision.ackFirst && message.source !== 'gmail' && message.source !== 'jira'
         ? await insertReplies(deps, orgId, [
             {
               ...base,
@@ -336,8 +336,12 @@ export async function processMessage(
         }),
       ),
       jiraEvidence(deps.jira ?? null, {
-        needed: decision.needs.includes('jira'),
-        keys: classification?.references.jira_keys ?? [],
+        // A Jira comment is about its own ticket, even when it does not name it.
+        needed: decision.needs.includes('jira') || message.source === 'jira',
+        keys: [
+          ...(message.source === 'jira' && message.reply_thread ? [message.reply_thread] : []),
+          ...(classification?.references.jira_keys ?? []),
+        ],
         text: queryText,
         summary: classification?.summary ?? null,
         ignore: employee.display_name.split(/\s+/),
@@ -368,7 +372,12 @@ export async function processMessage(
       );
     }
     // A request to change tickets: do it now, within the guardrails, then confirm in the reply.
-    const channel = message.source === 'gmail' ? ('email' as const) : ('chat' as const);
+    const channel =
+      message.source === 'gmail'
+        ? ('email' as const)
+        : message.source === 'jira'
+          ? ('jira' as const)
+          : ('chat' as const);
     const jiraNotes: string[] = [];
     if (decision.actOnJira) {
       if (!deps.jiraWriter) {
@@ -406,8 +415,24 @@ export async function processMessage(
           memberId: message.sender_member_id,
           name: message.sender_name,
           email: message.sender_email,
+          externalId: channel === 'jira' ? message.sender_external_id : null,
         },
         memberIds: orgChart.items.filter((i) => i.kind === 'person').map((i) => i.id),
+        // In a Jira comment, people on the ticket can be mentioned even if not in the app.
+        extra:
+          channel === 'jira'
+            ? jira.issues.flatMap((i) =>
+                [i.assigneeAccount, i.reporterAccount, ...i.commenters]
+                  .filter((a): a is NonNullable<typeof a> => Boolean(a))
+                  .map((a) => ({
+                    name: a.displayName,
+                    email: null,
+                    chat_user: null,
+                    memberId: null,
+                    jira_account: a.accountId,
+                  })),
+              )
+            : [],
         names: jira.issues.flatMap((i) =>
           [i.assignee, i.reporter].filter((n): n is string => Boolean(n)),
         ),
@@ -455,6 +480,7 @@ export async function processMessage(
         channel,
         inSpace: message.space_type === 'space' || message.space_type === 'group',
         senderEmail: message.sender_email,
+        senderName: message.sender_name,
       });
       row = {
         ...base,
