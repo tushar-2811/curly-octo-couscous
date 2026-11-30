@@ -8,7 +8,8 @@ import {
   type SpaceType,
 } from '@aiw/db';
 import type { Logger } from '@aiw/logger';
-import { chatMentionText, rememberChatUser } from '../mentions';
+import type { ChannelSender } from '../channels/types';
+import { rememberAccount, renderMentions } from '../mentions';
 import { recordInbound } from '../messages';
 import { GoogleApiError } from './errors';
 import type { ChatSpace, GoogleWorkspace, PulledMessage } from './workspace';
@@ -227,10 +228,11 @@ export async function ingestChatMessage(
   const recorded = await withTenant(deps.db, auth.orgId, async (trx) => {
     // Their Chat id, so replies can @mention them.
     if (person.email && sender.startsWith('users/')) {
-      await rememberChatUser(trx, {
+      await rememberAccount(trx, {
         orgId: auth.orgId,
+        provider: 'google_chat',
+        handle: sender,
         email: person.email,
-        chatUser: sender,
         name: person.name,
       });
     }
@@ -344,9 +346,25 @@ export async function postChatReply(
     throw new GoogleApiError('bad_request', 'Chat: the message has no space to reply in');
   }
   const posted = await deps.google.createMessage(auth, target.space_name, {
-    text: chatMentionText(reply.body, reply.mentions),
+    // "@Name" becomes a real mention: by Chat id when known, else by email.
+    text: renderMentions(reply.body, reply.mentions, (m, h) =>
+      h.google_chat ? `<${h.google_chat}>` : m.email ? `<users/${m.email}>` : null,
+    ),
     threadName: target.space_type === 'direct' ? null : target.reply_thread,
     requestId: reply.id,
   });
   return { externalId: posted.name, alreadySent: false };
+}
+
+/** The Google Chat channel's sender: replies posted as the employee. */
+export function chatSender(google: GoogleWorkspace): ChannelSender {
+  return {
+    deliver: (reply, target) =>
+      postChatReply(
+        { google },
+        { orgId: target.orgId, employeeId: target.employeeId },
+        reply,
+        target,
+      ),
+  };
 }

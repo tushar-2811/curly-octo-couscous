@@ -8,8 +8,8 @@ export interface EmployeeAddress {
   displayName: string;
   /** Every address the employee receives at (its company Google account). */
   emails: string[];
-  /** Google Chat user resource names, e.g. "users/1234". */
-  chatUserIds: string[];
+  /** The employee's handles on chat channels, e.g. "users/1234" in Google Chat. */
+  handles: string[];
 }
 
 export type RecipientRole = 'to' | 'cc' | 'not_listed';
@@ -34,7 +34,10 @@ export interface AddressingFacts {
 }
 
 export interface FactsInput {
-  source: 'google_chat' | 'gmail' | 'jira' | 'simulated';
+  /** From the channel: messages are addressed by @mentions, or by To and Cc (email). */
+  addressing: 'mentions' | 'recipients';
+  /** From the channel: its senders are colleagues even without a company email. */
+  sendersAreColleagues: boolean;
   spaceType: 'direct' | 'group' | 'space' | 'email' | null;
   senderEmail: string | null;
   body: string;
@@ -69,9 +72,9 @@ export function computeFacts(
   employee: EmployeeAddress,
   context: { orgDomain: string; senderIsMember: boolean; inMyThread: boolean },
 ): AddressingFacts {
-  const myIds = new Set([...employee.emails, ...employee.chatUserIds].map(lower));
+  const myIds = new Set([...employee.emails, ...employee.handles].map(lower));
   const isMe = (v: string) => myIds.has(lower(v));
-  const isEmail = message.source === 'gmail' || message.spaceType === 'email';
+  const isEmail = message.addressing === 'recipients' || message.spaceType === 'email';
   const recipient_role: RecipientRole | null = !isEmail
     ? null
     : message.to.some(isMe)
@@ -86,9 +89,10 @@ export function computeFacts(
     name_in_text: nameAppears(employee.displayName, `${message.subject ?? ''}\n${message.body}`),
     in_my_thread: context.inMyThread,
     sender_is_member: context.senderIsMember,
-    // The Jira site belongs to the organization (JIRA_ORG_ID): its people are colleagues,
-    // even when Jira hides their email.
-    sender_in_domain: message.source === 'jira' || inDomain(message.senderEmail, context.orgDomain),
+    // A channel that is the organization's own tool (its ticket tracker): its people are
+    // colleagues, even when it hides their email.
+    sender_in_domain:
+      message.sendersAreColleagues || inDomain(message.senderEmail, context.orgDomain),
     from_self: message.senderEmail !== null && isMe(message.senderEmail),
   };
 }

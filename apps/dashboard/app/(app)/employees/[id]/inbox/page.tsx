@@ -86,7 +86,9 @@ export default async function InboxPage({
           {page.embeddings
             ? `Memory searched by meaning (${page.embeddings.model}) and by words.`
             : 'Memory searched by words only (no VOYAGE_API_KEY).'}{' '}
-          {page.jira ? `Reads Jira at ${page.jira.site}.` : 'Jira is not connected.'}
+          {page.tickets
+            ? `Reads ${page.tickets.name} at ${page.tickets.site}.`
+            : 'No ticket tracker is connected.'}
         </p>
       </div>
 
@@ -240,16 +242,11 @@ function Entry({ entry, employeeName }: { entry: InboxEntry; employeeName: strin
                 <dd>
                   {c.should_respond ? 'Yes' : 'No'} · urgency {c.urgency}
                 </dd>
-                {[...c.references.jira_keys, ...c.references.repos, ...c.references.people].length >
-                  0 && (
+                {[...ticketKeys(c), ...c.references.repos, ...c.references.people].length > 0 && (
                   <>
                     <dt className="text-gray-600">Mentions</dt>
                     <dd className="[overflow-wrap:anywhere]">
-                      {[
-                        ...c.references.jira_keys,
-                        ...c.references.repos,
-                        ...c.references.people,
-                      ].join(', ')}
+                      {[...ticketKeys(c), ...c.references.repos, ...c.references.people].join(', ')}
                     </dd>
                   </>
                 )}
@@ -298,13 +295,21 @@ const ANSWERED: Record<'yes' | 'partly' | 'no', string> = {
   no: 'Could not answer yet',
 };
 
+/** Ticket keys a classification noticed (older ones called them Jira keys). */
+function ticketKeys(c: { references: { ticket_keys?: string[]; jira_keys?: string[] } }) {
+  return c.references.ticket_keys ?? c.references.jira_keys ?? [];
+}
+
+const isTicket = (s: InboxReply['sources'][number]) => s.source === 'ticket' || s.source === 'jira';
+
 function sourceSummary(sources: InboxReply['sources']): string {
-  const tickets = sources.filter((s) => s.source === 'jira').length;
+  const tickets = sources.filter(isTicket).length;
+  const system = sources.find(isTicket)?.system ?? 'Jira';
   const org = sources.filter((s) => s.source === 'org_chart').length;
   const memories = sources.length - tickets - org;
   return [
     org > 0 ? `${org} org chart ${org === 1 ? 'entry' : 'entries'}` : '',
-    tickets > 0 ? `${tickets} Jira ${tickets === 1 ? 'ticket' : 'tickets'}` : '',
+    tickets > 0 ? `${tickets} ${system} ${tickets === 1 ? 'ticket' : 'tickets'}` : '',
     memories > 0 ? `${memories} ${memories === 1 ? 'memory' : 'memories'}` : '',
   ]
     .filter(Boolean)
@@ -344,7 +349,7 @@ function Reply({ reply: r, name }: { reply: InboxReply; name: string }) {
           <ul className="mt-1 space-y-1 rounded-md bg-gray-100 p-2 text-xs">
             {r.sources.map((s) => (
               <li key={s.id ?? s.memory_id ?? s.snippet} className="[overflow-wrap:anywhere]">
-                {s.source === 'jira' && s.url ? (
+                {isTicket(s) && s.url ? (
                   <a
                     href={s.url}
                     target="_blank"
@@ -353,7 +358,7 @@ function Reply({ reply: r, name }: { reply: InboxReply; name: string }) {
                   >
                     {s.label ?? s.id}
                     <ExternalLink className="size-3" aria-hidden />
-                    <span className="sr-only">(opens Jira)</span>
+                    <span className="sr-only">(opens {s.system ?? 'Jira'})</span>
                   </a>
                 ) : (
                   s.snippet

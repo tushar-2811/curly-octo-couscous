@@ -4,10 +4,23 @@ import { createLogger } from '@aiw/logger';
 import type { ActorContext } from '@aiw/platform';
 import { addPerson, hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { AdfNode, JiraIssue, JiraTransition, JiraUser, JiraWriter } from './jira';
-import { runJiraActions, type JiraActionDeps } from './jira-actions';
-import type { StructuredLlm, StructuredRequest } from './llm';
-import { recordInbound, type InboundInput } from './messages';
+import type { StructuredLlm, StructuredRequest } from '../llm';
+import { recordInbound, type InboundInput } from '../messages';
+import { runTicketActions, type TicketActionDeps } from './actions';
+import type {
+  RichText,
+  Ticket,
+  TicketPerson,
+  TicketTransition,
+  TicketUser,
+  TicketWriter,
+} from './types';
+
+/** The people a comment mentions, in order. */
+const mentionsIn = (body: RichText) =>
+  body.paragraphs[0]!.filter((i): i is { mention: TicketPerson } => 'mention' in i).map(
+    (i) => i.mention.id,
+  );
 
 const url = process.env.TEST_DATABASE_URL;
 const silent = createLogger({
@@ -31,17 +44,25 @@ class FakeLlm implements StructuredLlm {
   }
 }
 
-class FakeWriter implements JiraWriter {
+class FakeWriter implements TicketWriter {
+  readonly provider = 'jira';
+  readonly name = 'Jira';
+  readonly site = 'x.atlassian.net';
   calls: { op: string; key: string; arg?: unknown }[] = [];
-  users = new Map<string, JiraUser>();
+  users = new Map<string, TicketUser>();
   allows = (key: string) => key.startsWith('PF-');
-  async myself() {
-    return { accountId: 'acc-nova', displayName: 'Tushar', email: null };
+  keysIn = () => [];
+  getTicket = async () => null;
+  search = async () => [];
+  recentlyUpdated = async () => [];
+  listComments = async () => [];
+  async me() {
+    return { id: 'acc-nova', name: 'Tushar', email: null };
   }
   async findUser(email: string) {
     return this.users.get(email) ?? null;
   }
-  async transitions(): Promise<JiraTransition[]> {
+  async transitions(): Promise<TicketTransition[]> {
     return [
       { id: '21', name: 'Start progress', to: 'In Progress' },
       { id: '31', name: 'Done', to: 'Done' },
@@ -50,26 +71,24 @@ class FakeWriter implements JiraWriter {
   async transition(key: string, id: string) {
     this.calls.push({ op: 'transition', key, arg: id });
   }
-  async comment(key: string, body: AdfNode) {
+  async comment(key: string, body: RichText) {
     this.calls.push({ op: 'comment', key, arg: body });
     return { id: 'c1' };
   }
-  async assign(key: string, accountId: string) {
-    this.calls.push({ op: 'assign', key, arg: accountId });
+  async assign(key: string, personId: string) {
+    this.calls.push({ op: 'assign', key, arg: personId });
   }
 }
 
-const issue = (key: string): JiraIssue => ({
+const issue = (key: string): Ticket => ({
   key,
   url: `https://x.atlassian.net/browse/${key}`,
   type: 'Story',
   summary: 'Snapshot widget',
   status: 'To Do',
   statusCategory: 'To Do',
-  assignee: 'Chirag Dubey',
-  reporter: 'Raj Kumar',
-  assigneeAccount: { accountId: 'acc-chirag', displayName: 'Chirag Dubey' },
-  reporterAccount: { accountId: 'acc-raj', displayName: 'Raj Kumar' },
+  assignee: { id: 'acc-chirag', name: 'Chirag Dubey' },
+  reporter: { id: 'acc-raj', name: 'Raj Kumar' },
   commenters: [],
   priority: null,
   created: null,
@@ -104,7 +123,7 @@ describe.skipIf(!url)('jira actions', () => {
   let ctx: ActorContext;
   let n = 0;
   const inOrg = <T>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(db, ctx.orgId, fn);
-  const deps = (over: Partial<JiraActionDeps> = {}): JiraActionDeps => ({
+  const deps = (over: Partial<TicketActionDeps> = {}): TicketActionDeps => ({
     db,
     llm,
     writer,
@@ -141,8 +160,8 @@ describe.skipIf(!url)('jira actions', () => {
     employee: { id: nova.id, name: 'Nova' },
     message,
     thread: [],
-    issues: [issue('PF-1')],
-    channel: 'chat' as const,
+    tickets: [issue('PF-1')],
+    via: 'Google Chat',
   });
 
   beforeAll(async () => {
@@ -188,8 +207,8 @@ describe.skipIf(!url)('jira actions', () => {
   it('takes a ticket: assigns it, moves it, then comments with @mentions, once', async () => {
     writer = new FakeWriter();
     writer.users.set(grace.email!, {
-      accountId: 'acc-grace',
-      displayName: 'Grace Hopper',
+      id: 'acc-grace',
+      name: 'Grace Hopper',
       email: null,
     });
     const message = await ask('@Nova can you pick up PF-1?');
@@ -203,20 +222,14 @@ describe.skipIf(!url)('jira actions', () => {
         step({ kind: 'assign_to_me' }),
       ],
     });
-    const r = await runJiraActions(deps(), request(message));
+    const r = await runTicketActions(deps(), request(message));
     expect(writer.calls.map((c) => c.op)).toEqual(['assign', 'transition', 'comment']);
     expect(writer.calls[0]!.arg).toBe('acc-nova');
     expect(writer.calls[1]!.arg).toBe('21');
-    const doc = writer.calls[2]!.arg as AdfNode;
-    const first = doc.content![0]!.content!;
-    expect(first.filter((c) => c.type === 'mention').map((c) => c.attrs!.id)).toEqual([
-      'acc-chirag',
-      'acc-grace',
-    ]);
-    expect(first.at(-1)).toEqual({ type: 'text', text: 'Started on this.' });
-    expect(JSON.stringify(doc.content!.at(-1))).toContain(
-      'Nova (AI employee), asked by Mia Wong in Google Chat',
-    );
+    const doc = writer.calls[2]!.arg as RichText;
+    expect(mentionsIn(doc)).toEqual(['acc-chirag', 'acc-grace']);
+    expect(doc.paragraphs[0]!.at(-1)).toEqual({ text: 'Started on this.' });
+    expect(doc.footer).toContain('Nova (AI employee), asked by Mia Wong in Google Chat');
     expect(r.outcomes.map((o) => o.status)).toEqual(['done', 'done', 'done']);
     expect(r.notes[0]).toContain(
       'Jira changes you made just now: assigned PF-1 to yourself; moved PF-1 to In Progress; commented on PF-1, mentioning Chirag Dubey, Grace Hopper.',
@@ -235,14 +248,14 @@ describe.skipIf(!url)('jira actions', () => {
         .execute(),
     );
     expect(audit.map((a) => a.action).sort()).toEqual([
-      'jira.assigned',
-      'jira.commented',
-      'jira.moved',
+      'ticket.assigned',
+      'ticket.commented',
+      'ticket.moved',
     ]);
 
     // Again for the same message (a retry): nothing planned or changed twice.
     const before = llm.requests.length;
-    const again = await runJiraActions(deps(), request(message));
+    const again = await runTicketActions(deps(), request(message));
     expect(llm.requests.length).toBe(before);
     expect(writer.calls).toHaveLength(3);
     expect(again.outcomes.map((o) => o.status)).toEqual(['done', 'done', 'done']);
@@ -260,10 +273,9 @@ describe.skipIf(!url)('jira actions', () => {
         step({ kind: 'transition', to_status: 'Closed' }),
       ],
     });
-    const r = await runJiraActions(deps(), request(message));
+    const r = await runTicketActions(deps(), request(message));
     expect(writer.calls.map((c) => c.op)).toEqual(['comment']);
-    const mention = (writer.calls[0]!.arg as AdfNode).content![0]!.content![0]!;
-    expect(mention).toMatchObject({ type: 'mention', attrs: { id: 'acc-chirag' } });
+    expect(mentionsIn(writer.calls[0]!.arg as RichText)).toEqual(['acc-chirag', 'acc-raj']);
     expect(r.notes.join(' ')).toContain(
       'Jira changes not made: move PF-1 to Closed (its workflow has no such step from To Do)',
     );
@@ -277,9 +289,8 @@ describe.skipIf(!url)('jira actions', () => {
       reason: 'Comment',
       actions: [step({ comment: 'Ready for QA.', mention: ['Grace Hopper'] })],
     });
-    const r = await runJiraActions(deps(), request(await ask('@Nova tell Grace on PF-1')));
-    const mention = (writer.calls[0]!.arg as AdfNode).content![0]!.content![0]!;
-    expect(mention).toMatchObject({ type: 'mention', attrs: { id: 'acc-chirag' } });
+    const r = await runTicketActions(deps(), request(await ask('@Nova tell Grace on PF-1')));
+    expect(mentionsIn(writer.calls[0]!.arg as RichText)).toEqual(['acc-chirag', 'acc-raj']);
     expect(r.outcomes[0]!.status).toBe('done');
   });
 
@@ -291,7 +302,7 @@ describe.skipIf(!url)('jira actions', () => {
       reason: 'Not clear which change',
       actions: [step({ comment: 'x' })],
     });
-    const unsure = await runJiraActions(deps(), request(await ask('@Nova PF-1?')));
+    const unsure = await runTicketActions(deps(), request(await ask('@Nova PF-1?')));
     expect(unsure.notes[0]).toMatch(/not sure .* Ask one short question/);
 
     llm.next.push({
@@ -300,7 +311,7 @@ describe.skipIf(!url)('jira actions', () => {
       reason: 'ok',
       actions: [step({ kind: 'transition', to_status: 'In Progress' })],
     });
-    const test = await runJiraActions(
+    const test = await runTicketActions(
       deps(),
       request(await ask('start PF-1', { source: 'simulated' })),
     );
@@ -313,14 +324,14 @@ describe.skipIf(!url)('jira actions', () => {
   it('refuses outsiders and stops at the hourly limit', async () => {
     writer = new FakeWriter();
     const outsider = await ask('@Nova close PF-1', { senderEmail: 'x@else.test', senderName: 'X' });
-    const r = await runJiraActions(deps(), request(outsider));
+    const r = await runTicketActions(deps(), request(outsider));
     expect(r.notes[0]).toContain('only people in the organization');
 
-    const limited = await runJiraActions(
+    const limited = await runTicketActions(
       deps({ perHour: 3 }),
       request(await ask('@Nova comment on PF-1')),
     );
-    expect(limited.notes[0]).toContain('limit of 3 Jira changes an hour');
+    expect(limited.notes[0]).toContain('limit of 3 ticket changes an hour');
     expect(writer.calls).toEqual([]);
   });
 });

@@ -4,8 +4,9 @@ import { createLogger } from '@aiw/logger';
 import { SecretBox, storeSecret, type ActorContext } from '@aiw/platform';
 import { hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sendQueuedReplies } from './delivery';
+import { sendQueuedReplies } from '../channels/delivery';
 import {
+  emailSender,
   ensureGmailWatch,
   gmailEmployees,
   gmailNotification,
@@ -204,6 +205,7 @@ describe.skipIf(!url)('gmail', () => {
     deps = { db, google, logger: silent, topic: 'projects/p/topics/t' };
   });
   afterAll(() => db.destroy());
+  const senders = () => ({ db, senders: { gmail: emailSender(google, silent) }, logger: silent });
 
   const mailbox = () =>
     withTenant(db, ctx.orgId, (trx) =>
@@ -358,7 +360,7 @@ describe.skipIf(!url)('gmail', () => {
 
   it('replies to the sender in the same thread', async () => {
     const { inboundId, replyId } = await queueReply('Hi Mia,\nPF-7 is in review.\n\nNova');
-    expect(await sendQueuedReplies({ db, google, logger: silent }, ctx.orgId, inboundId)).toEqual({
+    expect(await sendQueuedReplies(senders(), ctx.orgId, inboundId)).toEqual({
       sent: 1,
       failed: 0,
     });
@@ -391,7 +393,7 @@ describe.skipIf(!url)('gmail', () => {
       },
     ]);
     const before = fake.sent;
-    expect(await sendQueuedReplies({ db, google, logger: silent }, ctx.orgId, inboundId)).toEqual({
+    expect(await sendQueuedReplies(senders(), ctx.orgId, inboundId)).toEqual({
       sent: 1,
       failed: 0,
     });

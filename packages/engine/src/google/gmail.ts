@@ -8,6 +8,7 @@ import {
   type OutboundMessage,
 } from '@aiw/db';
 import type { Logger } from '@aiw/logger';
+import type { ChannelSender } from '../channels/types';
 import { recordInbound } from '../messages';
 import {
   automatedReason,
@@ -453,4 +454,17 @@ export async function sendEmailReply(
     target.reply_thread,
   );
   return { externalId: sent.id, alreadySent: false };
+}
+
+/** The Gmail channel's sender: replies emailed as the employee, in the same thread. */
+export function emailSender(google: GoogleWorkspace, logger: Logger): ChannelSender {
+  return {
+    deliver: (reply, target) =>
+      sendEmailReply(
+        { google, logger },
+        { orgId: target.orgId, employeeId: target.employeeId },
+        reply,
+        target,
+      ),
+  };
 }

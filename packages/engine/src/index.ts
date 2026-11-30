@@ -67,29 +67,60 @@ export {
   type MemoryHit,
   type Readers,
 } from './memory';
+// Ticket trackers: a generic interface, with Jira as one connector.
+export {
+  ticketText,
+  TicketError,
+  type FeedComment,
+  type Inline,
+  type RichText,
+  type Ticket,
+  type TicketErrorCode,
+  type TicketPerson,
+  type TicketReader,
+  type TicketTransition,
+  type TicketUser,
+  type TicketWriter,
+} from './tickets/types';
 export {
   adfToText,
-  issueEvidenceText,
   JIRA_KEY,
   JiraCloudClient,
-  JiraError,
   OWN_COMMENT_PROPERTY,
-  type JiraFeed,
-  type JiraIssue,
-  type JiraReader,
-  type JiraWriter,
-} from './jira';
-export { noteJiraPollError, pollJiraComments } from './jira-intake';
-export { replyAdf, sendJiraReply, type JiraChannel } from './jira-reply';
-export { jiraEvidence } from './jira-evidence';
+  richTextToAdf,
+  type AdfNode,
+} from './tickets/jira';
+export { noteTicketPollError, pollTicketComments } from './tickets/intake';
+export { replyBody, sendTicketReply, ticketCommentSender } from './tickets/reply';
+export { searchKeywords, ticketEvidence, type TicketEvidence } from './tickets/evidence';
 export {
-  commentAdf,
-  JIRA_ACTIONS_PROMPT_VERSION,
-  runJiraActions,
-  type JiraActionOutcome,
-} from './jira-actions';
+  commentBody,
+  runTicketActions,
+  TICKET_ACTIONS_PROMPT_VERSION,
+  type TicketActionOutcome,
+} from './tickets/actions';
+// Channels: profiles in a registry, a sender per channel.
+export {
+  channelFor,
+  GMAIL,
+  GOOGLE_CHAT,
+  handlesForIdentity,
+  knownChannels,
+  registerChannel,
+  registerIdentityHandles,
+  SIMULATED,
+  ticketComments,
+} from './channels/registry';
+export type { ChannelProfile, ChannelSender, ReplyTarget } from './channels/types';
 export { orgChartEvidence } from './org-chart';
-export { applyMentions, chatMentionText, mentionablePeople, type Mentionable } from './mentions';
+export {
+  applyMentions,
+  handlesOf,
+  mentionablePeople,
+  rememberAccount,
+  renderMentions,
+  type Mentionable,
+} from './mentions';
 export {
   conversationsToDigest,
   extractConversationFacts,
@@ -120,10 +151,11 @@ export {
   ingestChatMessage,
   MESSAGE_CREATED,
   noteSubscriptionError,
+  chatSender,
   postChatReply,
   type ChatDeps,
 } from './google/chat';
-export { sendQueuedReplies, sendReply, type DeliveryDeps } from './google/delivery';
+export { sendQueuedReplies, sendReply, type DeliveryDeps } from './channels/delivery';
 export {
   ensureGmailWatch,
   gmailEmployees,
@@ -131,6 +163,7 @@ export {
   handleGmailEvent,
   ingestEmail,
   noteMailboxError,
+  emailSender,
   sendEmailReply,
   syncMailbox,
   type GmailDeps,

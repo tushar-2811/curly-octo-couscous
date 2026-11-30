@@ -205,7 +205,8 @@ export interface OutboxEventsTable {
   dead: Generated<boolean>;
 }
 
-export type MessageSource = 'google_chat' | 'gmail' | 'jira' | 'simulated';
+/** A connector id: google_chat, gmail, jira, simulated, … (the engine's channel registry). */
+export type MessageSource = string;
 export type SpaceType = 'direct' | 'group' | 'space' | 'email';
 export type MessageStatus = 'received' | 'processing' | 'decided' | 'failed';
 export type DecisionAction =
@@ -352,15 +353,17 @@ export interface OutboundMessagesTable {
 export interface ReplyMention {
   name: string;
   email: string | null;
-  /** Chat user resource (users/123), when known. */
-  chat_user: string | null;
-  /** Jira account id, for replies posted as Jira comments. */
+  /** The person's account per service, e.g. { google_chat: "users/123", jira: "5b10…" }. */
+  handles?: Record<string, string>;
+  /** Older replies: the Chat user and Jira account, before handles. */
+  chat_user?: string | null;
   jira_account?: string | null;
 }
 
-/** How far an organization's Jira ticket comments have been read. */
-export interface JiraCursorsTable {
+/** How far an organization's ticket comments have been read, per ticket tracker. */
+export interface TicketCursorsTable {
   org_id: string;
+  provider: Generated<string>;
   site: string;
   last_comment_at: Timestamp;
   last_polled_at: Timestamp | null;
@@ -368,26 +371,28 @@ export interface JiraCursorsTable {
   updated_at: Timestamp;
 }
 
-/** A person's Chat user id, learnt from their messages. */
-export interface ChatPeopleTable {
+/** A person's account on a service (Chat user, Jira account, Slack member), learnt from their messages. */
+export interface PeopleAccountsTable {
   org_id: string;
-  email: string;
-  chat_user: string;
+  provider: string;
+  handle: string;
+  email: string | null;
   display_name: string | null;
   updated_at: Timestamp;
 }
 
-export type JiraActionKind = 'comment' | 'transition' | 'assign';
+export type TicketActionKind = 'comment' | 'transition' | 'assign';
 
-/** A Jira change the employee made (or decided not to), once per message and step. */
-export interface JiraActionsTable {
+/** A ticket change the employee made (or decided not to), once per message and step. */
+export interface TicketActionsTable {
   id: Generated<string>;
   org_id: string;
   employee_id: string;
+  provider: Generated<string>;
   message_id: string;
   seq: number;
   issue_key: string;
-  kind: JiraActionKind;
+  kind: TicketActionKind;
   request: ColumnType<Record<string, unknown>, string, string>;
   status: Generated<'planned' | 'done' | 'skipped' | 'failed'>;
   result: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
@@ -444,9 +449,9 @@ export interface Database {
   'conversations.outbound_messages': OutboundMessagesTable;
   'conversations.chat_subscriptions': ChatSubscriptionsTable;
   'conversations.gmail_mailboxes': GmailMailboxesTable;
-  'conversations.chat_people': ChatPeopleTable;
-  'conversations.jira_actions': JiraActionsTable;
-  'conversations.jira_cursors': JiraCursorsTable;
+  'conversations.people_accounts': PeopleAccountsTable;
+  'conversations.ticket_actions': TicketActionsTable;
+  'conversations.ticket_cursors': TicketCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;
   'knowledge.space_members': SpaceMembersTable;
   'knowledge.memory_sources': MemorySourcesTable;
@@ -472,4 +477,4 @@ export type MemoryItem = Selectable<MemoryItemsTable>;
 export type OutboundMessage = Selectable<OutboundMessagesTable>;
 export type ChatSubscription = Selectable<ChatSubscriptionsTable>;
 export type GmailMailbox = Selectable<GmailMailboxesTable>;
-export type JiraAction = Selectable<JiraActionsTable>;
+export type TicketAction = Selectable<TicketActionsTable>;

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { AddressingFacts } from './facts';
 
 /** Bump when the prompt or schema changes, so decisions can be compared by version. */
-export const PROMPT_VERSION = 'classify-v3';
+export const PROMPT_VERSION = 'classify-v4';
 
 export const INTENTS = [
   'question',
@@ -20,7 +20,7 @@ export const ADDRESSED = [
   'not_addressed',
 ] as const;
 export const URGENCIES = ['now', 'later', 'none'] as const;
-export const NEEDS = ['memory', 'jira', 'code', 'people_directory'] as const;
+export const NEEDS = ['memory', 'tickets', 'code', 'people_directory'] as const;
 
 export type Intent = (typeof INTENTS)[number];
 export type Addressed = (typeof ADDRESSED)[number];
@@ -36,7 +36,7 @@ export const classificationSchema = z.object({
   urgency: z.enum(URGENCIES),
   needs: z.array(z.enum(NEEDS)).max(NEEDS.length),
   references: z.object({
-    jira_keys: list(20, z.string().regex(/^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/)),
+    ticket_keys: list(20, z.string().regex(/^[\w#/.-]{1,60}$/)),
     repos: list(10),
     people: list(20),
     urls: list(20, z.string().max(2000)),
@@ -74,8 +74,8 @@ export const CLASSIFICATION_JSON_SCHEMA = {
     references: {
       type: 'object',
       additionalProperties: false,
-      required: ['jira_keys', 'repos', 'people', 'urls'],
-      properties: { jira_keys: strings, repos: strings, people: strings, urls: strings },
+      required: ['ticket_keys', 'repos', 'people', 'urls'],
+      properties: { ticket_keys: strings, repos: strings, people: strings, urls: strings },
     },
     summary: { type: 'string', description: 'One sentence: what the sender wants.' },
     confidence: { type: 'number', description: 'From 0 to 1.' },
@@ -104,8 +104,8 @@ addressed_to_me:
 
 should_respond: true only if a reply from the employee is expected. People talking to each other in a shared space do not need the employee's reply.
 urgency: now (blocking someone, or asked to do it now), later, none.
-needs: the sources an answer needs. memory = past conversations and team knowledge; jira = tickets or ticket comments; code = repository contents; people_directory = the org chart: who someone is, their title, team or department, who manages whom, who is on a team, who to ask (including questions about the employee itself, like its manager or team). Empty when no lookup is needed.
-references: Jira keys (like ABC-123), repository names, people's names and URLs that appear in the message. When the message points back to something earlier ("this ticket", "it", "that PR"), take it from the thread. Empty lists when none.
+needs: the sources an answer needs. memory = past conversations and team knowledge; tickets = tickets in the issue tracker (Jira or similar) or their comments; code = repository contents; people_directory = the org chart: who someone is, their title, team or department, who manages whom, who is on a team, who to ask (including questions about the employee itself, like its manager or team). Empty when no lookup is needed.
+references: ticket keys (like ABC-123), repository names, people's names and URLs that appear in the message. When the message points back to something earlier ("this ticket", "it", "that PR"), take it from the thread. Empty lists when none.
 confidence: how sure you are of intent and addressing together. Use below 0.6 when guessing.`;
 
 export interface ClassifierInput {

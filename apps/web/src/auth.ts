@@ -1,4 +1,4 @@
-import type { Embedder, JiraReader, JiraWriter, StructuredLlm } from '@aiw/engine';
+import type { Embedder, StructuredLlm, TicketReader, TicketWriter } from '@aiw/engine';
 import type { MessageDispatcher } from './messages';
 import { withTenant, type Database, type Kysely, type Member } from '@aiw/db';
 import { addLogContext } from '@aiw/logger';
@@ -31,11 +31,11 @@ export interface AuthDeps {
   engine?: {
     llm: StructuredLlm | null;
     embedder?: Embedder | null;
-    jira?: JiraReader | null;
-    /** Test messages only plan Jira changes; they never make them. */
-    jiraWriter?: JiraWriter | null;
-    /** The organization whose Jira ticket comments AI employees read and answer. */
-    jiraIntakeOrgId?: string | null;
+    tickets?: TicketReader | null;
+    /** Test messages only plan ticket changes; they never make them. */
+    ticketWriter?: TicketWriter | null;
+    /** The organization whose ticket comments AI employees read and answer. */
+    ticketIntakeOrgId?: string | null;
     /** Processing in the worker. Absent in tests: messages are processed in the request. */
     dispatcher?: MessageDispatcher;
     allowTestMessages: boolean;

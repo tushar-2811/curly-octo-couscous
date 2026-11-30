@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { apiFetch, getMe } from '@/lib/api';
 import { ApiError } from '@/lib/api-error';
 import { listPeople, listUnits } from '@/lib/structure';
-import type { EmployeeDetail, JiraIntakeStatus, MemberRow, OrgUnit } from '@/lib/types';
+import type { EmployeeDetail, TicketIntakeStatus, MemberRow, OrgUnit } from '@/lib/types';
 import { formatDateTime } from '@/lib/utils';
 import { EmployeeState } from '../employee-state';
 import { GoogleAccount, type LinkResult } from './google-account';
@@ -73,7 +73,7 @@ export default async function EmployeePage({
     google_configured,
     chat,
     gmail,
-    jira_intake,
+    ticket_intake,
   } = detail;
   const terminated = employee.status === 'terminated';
 
@@ -138,7 +138,7 @@ export default async function EmployeePage({
           isAdmin={isAdmin}
           result={linkResult}
         />
-        {jira_intake && <JiraIntake name={employee.display_name} status={jira_intake} />}
+        {ticket_intake && <TicketIntake name={employee.display_name} status={ticket_intake} />}
         <Profile
           employee={employee}
           template={template}
@@ -161,20 +161,20 @@ function BackLink() {
 }
 
 /** Whether ticket comments that address the employee are being read, and any error. */
-function JiraIntake({ name, status }: { name: string; status: JiraIntakeStatus }) {
+function TicketIntake({ name, status }: { name: string; status: TicketIntakeStatus }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Jira</CardTitle>
+        <CardTitle>{status.tracker}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-1 text-sm">
         <p>
           Comments that mention {name} on tickets{status.site ? ` at ${status.site}` : ''} are
-          answered with a Jira comment.
+          answered with a {status.tracker} comment.
         </p>
         {status.last_error ? (
           <p role="alert" className="font-semibold text-red-600 [overflow-wrap:anywhere]">
-            Error: reading Jira comments failed: {status.last_error}
+            Error: reading {status.tracker} comments failed: {status.last_error}
           </p>
         ) : (
           <p className="text-gray-600">

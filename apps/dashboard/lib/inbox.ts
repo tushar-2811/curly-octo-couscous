@@ -26,7 +26,14 @@ export interface Classification {
   should_respond: boolean;
   urgency: string;
   needs: string[];
-  references: { jira_keys: string[]; repos: string[]; people: string[]; urls: string[] };
+  references: {
+    ticket_keys?: string[];
+    /** Older classifications. */
+    jira_keys?: string[];
+    repos: string[];
+    people: string[];
+    urls: string[];
+  };
   summary: string;
   confidence: number;
   reason: string;
@@ -56,7 +63,9 @@ export interface InboxReply {
   answered: 'yes' | 'partly' | 'no' | null;
   /** Older drafts only have memory_id. */
   sources: {
-    source?: 'memory' | 'jira' | 'org_chart';
+    /** 'jira' on older replies. */
+    source?: 'memory' | 'ticket' | 'jira' | 'org_chart';
+    system?: string;
     id?: string;
     memory_id?: string;
     label?: string;
@@ -82,7 +91,7 @@ export interface InboxPage {
   next_cursor: string | null;
   classifier: { model: string } | null;
   embeddings: { model: string } | null;
-  jira: { site: string } | null;
+  tickets: { name: string; site: string } | null;
   test_messages: boolean;
 }
 

@@ -1,25 +1,24 @@
 import { Writable } from 'node:stream';
 import { createLogger } from '@aiw/logger';
 import { describe, expect, it } from 'vitest';
-import { adfToText, issueEvidenceText, JiraError, type JiraIssue, type JiraReader } from './jira';
-import { jiraEvidence, searchKeywords } from './jira-evidence';
+import { ticketEvidence, searchKeywords } from './evidence';
+import { adfToText, richTextToAdf } from './jira';
+import { ticketText, TicketError, type Ticket, type TicketReader } from './types';
 
 const silent = createLogger({
   service: 'test',
   destination: new Writable({ write: (_c, _e, cb) => cb() }),
 });
 
-const issue = (key: string, over: Partial<JiraIssue> = {}): JiraIssue => ({
+const issue = (key: string, over: Partial<Ticket> = {}): Ticket => ({
   key,
   url: `https://example.atlassian.net/browse/${key}`,
   type: 'Task',
   summary: `Summary of ${key}`,
   status: 'In Review',
   statusCategory: 'In Progress',
-  assignee: 'Mia',
-  reporter: 'Raj',
-  assigneeAccount: { accountId: 'acc-mia', displayName: 'Mia' },
-  reporterAccount: { accountId: 'acc-raj', displayName: 'Raj' },
+  assignee: { id: 'acc-mia', name: 'Mia' },
+  reporter: { id: 'acc-raj', name: 'Raj' },
   commenters: [],
   priority: 'Medium',
   created: '2026-11-01T10:00:00.000+0000',
@@ -33,9 +32,11 @@ const issue = (key: string, over: Partial<JiraIssue> = {}): JiraIssue => ({
   ...over,
 });
 
-class FakeJira implements JiraReader {
+class FakeJira implements TicketReader {
+  readonly provider = 'jira';
+  readonly name = 'Jira';
   readonly site = 'example.atlassian.net';
-  issues = new Map<string, JiraIssue>([
+  issues = new Map<string, Ticket>([
     ['PF-1', issue('PF-1')],
     ['PF-2', issue('PF-2')],
   ]);
@@ -44,11 +45,14 @@ class FakeJira implements JiraReader {
   allows(key: string) {
     return key.startsWith('PF-');
   }
-  async getIssue(key: string) {
-    if (this.fail) throw new JiraError('unavailable', 'down');
+  keysIn(text: string) {
+    return [...new Set(text.toUpperCase().match(/\b[A-Z][A-Z0-9_]{0,19}-\d{1,9}\b/g) ?? [])];
+  }
+  async getTicket(key: string) {
+    if (this.fail) throw new TicketError('unavailable', 'down');
     return this.issues.get(key) ?? null;
   }
-  async searchText(words: string) {
+  async search(words: string) {
     this.searched.push(words);
     return [issue('PF-9')];
   }
@@ -89,7 +93,7 @@ describe('Atlassian document format', () => {
   });
 
   it('summarizes a ticket with status, owner and recent comments', () => {
-    const text = issueEvidenceText(issue('PF-1'));
+    const text = ticketText(issue('PF-1'));
     expect(text).toContain('PF-1 (Task): Summary of PF-1');
     expect(text).toContain('Status: In Review (In Progress)');
     expect(text).toContain('Assignee: Mia');
@@ -110,9 +114,42 @@ describe('search keywords', () => {
   });
 });
 
+describe('comments as Atlassian documents', () => {
+  it('renders mentions, line breaks and an italic footer', () => {
+    expect(
+      richTextToAdf({
+        paragraphs: [
+          [{ mention: { id: 'acc-mia', name: 'Mia' } }, { text: ' done' }, { lineBreak: true }],
+        ],
+        footer: 'Nova (AI employee)',
+      }),
+    ).toEqual({
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'mention', attrs: { id: 'acc-mia', text: '@Mia' } },
+            { type: 'text', text: ' done' },
+            { type: 'hardBreak' },
+          ],
+        },
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Nova (AI employee)', marks: [{ type: 'em' }] }],
+        },
+      ],
+    });
+  });
+});
+
 describe('finding tickets for a reply', () => {
-  const run = (jira: JiraReader | null, over: Partial<Parameters<typeof jiraEvidence>[1]> = {}) =>
-    jiraEvidence(jira, {
+  const run = (
+    jira: TicketReader | null,
+    over: Partial<Parameters<typeof ticketEvidence>[1]> = {},
+  ) =>
+    ticketEvidence(jira, {
       needed: true,
       keys: [],
       text: '',
@@ -125,7 +162,8 @@ describe('finding tickets for a reply', () => {
     const out = await run(new FakeJira(), { text: 'what about pf-1?', keys: ['PF-2'] });
     expect(out.items.map((i) => i.id)).toEqual(['PF-1', 'PF-2']);
     expect(out.items[0]).toMatchObject({
-      source: 'jira',
+      source: 'ticket',
+      system: 'Jira',
       url: expect.stringContaining('/browse/PF-1'),
     });
     expect(out.notes).toEqual([]);
@@ -177,7 +215,7 @@ describe('finding tickets for a reply', () => {
       items: [],
       notes: [],
       available: false,
-      issues: [],
+      tickets: [],
       searched: false,
     });
   });

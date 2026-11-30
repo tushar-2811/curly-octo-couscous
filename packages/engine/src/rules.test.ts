@@ -8,11 +8,12 @@ const nova = {
   memberId: 'm1',
   displayName: 'Nova',
   emails: ['nova@acme.test'],
-  chatUserIds: ['users/42'],
+  handles: ['users/42'],
 };
 const ctx = { orgDomain: 'acme.test', senderIsMember: true, inMyThread: false };
 const base = {
-  source: 'google_chat' as const,
+  addressing: 'mentions' as const,
+  sendersAreColleagues: false,
   spaceType: 'space' as const,
   senderEmail: 'mia@acme.test',
   body: 'hello',
@@ -40,7 +41,7 @@ const cls = (over: Partial<Classification> = {}): Classification => ({
   should_respond: true,
   urgency: 'later',
   needs: ['memory'],
-  references: { jira_keys: [], repos: [], people: [], urls: [] },
+  references: { ticket_keys: [], repos: [], people: [], urls: [] },
   summary: 'Asks something',
   confidence: 0.9,
   reason: 'Direct question',
@@ -60,9 +61,17 @@ describe('addressing facts', () => {
     );
   });
 
+  it("treats senders on the organization's own tools as colleagues", () => {
+    const outsider = { ...base, senderEmail: null };
+    expect(computeFacts(outsider, nova, ctx).sender_in_domain).toBe(false);
+    expect(
+      computeFacts({ ...outsider, sendersAreColleagues: true }, nova, ctx).sender_in_domain,
+    ).toBe(true);
+  });
+
   it('knows direct messages, email recipients and its own messages', () => {
     expect(computeFacts({ ...base, spaceType: 'direct' }, nova, ctx).direct_message).toBe(true);
-    const mail = { ...base, source: 'gmail' as const, spaceType: 'email' as const };
+    const mail = { ...base, addressing: 'recipients' as const, spaceType: 'email' as const };
     expect(computeFacts({ ...mail, to: ['nova@acme.test'] }, nova, ctx).recipient_role).toBe('to');
     expect(computeFacts({ ...mail, cc: ['nova@acme.test'] }, nova, ctx).recipient_role).toBe('cc');
     expect(computeFacts(mail, nova, ctx).recipient_role).toBe('not_listed');
@@ -135,8 +144,8 @@ describe('decision rules', () => {
   });
 
   it('answers questions with the sources they need', () => {
-    const d = decide(facts({ explicitly_mentioned: true }), cls({ needs: ['jira', 'memory'] }));
-    expect(d).toMatchObject({ action: 'reply', needs: ['jira', 'memory'], ackFirst: true });
+    const d = decide(facts({ explicitly_mentioned: true }), cls({ needs: ['tickets', 'memory'] }));
+    expect(d).toMatchObject({ action: 'reply', needs: ['tickets', 'memory'], ackFirst: true });
     const plain = decide(facts({ direct_message: true }), cls({ needs: [] }));
     expect(plain).toMatchObject({ action: 'reply', needs: ['memory'], ackFirst: false });
     const code = decide(facts({ direct_message: true }), cls({ needs: ['code'] }));

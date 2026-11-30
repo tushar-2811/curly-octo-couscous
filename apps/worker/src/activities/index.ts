@@ -2,16 +2,14 @@ import { withTenant, type Database, type Kysely } from '@aiw/db';
 import {
   EngineError,
   extractConversationFacts,
-  GoogleApiError,
-  JiraError,
   processMessage,
   sendQueuedReplies,
   sendReply,
-  type GoogleWorkspace,
+  type ChannelSender,
   type Embedder,
-  type JiraChannel,
-  type JiraReader,
   type StructuredLlm,
+  type TicketReader,
+  type TicketWriter,
 } from '@aiw/engine';
 import type { Logger } from '@aiw/logger';
 import { ApplicationFailure } from '@temporalio/common';
@@ -24,12 +22,12 @@ export interface ActivityDeps {
   /** Message engine models; null when their keys are not set. */
   llm?: StructuredLlm | null;
   embedder?: Embedder | null;
-  jira?: JiraReader | null;
-  /** Changing tickets and posting replies as Jira comments; null unless enabled. */
-  jiraWriter?: JiraChannel | null;
-  jiraActionsPerHour?: number;
-  /** Google Chat, when set up: replies are posted as the employee. */
-  google?: GoogleWorkspace | null;
+  tickets?: TicketReader | null;
+  /** Changing tickets; null unless enabled. */
+  ticketWriter?: TicketWriter | null;
+  ticketActionsPerHour?: number;
+  /** A sender per channel that is set up (message source → sender). */
+  senders?: Record<string, ChannelSender>;
 }
 
 export interface MessageOutcome {
@@ -82,15 +80,17 @@ export function createActivities(deps: ActivityDeps) {
             db: requireDb(),
             llm: deps.llm ?? null,
             embedder: deps.embedder ?? null,
-            jira: deps.jira ?? null,
-            jiraWriter: deps.jiraWriter ?? null,
-            ...(deps.jiraActionsPerHour ? { jiraActionsPerHour: deps.jiraActionsPerHour } : {}),
+            tickets: deps.tickets ?? null,
+            ticketWriter: deps.ticketWriter ?? null,
+            ...(deps.ticketActionsPerHour
+              ? { ticketActionsPerHour: deps.ticketActionsPerHour }
+              : {}),
             logger: deps.logger,
-            ...(deps.google
+            ...(deps.senders && Object.keys(deps.senders).length > 0
               ? {
                   deliverNow: (reply) =>
                     sendReply(
-                      { db: requireDb(), google: deps.google!, logger: deps.logger },
+                      { db: requireDb(), senders: deps.senders!, logger: deps.logger },
                       input.orgId,
                       reply.id,
                     ),
@@ -143,34 +143,19 @@ export function createActivities(deps: ActivityDeps) {
     },
 
     /**
-     * Post a message's queued replies to Chat. Safe to retry: each reply is sent with its
-     * own id as Chat's requestId. Temporary failures throw so Temporal tries again.
+     * Send a message's queued replies on its channel. Safe to retry: each channel finds a
+     * reply it already delivered. Temporary failures throw so Temporal tries again; others
+     * mark the reply failed.
      */
     async sendReplies(input: {
       orgId: string;
       messageId: string;
     }): Promise<{ sent: number; failed: number }> {
-      if (!deps.google && !deps.jiraWriter) return { sent: 0, failed: 0 };
-      try {
-        return await sendQueuedReplies(
-          {
-            db: requireDb(),
-            google: deps.google ?? null,
-            jira: deps.jiraWriter ?? null,
-            logger: deps.logger,
-          },
-          input.orgId,
-          input.messageId,
-        );
-      } catch (err) {
-        if (err instanceof GoogleApiError && !err.retryable) {
-          throw ApplicationFailure.nonRetryable(err.message, `Google:${err.code}`);
-        }
-        if (err instanceof JiraError && !err.retryable) {
-          throw ApplicationFailure.nonRetryable(err.message, `Jira:${err.code}`);
-        }
-        throw err;
-      }
+      return sendQueuedReplies(
+        { db: requireDb(), senders: deps.senders ?? {}, logger: deps.logger },
+        input.orgId,
+        input.messageId,
+      );
     },
   };
 }

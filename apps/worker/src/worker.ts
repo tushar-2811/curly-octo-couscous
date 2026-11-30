@@ -1,9 +1,17 @@
 import { existsSync } from 'node:fs';
 import { createDb } from '@aiw/db';
-import { createModels, GoogleTokenBroker, GoogleWorkspace } from '@aiw/engine';
+import {
+  chatSender,
+  createModels,
+  emailSender,
+  GoogleTokenBroker,
+  GoogleWorkspace,
+  ticketCommentSender,
+  type ChannelSender,
+} from '@aiw/engine';
 import { SecretBox } from '@aiw/platform';
 import { GoogleRunner } from './google-runner';
-import { JiraRunner } from './jira-runner';
+import { TicketRunner } from './ticket-runner';
 import { fileURLToPath } from 'node:url';
 import { createLogger, resolveLogFormat, startTelemetry, stopTelemetry } from '@aiw/logger';
 import { Client, Connection } from '@temporalio/client';
@@ -80,15 +88,25 @@ if (models.llm) logger.info({ model: models.llm.model }, 'message classifier ena
 else logger.warn('message classifier is off: OPENAI_API_KEY is not set');
 if (models.embedder) logger.info({ model: models.embedder.model }, 'memory embeddings enabled');
 else logger.warn('memory embeddings are off: VOYAGE_API_KEY is not set');
-if (models.jira) logger.info({ site: models.jira.site }, 'jira reading enabled');
-else logger.warn('jira is off: set JIRA_BASE_URL, ATLASSIAN_EMAIL and ATLASSIAN_ACCESS_TOKEN');
-if (models.jiraWriter) {
+if (models.tickets) {
   logger.info(
-    { projects: config.JIRA_PROJECTS ?? 'all', per_hour: config.JIRA_ACTIONS_PER_HOUR },
-    'jira actions enabled: employees can comment on, move and take tickets',
+    { tracker: models.tickets.provider, site: models.tickets.site },
+    'ticket reading enabled',
   );
-} else if (models.jira) {
-  logger.info('jira actions are off (JIRA_ACTIONS_ENABLED); employees only read tickets');
+} else {
+  logger.warn('tickets are off: set JIRA_BASE_URL, ATLASSIAN_EMAIL and ATLASSIAN_ACCESS_TOKEN');
+}
+if (models.ticketWriter) {
+  logger.info(
+    {
+      tracker: models.ticketWriter.provider,
+      projects: config.JIRA_PROJECTS ?? 'all',
+      per_hour: config.JIRA_ACTIONS_PER_HOUR,
+    },
+    'ticket actions enabled: employees can comment on, move and take tickets',
+  );
+} else if (models.tickets) {
+  logger.info('ticket actions are off (JIRA_ACTIONS_ENABLED); employees only read tickets');
 }
 
 const chatSettings =
@@ -122,6 +140,15 @@ if (!chatSettings) {
   );
 }
 
+// A sender for each channel that is set up: the engine delivers through these.
+const senders: Record<string, ChannelSender> = {
+  ...(google ? { google_chat: chatSender(google), gmail: emailSender(google, logger) } : {}),
+  ...(models.ticketWriter
+    ? { [models.ticketWriter.provider]: ticketCommentSender(models.ticketWriter, logger) }
+    : {}),
+};
+logger.info({ channels: Object.keys(senders) }, 'reply channels ready');
+
 const connection = await connect();
 const worker = await Worker.create({
   connection,
@@ -132,8 +159,8 @@ const worker = await Worker.create({
     logger,
     db,
     ...models,
-    jiraActionsPerHour: config.JIRA_ACTIONS_PER_HOUR,
-    google,
+    ticketActionsPerHour: config.JIRA_ACTIONS_PER_HOUR,
+    senders,
   }),
   interceptors: { activity: [() => ({ inbound: new ActivityLoggingInterceptor(logger) })] },
 });
@@ -179,12 +206,12 @@ const googleIntake =
     : null;
 googleIntake?.start();
 
-// Jira as an intake: replies are Jira comments, so it needs Jira writing too.
-const jiraIntake =
-  config.JIRA_INTAKE_ENABLED && models.jiraWriter && config.JIRA_ORG_ID
-    ? new JiraRunner({
+// Ticket comments as an intake: replies are comments, so it needs ticket writing too.
+const ticketIntake =
+  config.JIRA_INTAKE_ENABLED && models.ticketWriter && config.JIRA_ORG_ID
+    ? new TicketRunner({
         db,
-        feed: models.jiraWriter,
+        tracker: models.ticketWriter,
         client,
         taskQueue: config.TEMPORAL_TASK_QUEUE,
         logger,
@@ -192,7 +219,7 @@ const jiraIntake =
         pollSeconds: config.JIRA_POLL_SECONDS,
       })
     : null;
-if (jiraIntake) jiraIntake.start();
+if (ticketIntake) ticketIntake.start();
 else if (config.JIRA_INTAKE_ENABLED) {
   logger.warn(
     'jira intake is off: it needs JIRA_ACTIONS_ENABLED, the Jira settings and JIRA_ORG_ID',
@@ -204,7 +231,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     clearInterval(sweepTimer);
     void googleIntake?.stop();
-    void jiraIntake?.stop();
+    void ticketIntake?.stop();
     logger.info({ signal }, 'shutting down worker; finishing in-flight tasks');
     worker.shutdown();
   });

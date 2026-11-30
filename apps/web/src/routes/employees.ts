@@ -128,34 +128,37 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
   app.get('/v1/employees/:id', async (request) => {
     const { ctx } = await requireMember(request, db);
     const { id } = idParam.parse(request.params);
-    const [row, identities, chatSub, mailbox, jiraCursor] = await withTenant(db, ctx.orgId, (trx) =>
-      Promise.all([
-        getEmployee(trx, id),
-        listIdentities(trx, id),
-        trx
-          .selectFrom('conversations.chat_subscriptions')
-          .select(['state', 'expire_time', 'last_event_at', 'last_error'])
-          .where('employee_id', '=', id)
-          .where('state', '<>', 'deleted')
-          .orderBy('created_at', 'desc')
-          .executeTakeFirst(),
-        trx
-          .selectFrom('conversations.gmail_mailboxes')
-          .select([
-            'email_address',
-            'watch_expiration',
-            'last_event_at',
-            'last_synced_at',
-            'last_error',
-          ])
-          .where('employee_id', '=', id)
-          .executeTakeFirst(),
-        trx
-          .selectFrom('conversations.jira_cursors')
-          .select(['site', 'last_polled_at', 'last_error'])
-          .where('org_id', '=', ctx.orgId)
-          .executeTakeFirst(),
-      ]),
+    const [row, identities, chatSub, mailbox, ticketCursors] = await withTenant(
+      db,
+      ctx.orgId,
+      (trx) =>
+        Promise.all([
+          getEmployee(trx, id),
+          listIdentities(trx, id),
+          trx
+            .selectFrom('conversations.chat_subscriptions')
+            .select(['state', 'expire_time', 'last_event_at', 'last_error'])
+            .where('employee_id', '=', id)
+            .where('state', '<>', 'deleted')
+            .orderBy('created_at', 'desc')
+            .executeTakeFirst(),
+          trx
+            .selectFrom('conversations.gmail_mailboxes')
+            .select([
+              'email_address',
+              'watch_expiration',
+              'last_event_at',
+              'last_synced_at',
+              'last_error',
+            ])
+            .where('employee_id', '=', id)
+            .executeTakeFirst(),
+          trx
+            .selectFrom('conversations.ticket_cursors')
+            .select(['provider', 'site', 'last_polled_at', 'last_error'])
+            .where('org_id', '=', ctx.orgId)
+            .execute(),
+        ]),
     );
     const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
     const template = findRoleTemplate(row.role_key);
@@ -178,13 +181,19 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
             }
           : null,
       },
-      jira_intake:
-        deps.engine?.jiraIntakeOrgId === ctx.orgId
-          ? {
-              site: jiraCursor?.site ?? null,
-              last_polled_at: iso(jiraCursor?.last_polled_at ?? null),
-              last_error: jiraCursor?.last_error ?? null,
-            }
+      // Ticket comments read as messages, when this organization's tracker is connected.
+      ticket_intake:
+        deps.engine?.ticketIntakeOrgId === ctx.orgId && deps.engine.ticketWriter
+          ? (() => {
+              const tracker = deps.engine.ticketWriter;
+              const cursor = ticketCursors.find((c) => c.provider === tracker.provider);
+              return {
+                tracker: tracker.name,
+                site: cursor?.site ?? tracker.site,
+                last_polled_at: iso(cursor?.last_polled_at ?? null),
+                last_error: cursor?.last_error ?? null,
+              };
+            })()
           : null,
       gmail: {
         configured: Boolean(deps.google?.scopes?.some((s) => s.includes('/auth/gmail.'))),

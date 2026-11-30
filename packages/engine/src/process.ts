@@ -21,10 +21,11 @@ import {
 import { classifyMessage } from './classifier';
 import type { Embedder } from './embeddings';
 import { loadConversation } from './context';
-import { jiraEvidence } from './jira-evidence';
+import { channelFor, handlesForIdentity } from './channels/registry';
 import { orgChartEvidence } from './org-chart';
-import type { JiraReader, JiraWriter } from './jira';
-import { runJiraActions } from './jira-actions';
+import { runTicketActions } from './tickets/actions';
+import { ticketEvidence } from './tickets/evidence';
+import type { TicketReader, TicketWriter } from './tickets/types';
 import { applyMentions, mentionablePeople } from './mentions';
 import { embedQuery, readersFor, rememberMessage, searchMemory } from './memory';
 import { decide, DEFAULT_POLICY, type Decision, type DecisionPolicy } from './decide';
@@ -37,12 +38,12 @@ export interface EngineDeps {
   llm: StructuredLlm | null;
   /** Null when no embedding key is set: memory is searched by words only. */
   embedder?: Embedder | null;
-  /** Read-only Jira. Null when not configured: questions that need it say so. */
-  jira?: JiraReader | null;
-  /** Changing Jira tickets. Null unless enabled: requests are answered without changes. */
-  jiraWriter?: JiraWriter | null;
-  /** Most Jira changes one employee may make in an hour (default 20). */
-  jiraActionsPerHour?: number;
+  /** The ticket tracker, read-only. Null when none is connected: questions that need it say so. */
+  tickets?: TicketReader | null;
+  /** Changing tickets. Null unless enabled: requests are answered without changes. */
+  ticketWriter?: TicketWriter | null;
+  /** Most ticket changes one employee may make in an hour (default 20). */
+  ticketActionsPerHour?: number;
   /** Send a queued reply right away (Chat). Used for "Looking into it…" before slow work. */
   deliverNow?: (reply: OutboundMessage) => Promise<OutboundMessage>;
   logger: Logger;
@@ -124,7 +125,7 @@ export async function processMessage(
         .executeTakeFirstOrThrow(),
       trx
         .selectFrom('workforce.external_identities')
-        .select(['email_address', 'provider_user_id'])
+        .select(['email_address', 'provider', 'provider_user_id'])
         .where('member_id', '=', employee.id)
         .where('connection_status', 'in', ['connected', 'reauth_required'])
         .execute(),
@@ -156,9 +157,12 @@ export async function processMessage(
   const emails = [employee.email, ...identities.map((i) => i.email_address)].filter(
     (e): e is string => Boolean(e),
   );
+  // How this channel works (addressing, mentions, style…): the core never names a product.
+  const channel = channelFor(message.source);
   const facts = computeFacts(
     {
-      source: message.source,
+      addressing: channel.addressing,
+      sendersAreColleagues: channel.sendersAreColleagues,
       spaceType: message.space_type,
       senderEmail: message.sender_email,
       body: message.body,
@@ -171,8 +175,8 @@ export async function processMessage(
       memberId: employee.id,
       displayName: employee.display_name,
       emails,
-      // Chat user ids are Google account ids: users/<sub>.
-      chatUserIds: identities.map((i) => `users/${i.provider_user_id}`),
+      // How its linked accounts appear in mentions (each connector registers its form).
+      handles: identities.flatMap((i) => handlesForIdentity(i.provider, i.provider_user_id)),
     },
     {
       orgDomain: org.domain,
@@ -294,12 +298,12 @@ export async function processMessage(
 
   let replies: OutboundMessage[] = [];
   if (wantsReply && deps.llm) {
-    const outStatus: 'draft' | 'queued' = message.source === 'simulated' ? 'draft' : 'queued';
+    const outStatus: 'draft' | 'queued' = channel.test ? 'draft' : 'queued';
     const base = { org_id: orgId, employee_id: employee.id, in_reply_to: messageId };
     // Slow lookups ahead: save and send "Looking into it…" before doing them.
-    // Email gets one complete reply; a separate "looking into it" email would be noise.
+    // Only where the channel suits it (not email or ticket comments: one complete reply).
     const ackRows =
-      decision.ackFirst && message.source !== 'gmail' && message.source !== 'jira'
+      decision.ackFirst && channel.ackBeforeSlowWork
         ? await insertReplies(deps, orgId, [
             {
               ...base,
@@ -325,7 +329,9 @@ export async function processMessage(
     }
     const readers = readersFor(saved.updated);
     const wantsOrgChart = decision.needs.includes('people_directory');
-    const [memoryHits, jira, orgChart] = await Promise.all([
+    // A comment on a ticket is about that ticket, even when it does not name it.
+    const ticketOfMessage = channel.ticketOf?.(message) ?? null;
+    const [memoryHits, tickets, orgChart] = await Promise.all([
       withTenant(deps.db, orgId, (trx) =>
         searchMemory(trx, {
           employeeId: employee.id,
@@ -335,12 +341,11 @@ export async function processMessage(
           excludeSourceIds: [messageId],
         }),
       ),
-      jiraEvidence(deps.jira ?? null, {
-        // A Jira comment is about its own ticket, even when it does not name it.
-        needed: decision.needs.includes('jira') || message.source === 'jira',
+      ticketEvidence(deps.tickets ?? null, {
+        needed: decision.needs.includes('tickets') || ticketOfMessage !== null,
         keys: [
-          ...(message.source === 'jira' && message.reply_thread ? [message.reply_thread] : []),
-          ...(classification?.references.jira_keys ?? []),
+          ...(ticketOfMessage ? [ticketOfMessage] : []),
+          ...(classification?.references.ticket_keys ?? []),
         ],
         text: queryText,
         summary: classification?.summary ?? null,
@@ -372,79 +377,78 @@ export async function processMessage(
       );
     }
     // A request to change tickets: do it now, within the guardrails, then confirm in the reply.
-    const channel =
-      message.source === 'gmail'
-        ? ('email' as const)
-        : message.source === 'jira'
-          ? ('jira' as const)
-          : ('chat' as const);
-    const jiraNotes: string[] = [];
-    if (decision.actOnJira) {
-      if (!deps.jiraWriter) {
-        jiraNotes.push(
-          'You cannot change Jira tickets yet (it is not switched on). Say what you would do instead.',
+    const ticketNotes: string[] = [];
+    if (decision.actOnTickets) {
+      if (!deps.ticketWriter) {
+        ticketNotes.push(
+          'You cannot change tickets yet (it is not switched on). Say what you would do instead.',
         );
-      } else if (jira.searched || jira.issues.length === 0) {
-        jiraNotes.push('Jira was not changed: no ticket was named, so ask which ticket they mean.');
+      } else if (tickets.searched || tickets.tickets.length === 0) {
+        ticketNotes.push('No ticket was changed: none was named, so ask which ticket they mean.');
       } else {
-        const actions = await runJiraActions(
+        const actions = await runTicketActions(
           {
             db: deps.db,
             llm: deps.llm,
-            writer: deps.jiraWriter,
+            writer: deps.ticketWriter,
             logger: log,
-            perHour: deps.jiraActionsPerHour ?? 20,
+            perHour: deps.ticketActionsPerHour ?? 20,
           },
           {
             orgId,
             employee: { id: employee.id, name: employee.display_name },
             message: saved.updated,
             thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
-            issues: jira.issues,
-            channel,
+            tickets: tickets.tickets,
+            via: channel.name,
           },
         );
-        jiraNotes.push(...actions.notes);
+        ticketNotes.push(...actions.notes);
       }
     }
     // Who the reply may @mention: the sender and the people the answer is about.
-    const mentionable = await withTenant(deps.db, orgId, (trx) =>
-      mentionablePeople(trx, {
-        employeeId: employee.id,
-        sender: {
-          memberId: message.sender_member_id,
-          name: message.sender_name,
-          email: message.sender_email,
-          externalId: channel === 'jira' ? message.sender_external_id : null,
-        },
-        memberIds: orgChart.items.filter((i) => i.kind === 'person').map((i) => i.id),
-        // In a Jira comment, people on the ticket can be mentioned even if not in the app.
-        extra:
-          channel === 'jira'
-            ? jira.issues.flatMap((i) =>
-                [i.assigneeAccount, i.reporterAccount, ...i.commenters]
-                  .filter((a): a is NonNullable<typeof a> => Boolean(a))
-                  .map((a) => ({
-                    name: a.displayName,
-                    email: null,
-                    chat_user: null,
-                    memberId: null,
-                    jira_account: a.accountId,
-                  })),
-              )
-            : [],
-        names: jira.issues.flatMap((i) =>
-          [i.assignee, i.reporter].filter((n): n is string => Boolean(n)),
-        ),
-      }),
-    ).catch((err: unknown) => {
-      log.warn({ err }, 'could not list people to mention');
-      return [];
-    });
+    const provider = deps.tickets?.provider ?? null;
+    const mentionable = channel.mentions
+      ? await withTenant(deps.db, orgId, (trx) =>
+          mentionablePeople(trx, {
+            employeeId: employee.id,
+            sender: {
+              memberId: message.sender_member_id,
+              name: message.sender_name,
+              email: message.sender_email,
+              // Their account on this channel (e.g. a ticket commenter's account).
+              handles: message.sender_external_id
+                ? { [message.source]: message.sender_external_id }
+                : {},
+            },
+            memberIds: orgChart.items.filter((i) => i.kind === 'person').map((i) => i.id),
+            names: tickets.tickets.flatMap((t) =>
+              [t.assignee?.name, t.reporter?.name].filter((n): n is string => Boolean(n)),
+            ),
+            // On a ticket's own comments, people on it can be mentioned even if not in the app.
+            extra:
+              ticketOfMessage && provider
+                ? tickets.tickets.flatMap((t) =>
+                    [t.assignee, t.reporter, ...t.commenters]
+                      .filter((p): p is NonNullable<typeof p> => Boolean(p))
+                      .map((p) => ({
+                        name: p.name,
+                        email: null,
+                        memberId: null,
+                        handles: { [provider]: p.id },
+                      })),
+                  )
+                : [],
+          }),
+        ).catch((err: unknown) => {
+          log.warn({ err }, 'could not list people to mention');
+          return [];
+        })
+      : [];
     // The org chart and tickets first: they are the current state; memory is what people said.
     const evidence: Evidence[] = [
       ...orgChart.items,
-      ...jira.items,
+      ...tickets.items,
       ...memoryHits.map((h) => ({
         id: h.id,
         source: 'memory' as const,
@@ -458,7 +462,7 @@ export async function processMessage(
     try {
       const draft = await draftReply(deps.llm, {
         employee: { name: employee.display_name, role: employee.title ?? employee.role_key },
-        channel,
+        channel: { name: channel.name, style: channel.style },
         mentionable: mentionable.map((p) => p.name),
         senderName: message.sender_name ?? message.sender_email ?? 'Someone',
         where:
@@ -472,12 +476,13 @@ export async function processMessage(
         task,
         evidence,
         unavailable: decision.needs.filter(
-          (n) => n !== 'memory' && n !== 'people_directory' && !(n === 'jira' && jira.available),
+          (n) =>
+            n !== 'memory' && n !== 'people_directory' && !(n === 'tickets' && tickets.available),
         ),
-        notes: [...jira.notes, ...orgChart.notes, ...jiraNotes],
+        notes: [...tickets.notes, ...orgChart.notes, ...ticketNotes],
       });
       const mentioned = applyMentions(draft.reply, mentionable, {
-        channel,
+        mentions: channel.mentions,
         inSpace: message.space_type === 'space' || message.space_type === 'group',
         senderEmail: message.sender_email,
         senderName: message.sender_name,
@@ -485,15 +490,15 @@ export async function processMessage(
       row = {
         ...base,
         kind: 'reply',
-        // Email carries a signature; Chat shows who sent it.
-        body:
-          channel === 'email' ? `${mentioned.body}\n\n${employee.display_name}` : mentioned.body,
+        // Some channels sign replies (email); others show who sent them.
+        body: channel.signature ? `${mentioned.body}\n\n${employee.display_name}` : mentioned.body,
         mentions: JSON.stringify(mentioned.mentions),
         status: outStatus,
         answered: draft.answered,
         sources: JSON.stringify(
           draft.used.map((u) => ({
             source: u.source,
+            ...(u.system ? { system: u.system } : {}),
             id: u.id,
             ...(u.label ? { label: u.label } : {}),
             ...(u.url ? { url: u.url } : {}),
@@ -511,7 +516,7 @@ export async function processMessage(
           task,
           answered: draft.answered,
           evidence: evidence.length,
-          jira_tickets: jira.items.length,
+          tickets: tickets.items.length,
           used: draft.used.length,
           model_ms: draft.call.latencyMs,
           input_tokens: draft.call.inputTokens,
@@ -528,7 +533,7 @@ export async function processMessage(
       row = {
         ...base,
         kind: 'reply',
-        body: message.source === 'gmail' ? `${fallback}\n\n${employee.display_name}` : fallback,
+        body: channel.signature ? `${fallback}\n\n${employee.display_name}` : fallback,
         status: outStatus,
         answered: 'no',
         sources: '[]',

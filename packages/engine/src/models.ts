@@ -1,5 +1,6 @@
 import { VoyageEmbedder, type Embedder } from './embeddings';
-import { JiraCloudClient, type JiraFeed, type JiraReader, type JiraWriter } from './jira';
+import { JiraCloudClient } from './tickets/jira';
+import type { TicketReader, TicketWriter } from './tickets/types';
 import { OpenAiLlm, type StructuredLlm } from './llm';
 
 export interface ModelSettings {
@@ -21,9 +22,10 @@ export interface ModelSettings {
 export function createModels(settings: ModelSettings): {
   llm: StructuredLlm | null;
   embedder: Embedder | null;
-  jira: JiraReader | null;
-  /** Set only when Jira is configured and JIRA_ACTIONS_ENABLED is on. */
-  jiraWriter: (JiraWriter & JiraFeed) | null;
+  /** The ticket tracker (Jira today), read-only; null when not configured. */
+  tickets: TicketReader | null;
+  /** Changing tickets and reading their activity; only when JIRA_ACTIONS_ENABLED is on. */
+  ticketWriter: TicketWriter | null;
 } {
   const jira =
     settings.JIRA_BASE_URL && settings.ATLASSIAN_EMAIL && settings.ATLASSIAN_ACCESS_TOKEN
@@ -45,7 +47,7 @@ export function createModels(settings: ModelSettings): {
     embedder: settings.VOYAGE_API_KEY
       ? new VoyageEmbedder({ apiKey: settings.VOYAGE_API_KEY, model: settings.VOYAGE_MODEL })
       : null,
-    jira,
-    jiraWriter: jira && settings.JIRA_ACTIONS_ENABLED ? jira : null,
+    tickets: jira,
+    ticketWriter: jira && settings.JIRA_ACTIONS_ENABLED ? jira : null,
   };
 }

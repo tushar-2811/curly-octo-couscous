@@ -4,51 +4,52 @@ import { createLogger } from '@aiw/logger';
 import type { ActorContext } from '@aiw/platform';
 import { addPerson, hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sendQueuedReplies } from './google/delivery';
-import {
-  OWN_COMMENT_PROPERTY,
-  type AdfNode,
-  type JiraFeed,
-  type JiraRawComment,
-  type JiraWriter,
-} from './jira';
-import { addressedEmployees, isOwnComment, pollJiraComments } from './jira-intake';
-import { replyAdf } from './jira-reply';
+import { sendQueuedReplies } from '../channels/delivery';
+import { addressedEmployees, isOwnComment, pollTicketComments } from './intake';
+import { replyBody, ticketCommentSender } from './reply';
+import type { FeedComment, RichText, TicketWriter } from './types';
 
 const url = process.env.TEST_DATABASE_URL;
 const silent = createLogger({
   service: 'test',
   destination: new Writable({ write: (_c, _e, cb) => cb() }),
 });
-const adf = (text: string) => ({
-  type: 'doc',
-  version: 1,
-  content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
-});
 
-/** A fake Jira site: tickets with comments; posting a comment adds it. */
-class FakeJira implements JiraFeed, JiraWriter {
+/** A fake ticket tracker: tickets with comments; posting a comment adds it. */
+class FakeTracker implements TicketWriter {
+  readonly provider = 'jira';
+  readonly name = 'Jira';
   readonly site = 'example.atlassian.net';
-  comments = new Map<string, JiraRawComment[]>();
-  posted: { key: string; body: AdfNode; properties: Record<string, unknown> }[] = [];
+  comments = new Map<string, FeedComment[]>();
+  posted: { key: string; body: RichText; tag: Record<string, unknown> | undefined }[] = [];
   allows = (key: string) => key.startsWith('PF-');
+  keysIn = () => [];
+  getTicket = async () => null;
+  search = async () => [];
   async recentlyUpdated() {
     return [...this.comments.keys()].map((key) => ({ key, summary: `Summary of ${key}` }));
   }
   async listComments(key: string) {
     return [...(this.comments.get(key) ?? [])].reverse();
   }
-  async comment(key: string, body: AdfNode, properties: Record<string, unknown> = {}) {
+  async comment(key: string, body: RichText, tag?: Record<string, unknown>) {
     const id = `c${this.posted.length + 100}`;
-    this.posted.push({ key, body, properties });
-    this.add(key, { id, created: new Date().toISOString(), author: null, body, properties });
+    this.posted.push({ key, body, tag });
+    const text = body.paragraphs
+      .map((p) =>
+        p
+          .map((i) => ('text' in i ? i.text : 'mention' in i ? `@${i.mention.name}` : '\n'))
+          .join(''),
+      )
+      .join('\n');
+    this.add(key, { id, created: new Date().toISOString(), author: null, text, tag: tag ?? null });
     return { id };
   }
-  add(key: string, c: JiraRawComment) {
+  add(key: string, c: FeedComment) {
     this.comments.set(key, [...(this.comments.get(key) ?? []), c]);
   }
-  async myself() {
-    return { accountId: 'acc-token', displayName: 'Token', email: null };
+  async me() {
+    return { id: 'acc-token', name: 'Token', email: null };
   }
   async findUser() {
     return null;
@@ -60,7 +61,7 @@ class FakeJira implements JiraFeed, JiraWriter {
   async assign() {}
 }
 
-describe('jira intake rules', () => {
+describe('ticket comment intake rules', () => {
   const employees = [{ id: 'e1', display_name: 'Nova', email: 'nova@co.test' }];
   it('finds who a comment addresses, by name or @mention', () => {
     expect(addressedEmployees('@Nova can you check this?', employees)).toHaveLength(1);
@@ -69,68 +70,63 @@ describe('jira intake rules', () => {
   });
 
   it('never reads its own comments: tagged, or signed by an AI employee', () => {
-    const base = { id: '1', created: '', author: null, body: null };
-    expect(isOwnComment({ ...base, properties: { [OWN_COMMENT_PROPERTY]: {} } }, 'x')).toBe(true);
-    expect(isOwnComment({ ...base, properties: {} }, 'Done.\nNova (AI employee)')).toBe(true);
+    const base = { id: '1', created: '', author: null };
+    expect(isOwnComment({ ...base, text: 'x', tag: { kind: 'reply' } })).toBe(true);
+    expect(isOwnComment({ ...base, text: 'Done.\nNova (AI employee)', tag: null })).toBe(true);
     expect(
-      isOwnComment(
-        { ...base, properties: {} },
-        'Moved.\nNova (AI employee), asked by Mia in Google Chat',
-      ),
+      isOwnComment({
+        ...base,
+        text: 'Moved.\nNova (AI employee), asked by Mia in Google Chat',
+        tag: null,
+      }),
     ).toBe(true);
-    expect(isOwnComment({ ...base, properties: {} }, 'Nova please look')).toBe(false);
+    expect(isOwnComment({ ...base, text: 'Nova please look', tag: null })).toBe(false);
   });
 
-  it('turns @names into real Jira mentions and signs the comment', () => {
-    const doc = replyAdf(
+  it('turns @names into real mentions and signs the comment', () => {
+    const doc = replyBody(
       '@Mia Wong it is in review.\nSee @Raj.\n\nThanks',
       [
-        { name: 'Mia Wong', accountId: 'acc-mia' },
-        { name: 'Raj', accountId: 'acc-raj' },
+        { name: 'Mia Wong', id: 'acc-mia' },
+        { name: 'Raj', id: 'acc-raj' },
       ],
       'Nova (AI employee)',
     );
-    expect(doc.content![0]!.content).toEqual([
-      { type: 'mention', attrs: { id: 'acc-mia', text: '@Mia Wong' } },
-      { type: 'text', text: ' it is in review.' },
-      { type: 'hardBreak' },
-      { type: 'text', text: 'See ' },
-      { type: 'mention', attrs: { id: 'acc-raj', text: '@Raj' } },
-      { type: 'text', text: '.' },
+    expect(doc.paragraphs[0]).toEqual([
+      { mention: { name: 'Mia Wong', id: 'acc-mia' } },
+      { text: ' it is in review.' },
+      { lineBreak: true },
+      { text: 'See ' },
+      { mention: { name: 'Raj', id: 'acc-raj' } },
+      { text: '.' },
     ]);
-    expect(doc.content![1]!.content).toEqual([{ type: 'text', text: 'Thanks' }]);
-    expect(doc.content![2]!.content![0]).toMatchObject({
-      text: 'Nova (AI employee)',
-      marks: [{ type: 'em' }],
-    });
+    expect(doc.paragraphs[1]).toEqual([{ text: 'Thanks' }]);
+    expect(doc.footer).toBe('Nova (AI employee)');
   });
 });
 
-describe.skipIf(!url)('jira intake', () => {
+describe.skipIf(!url)('ticket comment intake', () => {
   const db = createDb({ connectionString: url ?? 'postgres://unused', logger: silent });
   const run = Date.now().toString(36);
-  const domain = `jintake-${run}.test`;
-  const jira = new FakeJira();
+  const domain = `tintake-${run}.test`;
+  const tracker = new FakeTracker();
   let admin: Member;
   let nova: Member;
   let mia: Member;
   let ctx: ActorContext;
   const now = new Date();
   const ago = (min: number) => new Date(now.getTime() - min * 60_000).toISOString();
-  const author = (name: string, accountId: string) => ({
-    accountId,
-    displayName: name,
-    email: null,
-  });
+  const author = (name: string, id: string) => ({ id, name, email: null });
+  const deps = { db, tracker, logger: silent };
 
   beforeAll(async () => {
     const up = await createMigrator(db as never).migrateToLatest();
     if (up.error) throw up.error;
     const reg = await registerOrganization(db, {
-      subject: `test:jintake-${run}`,
+      subject: `test:tintake-${run}`,
       email: `owner@${domain}`,
       displayName: 'Owner',
-      orgName: 'Jira Intake Co',
+      orgName: 'Ticket Intake Co',
       domain,
       requestId: 'req-setup',
     });
@@ -161,43 +157,27 @@ describe.skipIf(!url)('jira intake', () => {
   afterAll(() => db.destroy());
 
   it('stores new comments that address the employee, once, and skips the rest', async () => {
-    jira.add('PF-1', {
-      id: '1',
-      created: ago(30),
-      author: author('Mia Wong', 'acc-mia'),
-      body: adf('@Nova old question'),
-      properties: {},
-    });
-    jira.add('PF-1', {
-      id: '2',
-      created: ago(3),
-      author: author('Mia Wong(Product-Delhi)', 'acc-mia'),
-      body: adf('@Nova what is left on this ticket?'),
-      properties: {},
-    });
-    jira.add('PF-1', {
-      id: '3',
-      created: ago(2),
-      author: author('Raj', 'acc-raj'),
-      body: adf('Deployed to staging'),
-      properties: {},
-    });
-    jira.add('PF-1', {
-      id: '4',
-      created: ago(1),
-      author: author('Tushar', 'acc-token'),
-      body: adf('Nova will look'),
-      properties: { [OWN_COMMENT_PROPERTY]: { kind: 'reply' } },
-    });
-    jira.add('QA-9', {
-      id: '5',
-      created: ago(1),
-      author: author('Raj', 'acc-raj'),
-      body: adf('Nova?'),
-      properties: {},
-    });
+    const say = (
+      key: string,
+      id: string,
+      min: number,
+      who: ReturnType<typeof author>,
+      text: string,
+      tag: Record<string, unknown> | null = null,
+    ) => tracker.add(key, { id, created: ago(min), author: who, text, tag });
+    say('PF-1', '1', 30, author('Mia Wong', 'acc-mia'), '@Nova old question');
+    say(
+      'PF-1',
+      '2',
+      3,
+      author('Mia Wong(Product-Delhi)', 'acc-mia'),
+      '@Nova what is left on this ticket?',
+    );
+    say('PF-1', '3', 2, author('Raj', 'acc-raj'), 'Deployed to staging');
+    say('PF-1', '4', 1, author('Tushar', 'acc-token'), 'Nova will look', { kind: 'reply' });
+    say('QA-9', '5', 1, author('Raj', 'acc-raj'), 'Nova?');
 
-    const first = await pollJiraComments({ db, feed: jira, logger: silent }, ctx.orgId, now);
+    const first = await pollTicketComments(deps, ctx.orgId, now);
     expect(first.messageIds).toHaveLength(1);
     const stored = await withTenant(db, ctx.orgId, (trx) =>
       trx
@@ -220,17 +200,22 @@ describe.skipIf(!url)('jira intake', () => {
       mentions: [`nova@${domain}`],
       conversation_key: 'thread:jira:PF-1',
     });
+    // The commenter's tracker account is remembered for mentions elsewhere.
+    const account = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.people_accounts')
+        .select(['provider', 'handle'])
+        .where('email', '=', `mia@${domain}`)
+        .executeTakeFirst(),
+    );
+    expect(account).toEqual({ provider: 'jira', handle: 'acc-mia' });
 
     // Read again: nothing new.
-    const again = await pollJiraComments(
-      { db, feed: jira, logger: silent },
-      ctx.orgId,
-      new Date(now.getTime() + 60_000),
-    );
+    const again = await pollTicketComments(deps, ctx.orgId, new Date(now.getTime() + 60_000));
     expect(again.messageIds).toEqual([]);
   });
 
-  it('answers with a tagged Jira comment that @mentions the sender, exactly once', async () => {
+  it('answers with a tagged comment that @mentions the sender, exactly once', async () => {
     const inbound = await withTenant(db, ctx.orgId, (trx) =>
       trx
         .selectFrom('conversations.inbound_messages')
@@ -257,26 +242,26 @@ describe.skipIf(!url)('jira intake', () => {
           output_tokens: null,
           error_code: null,
           mentions: JSON.stringify([
-            { name: 'Mia Wong', email: `mia@${domain}`, chat_user: null, jira_account: 'acc-mia' },
+            { name: 'Mia Wong', email: `mia@${domain}`, handles: { jira: 'acc-mia' } },
           ]),
         })
         .returningAll()
         .executeTakeFirstOrThrow(),
     );
-    const deps = { db, google: null, jira, logger: silent };
-    expect(await sendQueuedReplies(deps, ctx.orgId, inbound.id)).toEqual({ sent: 1, failed: 0 });
-    const posted = jira.posted.at(-1)!;
+    const delivery = {
+      db,
+      senders: { jira: ticketCommentSender(tracker, silent) },
+      logger: silent,
+    };
+    expect(await sendQueuedReplies(delivery, ctx.orgId, inbound.id)).toEqual({
+      sent: 1,
+      failed: 0,
+    });
+    const posted = tracker.posted.at(-1)!;
     expect(posted.key).toBe('PF-1');
-    expect(posted.properties[OWN_COMMENT_PROPERTY]).toEqual({
-      employee_id: nova.id,
-      outbound_id: reply.id,
-      kind: 'reply',
-    });
-    expect(posted.body.content![0]!.content![0]).toEqual({
-      type: 'mention',
-      attrs: { id: 'acc-mia', text: '@Mia Wong' },
-    });
-    expect(JSON.stringify(posted.body)).toContain('Nova (AI employee)');
+    expect(posted.tag).toEqual({ employee_id: nova.id, outbound_id: reply.id, kind: 'reply' });
+    expect(posted.body.paragraphs[0]![0]).toEqual({ mention: { id: 'acc-mia', name: 'Mia Wong' } });
+    expect(posted.body.footer).toBe('Nova (AI employee)');
 
     // A retry after the post: it finds its own comment instead of posting again.
     await withTenant(db, ctx.orgId, (trx) =>
@@ -286,16 +271,15 @@ describe.skipIf(!url)('jira intake', () => {
         .where('id', '=', reply.id)
         .execute(),
     );
-    const count = jira.posted.length;
-    expect(await sendQueuedReplies(deps, ctx.orgId, inbound.id)).toEqual({ sent: 1, failed: 0 });
-    expect(jira.posted).toHaveLength(count);
+    const count = tracker.posted.length;
+    expect(await sendQueuedReplies(delivery, ctx.orgId, inbound.id)).toEqual({
+      sent: 1,
+      failed: 0,
+    });
+    expect(tracker.posted).toHaveLength(count);
 
     // Its own reply is never read back as a message.
-    const after = await pollJiraComments(
-      { db, feed: jira, logger: silent },
-      ctx.orgId,
-      new Date(Date.now() + 120_000),
-    );
+    const after = await pollTicketComments(deps, ctx.orgId, new Date(Date.now() + 120_000));
     expect(after.messageIds).toEqual([]);
   });
 });

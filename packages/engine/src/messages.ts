@@ -30,7 +30,7 @@ export interface InboundInput {
   to: string[];
   cc: string[];
   sentAt: Date;
-  /** The sender's account on the source (their Jira account id). */
+  /** The sender's account on the source (e.g. their ticket tracker account id). */
   senderExternalId?: string | null;
   /** Email only: Message-ID and References headers, for threading the reply. */
   emailMessageId?: string | null;

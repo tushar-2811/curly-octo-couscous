@@ -1,18 +1,17 @@
 import type { Logger } from '@aiw/logger';
-import type { Evidence } from './answer';
-import { issueEvidenceText, JIRA_KEY, JiraError, type JiraIssue, type JiraReader } from './jira';
+import type { Evidence } from '../answer';
+import { ticketText, TicketError, type Ticket, type TicketReader } from './types';
 
 const MAX_TICKETS = 4;
-const KEY_IN_TEXT = /\b[A-Z][A-Z0-9_]{0,19}-\d{1,9}\b/g;
 
-export interface JiraEvidence {
+export interface TicketEvidence {
   items: Evidence[];
   /** Facts for the reply model, e.g. that a ticket was not found. */
   notes: string[];
-  /** Jira is configured and answered. */
+  /** A tracker is configured and answered. */
   available: boolean;
   /** The tickets themselves (for @mentions and actions). */
-  issues: JiraIssue[];
+  tickets: Ticket[];
   /** True when the tickets came from a text search rather than a key: never act on those. */
   searched: boolean;
 }
@@ -28,8 +27,8 @@ const STOP = new Set(
 );
 
 /**
- * Keywords for a Jira text search, most specific first. Jira requires every word to match,
- * so question words and filler are dropped and the list is kept short.
+ * Keywords for a text search, most specific first. Trackers usually require every word to
+ * match, so question words and filler are dropped and the list is kept short.
  */
 export function searchKeywords(text: string, ignore: string[] = []): string[] {
   const skip = new Set([...STOP, ...ignore.map((w) => w.toLowerCase())]);
@@ -37,25 +36,34 @@ export function searchKeywords(text: string, ignore: string[] = []): string[] {
   return [...new Set(words)].slice(0, 6);
 }
 
-function toEvidence(issue: JiraIssue): Evidence {
+function toEvidence(tracker: TicketReader, t: Ticket): Evidence {
   return {
-    id: issue.key,
-    source: 'jira',
-    kind: issue.key,
-    content: issueEvidenceText(issue),
-    occurred_at: issue.updated ? new Date(issue.updated) : null,
-    label: `${issue.key}: ${issue.summary}`,
-    url: issue.url,
+    id: t.key,
+    source: 'ticket',
+    system: tracker.name,
+    kind: t.key,
+    content: ticketText(t),
+    occurred_at: t.updated ? new Date(t.updated) : null,
+    label: `${t.key}: ${t.summary}`,
+    url: t.url,
   };
 }
 
+const none = (available: boolean, notes: string[] = []): TicketEvidence => ({
+  items: [],
+  notes,
+  available,
+  tickets: [],
+  searched: false,
+});
+
 /**
  * Tickets a reply may need: the keys in the message (found by code and by the classifier),
- * or, when Jira is needed but no key was given, a short text search. Never throws: a Jira
- * failure becomes a note so the reply can say it could not check.
+ * the ticket a comment is on, or, when tickets are needed but none was named, a short text
+ * search. Never throws: a tracker failure becomes a note so the reply can say so.
  */
-export async function jiraEvidence(
-  jira: JiraReader | null,
+export async function ticketEvidence(
+  tracker: TicketReader | null,
   input: {
     needed: boolean;
     keys: string[];
@@ -67,17 +75,14 @@ export async function jiraEvidence(
     context?: string[];
     logger: Logger;
   },
-): Promise<JiraEvidence> {
-  const named = [
-    ...new Set([...(input.text.toUpperCase().match(KEY_IN_TEXT) ?? []), ...input.keys]),
-  ].filter((k) => JIRA_KEY.test(k));
+): Promise<TicketEvidence> {
+  if (!tracker) return none(false);
+  const named = [...new Set([...tracker.keysIn(input.text), ...input.keys])];
   // No key in the message: the most recent ticket mentioned earlier in the conversation.
   let fromContext: string[] = [];
   if (named.length === 0) {
     for (const line of input.context ?? []) {
-      const found = [...new Set(line.toUpperCase().match(KEY_IN_TEXT) ?? [])].filter((k) =>
-        JIRA_KEY.test(k),
-      );
+      const found = tracker.keysIn(line);
       if (found.length > 0) {
         fromContext = found.slice(0, 2);
         break;
@@ -85,13 +90,8 @@ export async function jiraEvidence(
     }
   }
   const keys = named.length > 0 ? named : fromContext;
-  if (!jira) {
-    return { items: [], notes: [], available: false, issues: [], searched: false };
-  }
-  if (keys.length === 0 && !input.needed)
-    return { items: [], notes: [], available: true, issues: [], searched: false };
-  if (fromContext.length > 0 && !input.needed)
-    return { items: [], notes: [], available: true, issues: [], searched: false };
+  if (keys.length === 0 && !input.needed) return none(true);
+  if (fromContext.length > 0 && !input.needed) return none(true);
 
   const started = performance.now();
   const notes: string[] = [];
@@ -105,57 +105,54 @@ export async function jiraEvidence(
     );
   }
   try {
-    let issues: JiraIssue[];
+    let tickets: Ticket[];
     if (keys.length > 0) {
-      const readable = keys.filter((k) => jira.allows(k)).slice(0, MAX_TICKETS);
-      for (const k of keys.filter((k) => !jira.allows(k))) {
-        notes.push(`${k} is in a Jira project you are not allowed to read.`);
+      const readable = keys.filter((k) => tracker.allows(k)).slice(0, MAX_TICKETS);
+      for (const k of keys.filter((k) => !tracker.allows(k))) {
+        notes.push(`${k} is in a ${tracker.name} project you are not allowed to read.`);
       }
-      const found = await Promise.all(readable.map((k) => jira.getIssue(k)));
-      issues = found.filter((i): i is JiraIssue => i !== null);
+      const found = await Promise.all(readable.map((k) => tracker.getTicket(k)));
+      tickets = found.filter((t): t is Ticket => t !== null);
       readable.forEach((k, i) => {
-        if (!found[i]) notes.push(`${k} was not found in Jira, or you cannot see it.`);
+        if (!found[i]) notes.push(`${k} was not found in ${tracker.name}, or you cannot see it.`);
       });
     } else {
       // Every word must match, so try all keywords, then the three longest.
       const words = searchKeywords(input.text, input.ignore);
       const longest = [...words].sort((a, b) => b.length - a.length).slice(0, 3);
-      issues = words.length > 0 ? await jira.searchText(words.join(' '), 3) : [];
-      if (issues.length === 0 && longest.length > 0 && longest.length < words.length) {
-        issues = await jira.searchText(longest.join(' '), 3);
+      tickets = words.length > 0 ? await tracker.search(words.join(' '), 3) : [];
+      if (tickets.length === 0 && longest.length > 0 && longest.length < words.length) {
+        tickets = await tracker.search(longest.join(' '), 3);
       }
-      if (issues.length === 0) notes.push('A Jira search found no matching tickets.');
+      if (tickets.length === 0) notes.push(`A ${tracker.name} search found no matching tickets.`);
       else
         notes.push(
-          'No ticket key was given; these tickets came from a Jira text search and may not be the one meant.',
+          `No ticket key was given; these tickets came from a ${tracker.name} text search and may not be the one meant.`,
         );
     }
     input.logger.info(
       {
+        tracker: tracker.provider,
         keys,
         from_context: fromContext.length > 0,
-        fetched: issues.map((i) => i.key),
+        fetched: tickets.map((t) => t.key),
         searched: keys.length === 0 ? searchKeywords(input.text, input.ignore) : false,
-        jira_ms: Math.round(performance.now() - started),
+        lookup_ms: Math.round(performance.now() - started),
       },
-      'jira looked up',
+      'tickets looked up',
     );
     return {
-      items: issues.map(toEvidence),
+      items: tickets.map((t) => toEvidence(tracker, t)),
       notes,
       available: true,
-      issues,
+      tickets,
       searched: keys.length === 0,
     };
   } catch (err) {
-    const code = err instanceof JiraError ? err.code : 'unknown';
-    input.logger.error({ err, code, keys }, 'jira lookup failed');
-    return {
-      items: [],
-      notes: [`Jira could not be reached just now (${code}), so ticket details are unknown.`],
-      available: true,
-      issues: [],
-      searched: false,
-    };
+    const code = err instanceof TicketError ? err.code : 'unknown';
+    input.logger.error({ err, code, keys, tracker: tracker.provider }, 'ticket lookup failed');
+    return none(true, [
+      `${tracker.name} could not be reached just now (${code}), so ticket details are unknown.`,
+    ]);
   }
 }

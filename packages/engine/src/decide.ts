@@ -10,8 +10,8 @@ export interface Decision {
   needs: Need[];
   /** Post a short "Looking into it…" first, because the answer needs slow lookups. */
   ackFirst: boolean;
-  /** A request to change Jira tickets: plan and make the changes, then reply. */
-  actOnJira?: boolean;
+  /** A request to change tickets: plan and make the changes, then reply. */
+  actOnTickets?: boolean;
 }
 
 export interface DecisionPolicy {
@@ -79,13 +79,13 @@ export function decide(
       return decision('reply', 'Feedback on earlier work; acknowledging it', ['memory']);
     case 'work_request':
       // Ticket work it can do itself now: comment, move, take the ticket.
-      if (c.references.jira_keys.length > 0 || c.needs.includes('jira')) {
+      if (c.references.ticket_keys.length > 0 || c.needs.includes('tickets')) {
         return {
           action: 'reply',
-          reasons: ['A request about a Jira ticket: making the change and confirming it'],
-          needs: [...new Set<Need>(['jira', ...c.needs])],
+          reasons: ['A request about a ticket: making the change and confirming it'],
+          needs: [...new Set<Need>(['tickets', ...c.needs])],
           ackFirst: true,
-          actOnJira: true,
+          actOnTickets: true,
         };
       }
       return decision(
@@ -100,13 +100,13 @@ export function decide(
         c.intent === 'question' ? 'A question to answer' : 'A status check to answer',
       ];
       if (needs.includes('code')) {
-        reasons.push('Reading code comes in Phase 3; answering from memory and Jira for now');
+        reasons.push('Reading code comes in Phase 3; answering from memory and tickets for now');
       }
       return {
         action: 'reply',
         reasons,
         needs,
-        ackFirst: needs.includes('jira') || needs.includes('code'),
+        ackFirst: needs.includes('tickets') || needs.includes('code'),
       };
     }
   }

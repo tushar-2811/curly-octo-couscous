@@ -28,6 +28,7 @@ export const ADDRESSED_LABELS: Record<string, string> = {
 
 export const NEED_LABELS: Record<string, string> = {
   memory: 'Memory',
+  tickets: 'Tickets',
   jira: 'Jira',
   code: 'Code',
   people_directory: 'People directory',

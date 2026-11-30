@@ -7,6 +7,19 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LlmError, type StructuredLlm, type StructuredRequest } from './llm';
 import { listInbox, recordInbound, type InboundInput } from './messages';
 import { processMessage } from './process';
+import type { Ticket, TicketReader } from './tickets/types';
+
+/** A fake ticket tracker named Jira. */
+const tracker = (over: Partial<TicketReader> = {}): TicketReader => ({
+  provider: 'jira',
+  name: 'Jira',
+  site: 'example.atlassian.net',
+  allows: () => true,
+  keysIn: (t) => [...new Set(t.toUpperCase().match(/\b[A-Z][A-Z0-9_]{0,19}-\d{1,9}\b/g) ?? [])],
+  getTicket: async () => null,
+  search: async () => [],
+  ...over,
+});
 
 const url = process.env.TEST_DATABASE_URL;
 const silent = createLogger({
@@ -42,8 +55,8 @@ const answer = (over: Record<string, unknown> = {}) => ({
   addressed_to_me: 'implicit',
   should_respond: true,
   urgency: 'later',
-  needs: ['jira'],
-  references: { jira_keys: ['WEB-12'], repos: [], people: [], urls: [] },
+  needs: ['tickets'],
+  references: { ticket_keys: ['WEB-12'], repos: [], people: [], urls: [] },
   summary: 'Asks about WEB-12',
   confidence: 0.85,
   reason: 'Asks Nova directly',
@@ -140,7 +153,7 @@ describe.skipIf(!url)('processing messages', () => {
     expect(result.corrections).toHaveLength(1);
     expect(result.decision).toMatchObject({
       action: 'reply',
-      needs: ['jira'],
+      needs: ['tickets'],
       model: 'fake-model',
       input_tokens: 100,
       error_code: null,
@@ -152,7 +165,7 @@ describe.skipIf(!url)('processing messages', () => {
       ['ack', 'draft'],
       ['reply', 'draft'],
     ]);
-    expect(llm.requests[1]?.input).toContain('cannot look these up: Jira');
+    expect(llm.requests[1]?.input).toContain('cannot look these up: the ticket tracker');
     expect(result.memory?.kind).toBe('message');
 
     const again = await processMessage({ db, llm, logger: silent }, ctx.orgId, message.id);
@@ -193,7 +206,7 @@ describe.skipIf(!url)('processing messages', () => {
     llm.next.push(
       answer({
         needs: ['people_directory'],
-        references: { jira_keys: [], repos: [], people: [], urls: [] },
+        references: { ticket_keys: [], repos: [], people: [], urls: [] },
       }),
     );
     llm.replies.push({
@@ -237,7 +250,7 @@ describe.skipIf(!url)('processing messages', () => {
   });
 
   it('does ticket work it is asked for, then confirms it with @mentions', async () => {
-    const ticket = {
+    const ticket: Ticket = {
       key: 'PF-77',
       url: 'https://example.atlassian.net/browse/PF-77',
       type: 'Story',
@@ -245,9 +258,7 @@ describe.skipIf(!url)('processing messages', () => {
       status: 'To Do',
       statusCategory: 'To Do',
       assignee: null,
-      reporter: 'Mia',
-      assigneeAccount: null,
-      reporterAccount: { accountId: 'acc-mia', displayName: 'Mia' },
+      reporter: { id: 'acc-mia', name: 'Mia' },
       commenters: [],
       priority: null,
       created: null,
@@ -260,15 +271,12 @@ describe.skipIf(!url)('processing messages', () => {
       comments: [],
     };
     const done: string[] = [];
-    const jira = {
-      site: 'example.atlassian.net',
-      allows: () => true,
-      getIssue: async () => ticket,
-      searchText: async () => [],
-    };
-    const jiraWriter = {
-      allows: () => true,
-      myself: async () => ({ accountId: 'acc-nova', displayName: 'Nova', email: null }),
+    const tickets = tracker({ getTicket: async () => ticket });
+    const ticketWriter = {
+      ...tickets,
+      me: async () => ({ id: 'acc-nova', name: 'Nova', email: null }),
+      recentlyUpdated: async () => [],
+      listComments: async () => [],
       findUser: async () => null,
       transitions: async () => [{ id: '21', name: 'Start', to: 'In Progress' }],
       transition: async (key: string) => void done.push(`move ${key}`),
@@ -286,8 +294,8 @@ describe.skipIf(!url)('processing messages', () => {
     llm.next.push(
       answer({
         intent: 'work_request',
-        needs: ['jira'],
-        references: { jira_keys: ['PF-77'], repos: [], people: [], urls: [] },
+        needs: ['tickets'],
+        references: { ticket_keys: ['PF-77'], repos: [], people: [], urls: [] },
       }),
       {
         act: true,
@@ -312,7 +320,7 @@ describe.skipIf(!url)('processing messages', () => {
     });
     const before = llm.requests.length;
     const result = await processMessage(
-      { db, llm, jira, jiraWriter, logger: silent },
+      { db, llm, tickets, ticketWriter, logger: silent },
       ctx.orgId,
       message.id,
     );
@@ -326,20 +334,17 @@ describe.skipIf(!url)('processing messages', () => {
     const reply = result.replies.find((r) => r.kind === 'reply')!;
     // In a shared space it mentions the sender; Mia is the sender here, already mentioned.
     expect(reply.body).toBe('Done, I took PF-77 and told @Mia.');
-    expect(reply.mentions).toEqual([{ name: 'Mia', email: `mia@${domain}`, chat_user: null }]);
+    expect(reply.mentions).toEqual([{ name: 'Mia', email: `mia@${domain}`, handles: {} }]);
   });
 
   it('answers a Jira comment about its own ticket, @mentioning the commenter', async () => {
     const asked: string[] = [];
-    const jira = {
-      site: 'example.atlassian.net',
-      allows: () => true,
-      getIssue: async (key: string) => {
+    const tickets = tracker({
+      getTicket: async (key) => {
         asked.push(key);
         return null;
       },
-      searchText: async () => [],
-    };
+    });
     const { message } = await receive({
       source: 'jira',
       externalId: `PF-88/comment/${run}`,
@@ -352,34 +357,37 @@ describe.skipIf(!url)('processing messages', () => {
       mentions: [`nova@${domain}`],
     });
     llm.next.push(
-      answer({ needs: [], references: { jira_keys: [], repos: [], people: [], urls: [] } }),
+      answer({ needs: [], references: { ticket_keys: [], repos: [], people: [], urls: [] } }),
     );
     llm.replies.push({ reply: 'Only QA is left.', answered: 'yes', used_sources: [] });
     const before = llm.requests.length;
-    const result = await processMessage({ db, llm, jira, logger: silent }, ctx.orgId, message.id);
+    const result = await processMessage(
+      { db, llm, tickets, logger: silent },
+      ctx.orgId,
+      message.id,
+    );
     expect(asked).toEqual(['PF-88']);
     expect(llm.requests[before + 1]!.input).toContain('Channel: Jira comment');
     // One reply, no "looking into it" comment, starting with the commenter's mention.
     expect(result.replies.map((r) => r.kind)).toEqual(['reply']);
     expect(result.replies[0]!.body).toBe('@Mia Only QA is left.');
     expect(result.replies[0]!.mentions).toEqual([
-      { name: 'Mia', email: `mia@${domain}`, chat_user: null, jira_account: 'acc-mia' },
+      { name: 'Mia', email: `mia@${domain}`, handles: { jira: 'acc-mia' } },
     ]);
   });
 
   it('answers ticket questions from Jira', async () => {
-    const jira = {
-      site: 'example.atlassian.net',
-      allows: (k: string) => k.startsWith('WEB-'),
-      getIssue: async (key: string) => ({
+    const tickets = tracker({
+      allows: (k) => k.startsWith('WEB-'),
+      getTicket: async (key) => ({
         key,
         url: `https://example.atlassian.net/browse/${key}`,
         type: 'Task',
         summary: 'Payments review',
         status: 'In Review',
         statusCategory: 'In Progress',
-        assignee: 'Mia',
-        reporter: 'Raj',
+        assignee: { id: 'acc-mia', name: 'Mia' },
+        reporter: { id: 'acc-raj', name: 'Raj' },
         priority: 'High',
         created: null,
         updated: '2026-11-25T10:00:00.000+0000',
@@ -389,12 +397,9 @@ describe.skipIf(!url)('processing messages', () => {
         sprint: null,
         description: '',
         comments: [],
-        assigneeAccount: null,
-        reporterAccount: null,
         commenters: [],
       }),
-      searchText: async () => [],
-    };
+    });
     const { message } = await receive({ mentions: [`nova@${domain}`] });
     llm.next.push(answer());
     llm.replies.push({
@@ -402,14 +407,18 @@ describe.skipIf(!url)('processing messages', () => {
       answered: 'yes',
       used_sources: [1],
     });
-    const result = await processMessage({ db, llm, jira, logger: silent }, ctx.orgId, message.id);
+    const result = await processMessage(
+      { db, llm, tickets, logger: silent },
+      ctx.orgId,
+      message.id,
+    );
     const prompt = llm.requests.at(-1)!.input;
     expect(prompt).toContain('[1] (Jira ticket WEB-12, 2026-11-25) WEB-12 (Task): Payments review');
     expect(prompt).not.toContain('cannot look these up');
     const reply = result.replies.find((r) => r.kind === 'reply')!;
     expect(reply.sources).toEqual([
       expect.objectContaining({
-        source: 'jira',
+        source: 'ticket',
         id: 'WEB-12',
         url: 'https://example.atlassian.net/browse/WEB-12',
       }),
@@ -418,15 +427,12 @@ describe.skipIf(!url)('processing messages', () => {
 
   it('understands follow-ups from the conversation, including its own replies', async () => {
     const asked: string[] = [];
-    const jira = {
-      site: 'example.atlassian.net',
-      allows: () => true,
-      getIssue: async (key: string) => {
+    const tickets = tracker({
+      getTicket: async (key) => {
         asked.push(key);
         return null;
       },
-      searchText: async () => [],
-    };
+    });
     const space = { spaceName: 'spaces/follow-up', spaceType: 'space' as const };
     const first = await receive({
       ...space,
@@ -434,24 +440,24 @@ describe.skipIf(!url)('processing messages', () => {
       mentions: [`nova@${domain}`],
     });
     llm.next.push(
-      answer({ references: { jira_keys: ['PF-7614'], repos: [], people: [], urls: [] } }),
+      answer({ references: { ticket_keys: ['PF-7614'], repos: [], people: [], urls: [] } }),
     );
     llm.replies.push({
       reply: 'PF-7614 is assigned to Chirag.',
       answered: 'yes',
       used_sources: [],
     });
-    await processMessage({ db, llm, jira, logger: silent }, ctx.orgId, first.message.id);
+    await processMessage({ db, llm, tickets, logger: silent }, ctx.orgId, first.message.id);
 
     const next = await receive({ ...space, body: 'tell me what needs to be done in this ticket' });
     llm.next.push(
       answer({
         addressed_to_me: 'implicit',
-        references: { jira_keys: [], repos: [], people: [], urls: [] },
+        references: { ticket_keys: [], repos: [], people: [], urls: [] },
       }),
     );
     const result = await processMessage(
-      { db, llm, jira, logger: silent },
+      { db, llm, tickets, logger: silent },
       ctx.orgId,
       next.message.id,
     );

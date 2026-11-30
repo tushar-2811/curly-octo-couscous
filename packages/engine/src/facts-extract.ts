@@ -79,7 +79,7 @@ const factsSchema = z.object({
     .max(25),
 });
 
-export const FACT_INSTRUCTIONS = `You keep the long-term memory of an AI employee that works with a team in Google Chat.
+export const FACT_INSTRUCTIONS = `You keep the long-term memory of an AI employee that works with a team over chat, email and tickets.
 Read the NEW messages of one conversation and write down what will still matter in a week.
 
 Kinds:

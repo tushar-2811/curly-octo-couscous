@@ -83,8 +83,8 @@ const app = await buildApp({
       ),
       // Typed test messages are for trying the classifier before Chat and Gmail intake.
       allowTestMessages: config.APP_ENV === 'local' || config.APP_ENV === 'dev',
-      jiraIntakeOrgId:
-        config.JIRA_INTAKE_ENABLED && models.jiraWriter && config.JIRA_ORG_ID
+      ticketIntakeOrgId:
+        config.JIRA_INTAKE_ENABLED && models.ticketWriter && config.JIRA_ORG_ID
           ? config.JIRA_ORG_ID
           : null,
     },
@@ -116,8 +116,13 @@ if (config.VOYAGE_API_KEY) {
 } else {
   logger.warn('memory embeddings are off: VOYAGE_API_KEY is not set; searching by words only');
 }
-if (models.jira) logger.info({ site: models.jira.site }, 'jira reading enabled');
-else logger.warn('jira is off: set JIRA_BASE_URL, ATLASSIAN_EMAIL and ATLASSIAN_ACCESS_TOKEN');
+if (models.tickets) {
+  logger.info(
+    { tracker: models.tickets.provider, site: models.tickets.site },
+    'ticket reading enabled',
+  );
+} else
+  logger.warn('tickets are off: set JIRA_BASE_URL, ATLASSIAN_EMAIL and ATLASSIAN_ACCESS_TOKEN');
 if (chatConfigured)
   logger.info(
     { project: config.GOOGLE_CLOUD_PROJECT },

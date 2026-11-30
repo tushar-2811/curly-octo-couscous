@@ -29,8 +29,8 @@ class FakeLlm implements StructuredLlm {
         addressed_to_me: 'direct_message',
         should_respond: true,
         urgency: 'later',
-        needs: ['jira'],
-        references: { jira_keys: ['WEB-1'], repos: [], people: [], urls: [] },
+        needs: ['tickets'],
+        references: { ticket_keys: ['WEB-1'], repos: [], people: [], urls: [] },
         summary: 'Asks about WEB-1',
         confidence: 0.9,
         reason: 'Direct question',
@@ -113,7 +113,7 @@ describe.skipIf(!url)('inbox API', () => {
     expect(res.statusCode).toBe(201);
     expect(res.json().decision).toMatchObject({
       action: 'reply',
-      needs: ['jira'],
+      needs: ['tickets'],
       model: 'fake-model',
     });
     expect(llm.requests.map((r) => r.name)).toEqual(['classification', 'chat_reply']);

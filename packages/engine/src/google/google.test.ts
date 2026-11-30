@@ -5,7 +5,8 @@ import { SecretBox, storeSecret, type ActorContext } from '@aiw/platform';
 import { hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eventMessageNames, handleChatEvent, type ChatDeps } from './chat';
-import { sendQueuedReplies } from './delivery';
+import { sendQueuedReplies } from '../channels/delivery';
+import { chatSender } from './chat';
 import { GoogleApiError } from './errors';
 import { GoogleTokenBroker } from './token-broker';
 import { GoogleWorkspace } from './workspace';
@@ -167,6 +168,11 @@ describe.skipIf(!url)('google chat', () => {
     };
   });
   afterAll(() => db.destroy());
+  const senders = () => ({
+    db,
+    senders: { google_chat: chatSender(google) },
+    logger: silent,
+  });
 
   const event = (name: string) => ({
     ackId: 'a1',
@@ -294,7 +300,7 @@ describe.skipIf(!url)('google chat', () => {
         })
         .execute(),
     );
-    const first = await sendQueuedReplies({ db, google, logger: silent }, ctx.orgId, inbound.id);
+    const first = await sendQueuedReplies(senders(), ctx.orgId, inbound.id);
     expect(first).toEqual({ sent: 1, failed: 0 });
     const post = fake.calls.find((c) => c.method === 'POST' && c.url.includes('/messages?'))!;
     expect(post.url).toContain('messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD');
@@ -303,7 +309,7 @@ describe.skipIf(!url)('google chat', () => {
       thread: { name: 'spaces/S1/threads/T1' },
     });
     // Nothing left to send.
-    expect(await sendQueuedReplies({ db, google, logger: silent }, ctx.orgId, inbound.id)).toEqual({
+    expect(await sendQueuedReplies(senders(), ctx.orgId, inbound.id)).toEqual({
       sent: 0,
       failed: 0,
     });

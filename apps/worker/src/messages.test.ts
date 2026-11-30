@@ -30,7 +30,7 @@ class FakeLlm implements StructuredLlm {
             should_respond: true,
             urgency: 'none',
             needs: [],
-            references: { jira_keys: [], repos: [], people: [], urls: [] },
+            references: { ticket_keys: [], repos: [], people: [], urls: [] },
             summary: 'Says hi',
             confidence: 0.9,
             reason: 'Greeting',
