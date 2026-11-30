@@ -68,6 +68,8 @@ export async function pollTicketComments(
   deps: TicketIntakeDeps,
   orgId: string,
   now = new Date(),
+  /** Only these AI employees read comments (those with it switched on). Default: all. */
+  employeeIds?: string[],
 ): Promise<{ messageIds: string[]; tickets: number; comments: number }> {
   const { tracker } = deps;
   const log = deps.logger.child({
@@ -93,6 +95,7 @@ export async function pollTicketComments(
   const members = await withTenant(deps.db, orgId, orgMembers);
   const employees = members
     .filter((m) => m.type === 'ai' && m.status !== 'suspended')
+    .filter((m) => !employeeIds || employeeIds.includes(m.id))
     .map((m) => ({ id: m.id, display_name: m.display_name, email: m.email }));
 
   let newest = since;

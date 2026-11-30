@@ -120,6 +120,11 @@ export function registerInboxRoutes(app: FastifyInstance, deps: AuthDeps): void 
       await getEmployee(trx, id);
       return listInbox(trx, id, { limit: q.limit, ...(q.cursor ? { before: q.cursor } : {}) });
     });
+    // The employee's own tracker account, when it has one.
+    const own = engine.ticketDirectory
+      ? await engine.ticketDirectory.forEmployee(ctx.orgId, id).catch(() => null)
+      : null;
+    const tracker = own?.tracker ?? engine.tickets ?? null;
     return {
       entries: page.entries.map((e) => ({
         message: messageDto(e.message),
@@ -129,7 +134,7 @@ export function registerInboxRoutes(app: FastifyInstance, deps: AuthDeps): void 
       next_cursor: page.nextCursor,
       classifier: engine.llm ? { model: engine.llm.model } : null,
       embeddings: engine.embedder ? { model: engine.embedder.model } : null,
-      tickets: engine.tickets ? { name: engine.tickets.name, site: engine.tickets.site } : null,
+      tickets: tracker ? { name: tracker.name, site: tracker.site } : null,
       test_messages: engine.allowTestMessages,
     };
   });
@@ -215,6 +220,7 @@ export function registerInboxRoutes(app: FastifyInstance, deps: AuthDeps): void 
               embedder: engine.embedder ?? null,
               tickets: engine.tickets ?? null,
               ticketWriter: engine.ticketWriter ?? null,
+              ticketDirectory: engine.ticketDirectory ?? null,
               logger: request.log as unknown as Logger,
             },
             ctx.orgId,

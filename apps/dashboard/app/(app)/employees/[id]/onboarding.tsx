@@ -108,8 +108,8 @@ export function Onboarding({
             ))}
           </ul>
           <p className="mt-2 text-xs text-gray-600">
-            Tool connections (Jira, Git, Figma) are set up in the next updates. Until then those
-            items stay pending.
+            Connect its tools in the Tools section below. Git and Figma can be connected in a later
+            update and do not hold onboarding up.
           </p>
         </section>
       </CardContent>

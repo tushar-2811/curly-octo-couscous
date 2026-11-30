@@ -1,4 +1,10 @@
-import type { Embedder, StructuredLlm, TicketReader, TicketWriter } from '@aiw/engine';
+import type {
+  Embedder,
+  StructuredLlm,
+  TicketDirectory,
+  TicketReader,
+  TicketWriter,
+} from '@aiw/engine';
 import type { MessageDispatcher } from './messages';
 import { withTenant, type Database, type Kysely, type Member } from '@aiw/db';
 import { addLogContext } from '@aiw/logger';
@@ -15,6 +21,26 @@ declare module 'fastify' {
   }
 }
 
+/** What connecting an employee's account on a tool needs. */
+export interface ToolDeps {
+  /** Encrypts the employee's credential before it is stored. */
+  secrets: SecretBox;
+  /**
+   * Checks an account against the tool: who it is, and which allowed projects it cannot
+   * see. Throws the tool's error (e.g. TicketError) when the credential is refused.
+   */
+  verify: (input: {
+    kind: string;
+    baseUrl: string;
+    projects: string[];
+    email: string;
+    secret: string;
+  }) => Promise<{
+    account: { id: string; name: string; email: string | null };
+    missingProjects: string[];
+  }>;
+}
+
 export interface AuthDeps {
   db: Kysely<Database>;
   codec: SessionCodec;
@@ -27,6 +53,8 @@ export interface AuthDeps {
     scopes?: readonly string[];
   };
   onboarding?: OnboardingSignals;
+  /** Connecting tools (Jira) for the organization and its AI employees. */
+  tools?: ToolDeps;
   /** Message handling (Phase 2). `llm` is null until OPENAI_API_KEY is set. */
   engine?: {
     llm: StructuredLlm | null;
@@ -34,8 +62,8 @@ export interface AuthDeps {
     tickets?: TicketReader | null;
     /** Test messages only plan ticket changes; they never make them. */
     ticketWriter?: TicketWriter | null;
-    /** The organization whose ticket comments AI employees read and answer. */
-    ticketIntakeOrgId?: string | null;
+    /** Each employee's own ticket tracker account (from its connected tools). */
+    ticketDirectory?: TicketDirectory | null;
     /** Processing in the worker. Absent in tests: messages are processed in the request. */
     dispatcher?: MessageDispatcher;
     allowTestMessages: boolean;

@@ -435,6 +435,48 @@ export interface GmailMailboxesTable {
   updated_at: Timestamp;
 }
 
+/** A tool the organization uses (Jira): where it is and its settings. */
+export interface IntegrationsTable {
+  id: Generated<string>;
+  org_id: string;
+  kind: string;
+  base_url: string;
+  settings: ColumnType<IntegrationSettings, string | undefined, string>;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface IntegrationSettings {
+  /** Project keys the AI employees may use, e.g. ["PF"]. Empty: every project they can see. */
+  projects?: string[];
+}
+
+export type EmployeeToolStatus = 'connected' | 'failed' | 'disconnected';
+
+/** An AI employee's own account on one of the organization's tools. */
+export interface EmployeeToolsTable {
+  id: Generated<string>;
+  org_id: string;
+  member_id: string;
+  integration_id: string;
+  kind: string;
+  account_id: string | null;
+  account_name: string | null;
+  account_email: string | null;
+  credential_ref: string | null;
+  status: Generated<EmployeeToolStatus>;
+  /** May comment on, move and take tickets when asked. */
+  can_act: Generated<boolean>;
+  /** Reads and answers comments that mention it. */
+  answer_comments: Generated<boolean>;
+  last_verified_at: Timestamp | null;
+  last_error: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
 export interface Database {
   'workforce.organizations': OrganizationsTable;
   'workforce.members': MembersTable;
@@ -450,6 +492,8 @@ export interface Database {
   'conversations.chat_subscriptions': ChatSubscriptionsTable;
   'conversations.gmail_mailboxes': GmailMailboxesTable;
   'conversations.people_accounts': PeopleAccountsTable;
+  'workforce.integrations': IntegrationsTable;
+  'workforce.employee_tools': EmployeeToolsTable;
   'conversations.ticket_actions': TicketActionsTable;
   'conversations.ticket_cursors': TicketCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;
@@ -478,3 +522,5 @@ export type OutboundMessage = Selectable<OutboundMessagesTable>;
 export type ChatSubscription = Selectable<ChatSubscriptionsTable>;
 export type GmailMailbox = Selectable<GmailMailboxesTable>;
 export type TicketAction = Selectable<TicketActionsTable>;
+export type Integration = Selectable<IntegrationsTable>;
+export type EmployeeTool = Selectable<EmployeeToolsTable>;

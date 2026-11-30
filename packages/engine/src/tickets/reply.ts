@@ -1,5 +1,5 @@
 import type { OutboundMessage } from '@aiw/db';
-import type { ChannelSender } from '../channels/types';
+import type { ChannelSender, ReplyTarget } from '../channels/types';
 import type { Logger } from '@aiw/logger';
 import { handlesOf } from '../mentions';
 import type { Inline, RichText, TicketPerson, TicketWriter } from './types';
@@ -90,14 +90,27 @@ export async function sendTicketReply(
   return { externalId: `${key}/comment/${posted.id}`, alreadySent: false };
 }
 
-/** A ticket tracker's comment channel sender: replies posted as comments on the ticket. */
-export function ticketCommentSender(tracker: TicketWriter, logger: Logger): ChannelSender {
+/**
+ * A ticket tracker's comment channel sender: replies posted as comments on the ticket,
+ * with the replying employee's own account (`tracker` may look it up per reply).
+ */
+export function ticketCommentSender(
+  tracker: TicketWriter | ((target: ReplyTarget) => Promise<TicketWriter | null>),
+  logger: Logger,
+): ChannelSender {
   return {
-    deliver: (reply, target) =>
-      sendTicketReply({ tracker, logger }, reply, {
+    deliver: async (reply, target) => {
+      const t = typeof tracker === 'function' ? await tracker(target) : tracker;
+      if (!t) {
+        throw Object.assign(new Error('This employee has no connected ticket tracker'), {
+          code: 'not_connected',
+        });
+      }
+      return sendTicketReply({ tracker: t, logger }, reply, {
         reply_thread: target.reply_thread,
         employeeName: target.employeeName,
         employeeId: target.employeeId,
-      }),
+      });
+    },
   };
 }

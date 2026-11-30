@@ -5,6 +5,8 @@ import {
   hireEmployee,
   listEmployees,
   listIdentities,
+  listIntegrations,
+  listTools,
   onboardingChecklist,
   resumeEmployee,
   ROLE_TEMPLATES,
@@ -18,6 +20,7 @@ import { z } from 'zod';
 import { requireMember, type AuthDeps } from '../auth';
 import { employeeDto, identityDto, roleTemplateDto } from '../dto';
 import { disconnectIdentities, revokeQuietly } from './identities';
+import { integrationDto, toolDto } from './tools';
 
 const AI_STATES = [
   'draft',
@@ -128,10 +131,8 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
   app.get('/v1/employees/:id', async (request) => {
     const { ctx } = await requireMember(request, db);
     const { id } = idParam.parse(request.params);
-    const [row, identities, chatSub, mailbox, ticketCursors] = await withTenant(
-      db,
-      ctx.orgId,
-      (trx) =>
+    const [row, identities, chatSub, mailbox, ticketCursors, tools, integrations] =
+      await withTenant(db, ctx.orgId, (trx) =>
         Promise.all([
           getEmployee(trx, id),
           listIdentities(trx, id),
@@ -158,14 +159,16 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
             .select(['provider', 'site', 'last_polled_at', 'last_error'])
             .where('org_id', '=', ctx.orgId)
             .execute(),
+          listTools(trx, id),
+          listIntegrations(trx),
         ]),
-    );
+      );
     const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
     const template = findRoleTemplate(row.role_key);
     return {
       employee: employeeDto(row),
       template: template ? roleTemplateDto(template) : null,
-      onboarding: onboardingChecklist(row, template),
+      onboarding: onboardingChecklist(row, template, tools),
       identities: identities.map(identityDto),
       google_configured: Boolean(deps.google),
       chat: {
@@ -181,20 +184,25 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
             }
           : null,
       },
-      // Ticket comments read as messages, when this organization's tracker is connected.
-      ticket_intake:
-        deps.engine?.ticketIntakeOrgId === ctx.orgId && deps.engine.ticketWriter
-          ? (() => {
-              const tracker = deps.engine.ticketWriter;
-              const cursor = ticketCursors.find((c) => c.provider === tracker.provider);
-              return {
-                tracker: tracker.name,
-                site: cursor?.site ?? tracker.site,
-                last_polled_at: iso(cursor?.last_polled_at ?? null),
-                last_error: cursor?.last_error ?? null,
-              };
-            })()
-          : null,
+      // The organization's tools and this employee's own accounts on them.
+      tools: {
+        configured: Boolean(deps.tools),
+        integrations: integrations.map(integrationDto),
+        connected: tools.map(toolDto),
+      },
+      // Ticket comments read as messages, when the employee answers them.
+      ticket_intake: (() => {
+        const tool = tools.find((t) => t.status === 'connected' && t.answer_comments);
+        if (!tool) return null;
+        const cursor = ticketCursors.find((c) => c.provider === tool.kind);
+        const integration = integrations.find((i) => i.id === tool.integration_id);
+        return {
+          tracker: tool.kind === 'jira' ? 'Jira' : tool.kind,
+          site: cursor?.site ?? (integration ? new URL(integration.base_url).host : null),
+          last_polled_at: iso(cursor?.last_polled_at ?? null),
+          last_error: cursor?.last_error ?? null,
+        };
+      })(),
       gmail: {
         configured: Boolean(deps.google?.scopes?.some((s) => s.includes('/auth/gmail.'))),
         mailbox: mailbox

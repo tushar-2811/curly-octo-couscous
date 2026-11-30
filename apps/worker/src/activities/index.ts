@@ -8,6 +8,7 @@ import {
   type ChannelSender,
   type Embedder,
   type StructuredLlm,
+  type TicketDirectory,
   type TicketReader,
   type TicketWriter,
 } from '@aiw/engine';
@@ -26,6 +27,8 @@ export interface ActivityDeps {
   /** Changing tickets; null unless enabled. */
   ticketWriter?: TicketWriter | null;
   ticketActionsPerHour?: number;
+  /** Each employee's own ticket tracker account. */
+  ticketDirectory?: TicketDirectory | null;
   /** A sender per channel that is set up (message source → sender). */
   senders?: Record<string, ChannelSender>;
 }
@@ -82,6 +85,7 @@ export function createActivities(deps: ActivityDeps) {
             embedder: deps.embedder ?? null,
             tickets: deps.tickets ?? null,
             ticketWriter: deps.ticketWriter ?? null,
+            ticketDirectory: deps.ticketDirectory ?? null,
             ...(deps.ticketActionsPerHour
               ? { ticketActionsPerHour: deps.ticketActionsPerHour }
               : {}),

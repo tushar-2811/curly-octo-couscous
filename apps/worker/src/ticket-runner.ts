@@ -3,16 +3,17 @@ import {
   noteTicketPollError,
   pollTicketComments,
   TicketError,
-  type TicketWriter,
+  type TicketDirectory,
 } from '@aiw/engine';
 import type { Logger } from '@aiw/logger';
 import { type Client, WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
 
 /**
- * Ticket comments as an intake in the worker, for any connected tracker: every
- * `pollSeconds` it reads new comments on recently updated tickets, stores those that address
- * an AI employee, and starts a MessageWorkflow for each. A failed poll is logged and shown on
- * the dashboard; the next poll reads from the same place, so nothing is lost.
+ * Ticket comments as an intake in the worker. Every `pollSeconds` it asks the directory who
+ * reads ticket comments (AI employees with it switched on, grouped by organization and
+ * tool), reads new comments on recently updated tickets with one of their accounts, stores
+ * those that address one of them, and starts a MessageWorkflow for each. A failed poll is
+ * logged and shown on the dashboard; the next poll reads from the same place.
  */
 export class TicketRunner {
   private timer: NodeJS.Timeout | undefined;
@@ -21,11 +22,10 @@ export class TicketRunner {
   constructor(
     private readonly deps: {
       db: Kysely<Database>;
-      tracker: TicketWriter;
+      directory: TicketDirectory;
       client: Client;
       taskQueue: string;
       logger: Logger;
-      orgId: string;
       pollSeconds: number;
     },
   ) {}
@@ -33,15 +33,7 @@ export class TicketRunner {
   start(): void {
     void this.poll();
     this.timer = setInterval(() => void this.poll(), this.deps.pollSeconds * 1000);
-    this.deps.logger.info(
-      {
-        org_id: this.deps.orgId,
-        tracker: this.deps.tracker.provider,
-        site: this.deps.tracker.site,
-        every_s: this.deps.pollSeconds,
-      },
-      'ticket comment intake started',
-    );
+    this.deps.logger.info({ every_s: this.deps.pollSeconds }, 'ticket comment intake started');
   }
 
   async stop(): Promise<void> {
@@ -59,35 +51,45 @@ export class TicketRunner {
   }
 
   private async once(): Promise<void> {
-    const { orgId, tracker } = this.deps;
+    let groups;
     try {
-      const r = await pollTicketComments(
-        { db: this.deps.db, tracker, logger: this.deps.logger },
-        orgId,
-      );
-      for (const id of r.messageIds) await this.startWorkflow(id);
+      groups = await this.deps.directory.commentReaders();
     } catch (err) {
-      const code = err instanceof TicketError ? err.code : 'unknown';
-      const level = err instanceof TicketError && err.retryable ? 'warn' : 'error';
-      this.deps.logger[level](
-        { err, code, org_id: orgId, tracker: tracker.provider },
-        'reading ticket comments failed',
-      );
-      await noteTicketPollError(
-        this.deps.db,
-        orgId,
-        tracker,
-        err instanceof Error ? err.message : String(err),
-      ).catch(() => undefined);
+      this.deps.logger.error({ err }, 'could not list who reads ticket comments');
+      return;
+    }
+    for (const g of groups) {
+      try {
+        const r = await pollTicketComments(
+          { db: this.deps.db, tracker: g.tracker, logger: this.deps.logger },
+          g.orgId,
+          new Date(),
+          g.employeeIds,
+        );
+        for (const id of r.messageIds) await this.startWorkflow(g.orgId, id);
+      } catch (err) {
+        const code = err instanceof TicketError ? err.code : 'unknown';
+        const level = err instanceof TicketError && err.retryable ? 'warn' : 'error';
+        this.deps.logger[level](
+          { err, code, org_id: g.orgId, tracker: g.tracker.provider },
+          'reading ticket comments failed',
+        );
+        await noteTicketPollError(
+          this.deps.db,
+          g.orgId,
+          g.tracker,
+          err instanceof Error ? err.message : String(err),
+        ).catch(() => undefined);
+      }
     }
   }
 
-  private async startWorkflow(messageId: string): Promise<void> {
+  private async startWorkflow(orgId: string, messageId: string): Promise<void> {
     try {
       await this.deps.client.workflow.start('messageWorkflow', {
         workflowId: `message-${messageId}`,
         taskQueue: this.deps.taskQueue,
-        args: [{ orgId: this.deps.orgId, messageId }],
+        args: [{ orgId, messageId }],
       });
     } catch (err) {
       if (!(err instanceof WorkflowExecutionAlreadyStartedError)) throw err;

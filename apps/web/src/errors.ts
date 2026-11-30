@@ -36,6 +36,7 @@ const WORKFORCE_STATUS: Record<WorkforceError['code'], number> = {
   invalid_state: 409,
   unknown_template: 422,
   email_domain: 422,
+  invalid_value: 422,
 };
 
 export interface Problem {

@@ -1,9 +1,10 @@
 import { createDb, pingDb } from '@aiw/db';
 import { createLogger, resolveLogFormat, startTelemetry, stopTelemetry } from '@aiw/logger';
-import { createModels } from '@aiw/engine';
+import { createModels, JiraCloudClient, TicketDirectory } from '@aiw/engine';
 import { SecretBox } from '@aiw/platform';
 import { CHAT_SCOPES, GMAIL_SCOPES, IDENTITY_SCOPES } from '@aiw/workforce';
 import { buildApp } from './app';
+import type { ToolDeps } from './auth';
 import { loadWebConfig } from './config';
 import { HttpGoogleOAuth } from './google-oauth';
 import { TemporalMessageDispatcher } from './messages';
@@ -40,6 +41,27 @@ const db = createDb({
 });
 
 const models = createModels(config);
+// Tools (Jira): connected per organization and employee; credentials stored encrypted.
+const toolSecrets = config.TOKEN_ENCRYPTION_KEY ? new SecretBox(config.TOKEN_ENCRYPTION_KEY) : null;
+const ticketDirectory = toolSecrets
+  ? new TicketDirectory({ db, secrets: toolSecrets, logger })
+  : null;
+const tools: ToolDeps | undefined = toolSecrets
+  ? {
+      secrets: toolSecrets,
+      verify: async ({ baseUrl, projects, email, secret }) => {
+        const jira = new JiraCloudClient({
+          baseUrl,
+          email,
+          apiToken: secret,
+          projects,
+          maxRetries: 0,
+        });
+        const me = await jira.me();
+        return { account: me, missingProjects: await jira.missingProjects() };
+      },
+    }
+  : undefined;
 const chatConfigured = Boolean(
   config.GOOGLE_CLOUD_PROJECT && config.CHAT_EVENTS_TOPIC && config.CHAT_EVENTS_SUBSCRIPTION,
 );
@@ -83,11 +105,9 @@ const app = await buildApp({
       ),
       // Typed test messages are for trying the classifier before Chat and Gmail intake.
       allowTestMessages: config.APP_ENV === 'local' || config.APP_ENV === 'dev',
-      ticketIntakeOrgId:
-        config.JIRA_INTAKE_ENABLED && models.ticketWriter && config.JIRA_ORG_ID
-          ? config.JIRA_ORG_ID
-          : null,
+      ticketDirectory,
     },
+    ...(tools ? { tools } : {}),
     onboarding: new TemporalOnboardingSignals(
       {
         address: config.TEMPORAL_ADDRESS,
@@ -116,13 +136,8 @@ if (config.VOYAGE_API_KEY) {
 } else {
   logger.warn('memory embeddings are off: VOYAGE_API_KEY is not set; searching by words only');
 }
-if (models.tickets) {
-  logger.info(
-    { tracker: models.tickets.provider, site: models.tickets.site },
-    'ticket reading enabled',
-  );
-} else
-  logger.warn('tickets are off: set JIRA_BASE_URL, ATLASSIAN_EMAIL and ATLASSIAN_ACCESS_TOKEN');
+if (tools) logger.info('tools can be connected per organization and employee');
+else logger.warn('tools cannot be connected: set TOKEN_ENCRYPTION_KEY to store credentials');
 if (chatConfigured)
   logger.info(
     { project: config.GOOGLE_CLOUD_PROJECT },

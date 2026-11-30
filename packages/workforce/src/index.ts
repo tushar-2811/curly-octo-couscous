@@ -75,3 +75,18 @@ export {
   type LinkRequestInput,
   type VerifiedGoogleIdentity,
 } from './identities';
+export {
+  advanceOnboarding,
+  AVAILABLE_TOOLS,
+  connectTool,
+  disconnectTool,
+  getIntegration,
+  listIntegrations,
+  listTools,
+  normalizeProjects,
+  normalizeSiteUrl,
+  noteToolCheck,
+  saveIntegration,
+  toolAvailable,
+  updateTool,
+} from './tools';

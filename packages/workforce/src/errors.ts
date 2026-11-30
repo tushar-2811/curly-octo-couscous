@@ -14,7 +14,8 @@ export type WorkforceErrorCode =
   | 'last_admin'
   | 'invalid_state'
   | 'unknown_template'
-  | 'email_domain';
+  | 'email_domain'
+  | 'invalid_value';
 
 /**
  * Expected failures of workforce operations. Each has a stable code; the API maps them

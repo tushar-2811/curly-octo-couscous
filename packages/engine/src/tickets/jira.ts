@@ -241,6 +241,16 @@ export class JiraCloudClient implements TicketWriter {
     });
   }
 
+  /** Allowed project keys this account cannot see (checked when connecting). */
+  async missingProjects(): Promise<string[]> {
+    const missing: string[] = [];
+    for (const key of this.projects) {
+      const p = await this.request('GET', `/rest/api/3/project/${encodeURIComponent(key)}`);
+      if (!p) missing.push(key);
+    }
+    return missing;
+  }
+
   // ── Writing ─────────────────────────────────────────────────────────────────────────
 
   async me(): Promise<TicketUser> {

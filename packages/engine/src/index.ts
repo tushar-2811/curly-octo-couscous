@@ -91,6 +91,12 @@ export {
   type AdfNode,
 } from './tickets/jira';
 export { noteTicketPollError, pollTicketComments } from './tickets/intake';
+export {
+  defaultTrackers,
+  TicketDirectory,
+  type EmployeeTickets,
+  type TrackerFactory,
+} from './tickets/directory';
 export { replyBody, sendTicketReply, ticketCommentSender } from './tickets/reply';
 export { searchKeywords, ticketEvidence, type TicketEvidence } from './tickets/evidence';
 export {

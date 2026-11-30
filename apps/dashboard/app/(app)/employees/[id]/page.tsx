@@ -3,17 +3,16 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { LoadError } from '@/components/load-error';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { apiFetch, getMe } from '@/lib/api';
 import { ApiError } from '@/lib/api-error';
 import { listPeople, listUnits } from '@/lib/structure';
-import type { EmployeeDetail, TicketIntakeStatus, MemberRow, OrgUnit } from '@/lib/types';
-import { formatDateTime } from '@/lib/utils';
+import type { EmployeeDetail, MemberRow, OrgUnit } from '@/lib/types';
 import { EmployeeState } from '../employee-state';
 import { GoogleAccount, type LinkResult } from './google-account';
 import { Lifecycle } from './lifecycle';
 import { Onboarding } from './onboarding';
 import { Profile } from './profile';
+import { Tools } from './tools';
 
 export const metadata: Metadata = { title: 'AI employee' };
 export const dynamic = 'force-dynamic';
@@ -138,7 +137,15 @@ export default async function EmployeePage({
           isAdmin={isAdmin}
           result={linkResult}
         />
-        {ticket_intake && <TicketIntake name={employee.display_name} status={ticket_intake} />}
+        {detail.tools && (
+          <Tools
+            employee={employee}
+            template={template}
+            tools={detail.tools}
+            intake={ticket_intake ?? null}
+            isAdmin={isAdmin}
+          />
+        )}
         <Profile
           employee={employee}
           template={template}
@@ -157,33 +164,5 @@ function BackLink() {
     <Link href="/employees" className="mb-4 inline-block text-sm text-gray-600 hover:text-black">
       ← AI employees
     </Link>
-  );
-}
-
-/** Whether ticket comments that address the employee are being read, and any error. */
-function TicketIntake({ name, status }: { name: string; status: TicketIntakeStatus }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{status.tracker}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-1 text-sm">
-        <p>
-          Comments that mention {name} on tickets{status.site ? ` at ${status.site}` : ''} are
-          answered with a {status.tracker} comment.
-        </p>
-        {status.last_error ? (
-          <p role="alert" className="font-semibold text-red-600 [overflow-wrap:anywhere]">
-            Error: reading {status.tracker} comments failed: {status.last_error}
-          </p>
-        ) : (
-          <p className="text-gray-600">
-            {status.last_polled_at
-              ? `Last checked ${formatDateTime(status.last_polled_at)}`
-              : 'Starting… The worker checks within a minute.'}
-          </p>
-        )}
-      </CardContent>
-    </Card>
   );
 }

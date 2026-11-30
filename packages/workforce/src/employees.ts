@@ -1,4 +1,4 @@
-import type { AiProfile, AiState, Member, Tx } from '@aiw/db';
+import type { AiProfile, AiState, EmployeeTool, Member, Tx } from '@aiw/db';
 import { recordChange, type ActorContext } from '@aiw/platform';
 import { WorkforceError } from './errors';
 import { isUniqueViolation, requireAdmin } from './guards';
@@ -6,6 +6,7 @@ import { ONBOARDING_STATES, transition } from './lifecycle';
 import { getOrganization } from './organizations';
 import { checkUnit, memberRowsQuery, setLineManager, updateMember, type MemberRow } from './people';
 import { findRoleTemplate, INTEGRATION_LABELS, type RoleTemplate } from './role-templates';
+import { toolAvailable } from './tools';
 
 export interface EmployeeRow extends MemberRow {
   role_key: string;
@@ -331,11 +332,19 @@ const PRE_IDENTITY: readonly string[] = ['draft', 'external_identity_pending'];
 
 /**
  * Onboarding checklist for steps 1–4 (Architecture refinement §E), derived from the
- * employee's current data. Tool connections arrive in Phase 2, so those checks stay
- * pending until then. Access to spaces, projects and repositories is given in each tool
- * by managers, as for a person, so it is not a check here.
+ * employee's current data. Each tool the role needs is done once the employee's own
+ * account on it is connected; tools that cannot be connected yet say so and do not hold
+ * onboarding up. Access to spaces, projects and repositories is given in each tool by
+ * managers, as for a person, so it is not a check here.
  */
-export function onboardingChecklist(employee: EmployeeRow, template: RoleTemplate | undefined) {
+export function onboardingChecklist(
+  employee: EmployeeRow,
+  template: RoleTemplate | undefined,
+  tools: Pick<
+    EmployeeTool,
+    'kind' | 'status' | 'account_name' | 'account_email' | 'last_error'
+  >[] = [],
+) {
   const state = employee.status as AiState;
   const identityDone = !PRE_IDENTITY.includes(state) && state !== 'terminated';
   const checks: OnboardingCheck[] = [
@@ -357,13 +366,35 @@ export function onboardingChecklist(employee: EmployeeRow, template: RoleTemplat
           ? `Waiting for ${employee.email} to be linked with Google sign-in`
           : 'Enter the Google account your company created for this employee',
     },
-    ...(template?.integrations ?? []).map((i): OnboardingCheck => ({
-      key: i.key,
-      label: INTEGRATION_LABELS[i.key],
-      status: 'pending',
-      required: i.required,
-      detail: 'Not connected yet',
-    })),
+    ...(template?.integrations ?? []).map((i): OnboardingCheck => {
+      const tool = tools.find((t) => t.kind === i.key);
+      if (!toolAvailable(i.key)) {
+        return {
+          key: i.key,
+          label: INTEGRATION_LABELS[i.key],
+          status: 'pending',
+          required: false,
+          detail: 'Can be connected in a later update',
+        };
+      }
+      return {
+        key: i.key,
+        label: INTEGRATION_LABELS[i.key],
+        status:
+          tool?.status === 'connected'
+            ? 'passed'
+            : tool?.status === 'failed'
+              ? 'failed'
+              : 'pending',
+        required: i.required,
+        detail:
+          tool?.status === 'connected'
+            ? `Connected as ${tool.account_name ?? tool.account_email ?? 'its account'}`
+            : tool?.status === 'failed'
+              ? (tool.last_error ?? 'Its account stopped working')
+              : 'Connect its own account below',
+      };
+    }),
     {
       key: 'team',
       label: 'Department or team',

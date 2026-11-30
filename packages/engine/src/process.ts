@@ -25,6 +25,7 @@ import { channelFor, handlesForIdentity } from './channels/registry';
 import { orgChartEvidence } from './org-chart';
 import { runTicketActions } from './tickets/actions';
 import { ticketEvidence } from './tickets/evidence';
+import type { TicketDirectory } from './tickets/directory';
 import type { TicketReader, TicketWriter } from './tickets/types';
 import { applyMentions, mentionablePeople } from './mentions';
 import { embedQuery, readersFor, rememberMessage, searchMemory } from './memory';
@@ -44,6 +45,11 @@ export interface EngineDeps {
   ticketWriter?: TicketWriter | null;
   /** Most ticket changes one employee may make in an hour (default 20). */
   ticketActionsPerHour?: number;
+  /**
+   * Each employee's own ticket tracker account, from its tool connections. When set, it is
+   * used instead of `tickets` and `ticketWriter`.
+   */
+  ticketDirectory?: TicketDirectory | null;
   /** Send a queued reply right away (Chat). Used for "Looking into it…" before slow work. */
   deliverNow?: (reply: OutboundMessage) => Promise<OutboundMessage>;
   logger: Logger;
@@ -329,6 +335,17 @@ export async function processMessage(
     }
     const readers = readersFor(saved.updated);
     const wantsOrgChart = decision.needs.includes('people_directory');
+    // The employee's own tracker account (its tool connection), else the configured one.
+    const own = deps.ticketDirectory
+      ? await deps.ticketDirectory.forEmployee(orgId, employee.id).catch((err: unknown) => {
+          log.error({ err }, 'could not load the employee ticket tracker');
+          return null;
+        })
+      : undefined;
+    const reader: TicketReader | null =
+      own !== undefined ? (own?.tracker ?? null) : (deps.tickets ?? null);
+    const actor: TicketWriter | null =
+      own !== undefined ? (own?.canAct ? own.tracker : null) : (deps.ticketWriter ?? null);
     // A comment on a ticket is about that ticket, even when it does not name it.
     const ticketOfMessage = channel.ticketOf?.(message) ?? null;
     const [memoryHits, tickets, orgChart] = await Promise.all([
@@ -341,7 +358,7 @@ export async function processMessage(
           excludeSourceIds: [messageId],
         }),
       ),
-      ticketEvidence(deps.tickets ?? null, {
+      ticketEvidence(reader, {
         needed: decision.needs.includes('tickets') || ticketOfMessage !== null,
         keys: [
           ...(ticketOfMessage ? [ticketOfMessage] : []),
@@ -379,7 +396,7 @@ export async function processMessage(
     // A request to change tickets: do it now, within the guardrails, then confirm in the reply.
     const ticketNotes: string[] = [];
     if (decision.actOnTickets) {
-      if (!deps.ticketWriter) {
+      if (!actor) {
         ticketNotes.push(
           'You cannot change tickets yet (it is not switched on). Say what you would do instead.',
         );
@@ -390,7 +407,7 @@ export async function processMessage(
           {
             db: deps.db,
             llm: deps.llm,
-            writer: deps.ticketWriter,
+            writer: actor,
             logger: log,
             perHour: deps.ticketActionsPerHour ?? 20,
           },
@@ -407,7 +424,7 @@ export async function processMessage(
       }
     }
     // Who the reply may @mention: the sender and the people the answer is about.
-    const provider = deps.tickets?.provider ?? null;
+    const provider = reader?.provider ?? null;
     const mentionable = channel.mentions
       ? await withTenant(deps.db, orgId, (trx) =>
           mentionablePeople(trx, {

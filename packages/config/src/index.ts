@@ -34,29 +34,14 @@ export const aiEnvSchema = z.object({
   /** Embeddings for memory search. Without it, memory is searched by words only. */
   VOYAGE_API_KEY: z.string().trim().optional(),
   VOYAGE_MODEL: z.string().trim().min(1).default('voyage-4'),
-  /** Read-only Jira Cloud. On when the URL, email and API token are all set. */
-  JIRA_BASE_URL: z.url().optional(),
-  ATLASSIAN_EMAIL: z.email().optional(),
-  ATLASSIAN_ACCESS_TOKEN: z.string().trim().optional(),
-  /** Comma-separated project keys the employees may read, e.g. "PF". Empty: all. */
-  JIRA_PROJECTS: z
-    .string()
-    .trim()
-    .regex(/^([A-Z][A-Z0-9_]*)?(,\s*[A-Z][A-Z0-9_]*)*$/, 'Use project keys like PF,WEB')
-    .optional(),
-  /** Let employees comment on, move and take Jira tickets (in JIRA_PROJECTS only). */
-  JIRA_ACTIONS_ENABLED: z.stringbool().default(false),
-  /** Most Jira changes one employee may make in an hour. */
-  JIRA_ACTIONS_PER_HOUR: z.coerce.number().int().min(1).max(500).default(20),
   /**
-   * Read ticket comments that address an AI employee and answer them in Jira. Needs
-   * JIRA_ACTIONS_ENABLED (replies are comments) and JIRA_ORG_ID.
+   * Ticket trackers (Jira) are connected per organization and per AI employee in the
+   * dashboard, during onboarding. These only set limits.
    */
-  JIRA_INTAKE_ENABLED: z.stringbool().default(false),
-  /** The organization this Jira site belongs to (its AI employees are the ones addressed). */
-  JIRA_ORG_ID: z.uuid('Use the organization id').optional(),
+  /** Most ticket changes one employee may make in an hour. */
+  TICKET_ACTIONS_PER_HOUR: z.coerce.number().int().min(1).max(500).default(20),
   /** How often ticket comments are read. */
-  JIRA_POLL_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
+  TICKET_POLL_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
 });
 
 /**

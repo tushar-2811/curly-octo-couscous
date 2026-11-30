@@ -146,8 +146,39 @@ export interface EmployeeDetail {
   google_configured: boolean;
   chat?: ChatStatus;
   gmail?: GmailStatus;
-  /** Present when this organization's ticket comments are read. */
+  /** Present when this employee reads and answers ticket comments. */
   ticket_intake?: TicketIntakeStatus | null;
+  /** The organization's tools and this employee's own accounts on them. */
+  tools?: {
+    /** Credentials can be stored (TOKEN_ENCRYPTION_KEY is set). */
+    configured: boolean;
+    integrations: Integration[];
+    connected: EmployeeTool[];
+  };
+}
+
+/** A tool the organization uses (Jira): where it is and which projects may be used. */
+export interface Integration {
+  id: string;
+  kind: string;
+  base_url: string;
+  site: string;
+  projects: string[];
+  updated_at: string;
+}
+
+/** An AI employee's own account on one of the organization's tools. */
+export interface EmployeeTool {
+  id: string;
+  kind: string;
+  status: 'connected' | 'failed' | 'disconnected';
+  account_name: string | null;
+  account_email: string | null;
+  can_act: boolean;
+  answer_comments: boolean;
+  last_verified_at: string | null;
+  last_error: string | null;
+  connected_at: string;
 }
 
 export interface TicketIntakeStatus {
