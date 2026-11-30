@@ -21,7 +21,7 @@ import { formatDateTime } from '@/lib/utils';
 
 const LABELS: Record<string, string> = {
   jira: 'Jira',
-  git_host: 'GitHub or Bitbucket',
+  git_host: 'GitHub',
   figma: 'Figma',
 };
 
@@ -63,7 +63,15 @@ export function Tools({
         <ul className="divide-y divide-gray-300 rounded-md border border-gray-300">
           {wanted.map((w) => (
             <li key={w.key} className="px-4 py-3">
-              {w.key === 'jira' ? (
+              {w.key === 'git_host' ? (
+                <GitTool
+                  employee={employee}
+                  integration={tools.integrations.find((i) => i.kind === 'git_host') ?? null}
+                  tool={tools.connected.find((t) => t.kind === 'git_host') ?? null}
+                  required={w.required}
+                  canEdit={isAdmin && tools.configured && !terminated}
+                />
+              ) : w.key === 'jira' ? (
                 <JiraTool
                   employee={employee}
                   integration={tools.integrations.find((i) => i.kind === 'jira') ?? null}
@@ -404,6 +412,284 @@ function ConnectForm({
   );
 }
 
+/** GitHub: the organization's repositories, and the employee's own GitHub account. */
+function GitTool({
+  employee,
+  integration,
+  tool,
+  required,
+  canEdit,
+}: {
+  employee: Employee;
+  integration: Integration | null;
+  tool: EmployeeTool | null;
+  required: boolean;
+  canEdit: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  const status = tool?.status ?? 'missing';
+  return (
+    <div className="space-y-3">
+      <div className="flex items-start gap-3">
+        {status === 'connected' ? (
+          <Check className="mt-0.5 size-4 shrink-0" aria-hidden />
+        ) : status === 'failed' ? (
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-600" aria-hidden />
+        ) : (
+          <Circle className="mt-0.5 size-4 shrink-0 text-gray-600" aria-hidden />
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">
+            GitHub{!required && <span className="font-normal text-gray-600"> · optional</span>}
+          </p>
+          {integration ? (
+            <p className="text-gray-600 [overflow-wrap:anywhere]">
+              github.com/{integration.owner} ·{' '}
+              {integration.repos.length > 0
+                ? `repositories ${integration.repos.join(', ')}`
+                : 'every repository its account can open'}
+              {canEdit && !editing && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className="underline underline-offset-2 hover:text-black"
+                    onClick={() => setEditing(true)}
+                  >
+                    Change for the organization
+                  </button>
+                </>
+              )}
+            </p>
+          ) : (
+            <p className="text-gray-600">
+              {canEdit
+                ? 'First, choose whose repositories AI employees may use. This is set once for the organization.'
+                : 'An admin needs to set up GitHub for the organization first.'}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {canEdit && (!integration || editing) && (
+        <ReposForm integration={integration} onDone={() => setEditing(false)} />
+      )}
+
+      {integration && !editing && (
+        <>
+          {tool && !replacing ? (
+            <Connected
+              employee={employee}
+              tool={tool}
+              intake={null}
+              canEdit={canEdit}
+              onReplace={() => setReplacing(true)}
+            />
+          ) : canEdit ? (
+            <GitConnectForm
+              employee={employee}
+              integration={integration}
+              replacing={Boolean(tool)}
+              onDone={() => setReplacing(false)}
+            />
+          ) : (
+            <p className="text-gray-600">Not connected yet. An admin connects it.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Whose repositories AI employees may use, and which ones. */
+function ReposForm({
+  integration,
+  onDone,
+}: {
+  integration: Integration | null;
+  onDone: () => void;
+}) {
+  const router = useRouter();
+  const form = useFormErrors();
+  const [owner, setOwner] = useState(integration?.owner ?? '');
+  const [repos, setRepos] = useState(integration?.repos.join(', ') ?? '');
+  const [pending, setPending] = useState(false);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPending(true);
+    form.clear();
+    try {
+      await clientFetch('/v1/integrations/git_host', {
+        method: 'PUT',
+        body: {
+          owner,
+          repos: repos
+            .split(/[,\s]+/)
+            .map((r) => r.trim())
+            .filter(Boolean),
+        },
+      });
+      onDone();
+      router.refresh();
+    } catch (err) {
+      form.fail(err);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={onSubmit}
+      noValidate
+      className="space-y-3 rounded-md border border-gray-300 p-4"
+      aria-label="GitHub for the organization"
+    >
+      {form.alert && (
+        <FormAlert
+          title={form.alert.title}
+          detail={form.alert.detail}
+          requestId={form.alert.requestId}
+        />
+      )}
+      <Field
+        id="github-owner"
+        label="GitHub organization or user"
+        value={owner}
+        onChange={(e) => {
+          setOwner(e.target.value);
+          form.touch('owner');
+        }}
+        error={form.fieldErrors.owner}
+        placeholder="yourcompany"
+        hint="As in github.com/yourcompany."
+        disabled={pending}
+        autoComplete="off"
+      />
+      <Field
+        id="github-repos"
+        label="Repositories AI employees may use"
+        value={repos}
+        onChange={(e) => {
+          setRepos(e.target.value);
+          form.touch('repos');
+        }}
+        error={form.fieldErrors.repos}
+        placeholder="web-app, api"
+        hint="Repository names, separated by commas. Leave empty to allow every repository their accounts can open."
+        disabled={pending}
+        autoComplete="off"
+      />
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" loading={pending}>
+          {pending ? 'Saving' : 'Save'}
+        </Button>
+        {integration && (
+          <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onDone}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+/** Connect the employee's own GitHub account with a token, checked before it is saved. */
+function GitConnectForm({
+  employee,
+  integration,
+  replacing,
+  onDone,
+}: {
+  employee: Employee;
+  integration: Integration;
+  replacing: boolean;
+  onDone: () => void;
+}) {
+  const router = useRouter();
+  const form = useFormErrors();
+  const [token, setToken] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPending(true);
+    form.clear();
+    try {
+      await clientFetch(`/v1/employees/${employee.id}/tools/git_host`, {
+        method: 'POST',
+        body: { api_token: token.trim() },
+      });
+      setToken('');
+      onDone();
+      router.refresh();
+    } catch (err) {
+      form.fail(err);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={onSubmit}
+      noValidate
+      className="space-y-3 rounded-md border border-gray-300 p-4"
+      aria-label={`${employee.display_name}'s GitHub account`}
+    >
+      <p className="text-gray-600">
+        Sign in to GitHub as {employee.display_name}’s own account, create a fine-grained personal
+        access token for {integration.owner}
+        {integration.repos.length > 0 ? ` (${integration.repos.join(', ')})` : ''} with read and
+        write access to contents and pull requests, and paste it here. It is checked with GitHub,
+        then stored encrypted.{' '}
+        <a
+          href="https://github.com/settings/personal-access-tokens/new"
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-gray-600"
+        >
+          Create a token
+          <ExternalLink className="size-3" aria-hidden />
+          <span className="sr-only">(opens GitHub)</span>
+        </a>
+      </p>
+      {form.alert && (
+        <FormAlert
+          title={form.alert.title}
+          detail={form.alert.detail}
+          requestId={form.alert.requestId}
+        />
+      )}
+      <Field
+        id="github-token"
+        type="password"
+        label="Personal access token"
+        value={token}
+        onChange={(e) => {
+          setToken(e.target.value);
+          form.touch('api_token');
+        }}
+        error={form.fieldErrors.api_token}
+        disabled={pending}
+        autoComplete="new-password"
+      />
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" loading={pending}>
+          {pending ? 'Checking with GitHub' : replacing ? 'Replace account' : 'Connect'}
+        </Button>
+        {replacing && (
+          <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onDone}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
+
 function Connected({
   employee,
   tool,
@@ -417,11 +703,12 @@ function Connected({
   canEdit: boolean;
   onReplace: () => void;
 }) {
+  const jira = tool.kind === 'jira';
   const router = useRouter();
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<ClientApiError | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const base = `/v1/employees/${employee.id}/tools/jira`;
+  const base = `/v1/employees/${employee.id}/tools/${tool.kind}`;
 
   async function run(what: string, call: () => Promise<unknown>) {
     setPending(what);
@@ -453,7 +740,13 @@ function Connected({
         </p>
       )}
       {error && <FormAlert title={error.title} detail={error.detail} requestId={error.requestId} />}
-      <div className="space-y-2">
+      {!jira && (
+        <p className="text-gray-600">
+          {employee.display_name} uses it to read code when answering questions, and later to open
+          pull requests for its tickets.
+        </p>
+      )}
+      <div className={jira ? 'space-y-2' : 'hidden'}>
         <Toggle
           id="tool-can-act"
           checked={tool.can_act}
@@ -543,8 +836,9 @@ function Connected({
       )}
       {confirming && (
         <p className="text-gray-600">
-          {employee.display_name} will stop reading and changing Jira. Its API token is deleted
-          here; revoke it in Atlassian too.
+          {jira
+            ? `${employee.display_name} will stop reading and changing Jira. Its API token is deleted here; revoke it in Atlassian too.`
+            : `${employee.display_name} will stop using GitHub. Its token is deleted here; revoke it in GitHub too.`}
         </p>
       )}
     </div>

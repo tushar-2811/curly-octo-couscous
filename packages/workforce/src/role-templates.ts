@@ -22,7 +22,7 @@ export interface RoleTemplate {
 export const INTEGRATION_LABELS: Record<IntegrationKey, string> = {
   google_workspace: 'Google Workspace account',
   jira: 'Jira',
-  git_host: 'GitHub or Bitbucket',
+  git_host: 'GitHub',
   figma: 'Figma',
 };
 

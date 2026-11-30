@@ -1,5 +1,10 @@
-import { withTenant, type EmployeeTool, type Integration, type Member } from '@aiw/db';
-import { TicketError } from '@aiw/engine';
+import {
+  withTenant,
+  type EmployeeTool,
+  type Integration,
+  type IntegrationSettings,
+  type Member,
+} from '@aiw/db';
 import { deleteSecret, readSecret, storeSecret } from '@aiw/platform';
 import {
   AVAILABLE_TOOLS,
@@ -7,7 +12,9 @@ import {
   disconnectTool,
   getIntegration,
   listIntegrations,
+  normalizeGitHubOwner,
   normalizeProjects,
+  normalizeRepos,
   normalizeSiteUrl,
   noteToolCheck,
   saveIntegration,
@@ -28,13 +35,25 @@ import { AppError } from '../errors';
 const kindParam = z.object({ kind: z.enum(AVAILABLE_TOOLS as unknown as [string, ...string[]]) });
 const toolParams = kindParam.extend({ id: z.uuid('Not a valid id') });
 
-const integrationBody = z.object({
+/** For people: "Jira", "GitHub". */
+const TOOL_NAMES: Record<string, string> = { jira: 'Jira', git_host: 'GitHub' };
+const toolName = (kind: string) => TOOL_NAMES[kind] ?? kind;
+
+/** Jira: where it is and which projects. */
+const ticketTrackerBody = z.object({
   base_url: z.string().trim().min(1, 'Enter the site address').max(500),
   projects: z.array(z.string().trim().max(20)).max(50).default([]),
 });
 
+/** GitHub: whose repositories and which ones. */
+const codeHostBody = z.object({
+  owner: z.string().trim().min(1, 'Enter the GitHub organization or user').max(200),
+  repos: z.array(z.string().trim().max(200)).max(100).default([]),
+});
+
 const connectBody = z.object({
-  account_email: z.email('Enter the email of its account').max(254),
+  /** The account's email (Jira signs in with it; GitHub tokens need none). */
+  account_email: z.email('Enter the email of its account').max(254).optional(),
   api_token: z.string().trim().min(10, 'Paste the API token').max(2000),
   can_act: z.boolean().default(true),
   answer_comments: z.boolean().default(false),
@@ -51,6 +70,8 @@ export function integrationDto(i: Integration) {
     base_url: i.base_url,
     site: new URL(i.base_url).host,
     projects: i.settings.projects ?? [],
+    owner: i.settings.owner ?? null,
+    repos: i.settings.repos ?? [],
     updated_at: new Date(i.updated_at).toISOString(),
   };
 }
@@ -89,31 +110,40 @@ function requireAdminActor(member: Member): void {
 }
 
 /** A tool refusing an account, as a problem the form can show next to its fields. */
-function toolProblem(err: unknown, log: FastifyBaseLogger): AppError {
-  const code = err instanceof TicketError ? err.code : 'unknown';
-  log.warn({ err, code }, 'checking the tool account failed');
+function toolProblem(kind: string, err: unknown, log: FastifyBaseLogger): AppError {
+  const name = toolName(kind);
+  const code = (err as { code?: unknown } | null)?.code;
+  log.warn({ err, code, kind }, 'checking the tool account failed');
   if (code === 'auth') {
     return new AppError(422, 'tool_auth', 'The account was not accepted', undefined, {
-      errors: [{ path: 'api_token', message: 'Jira did not accept this email and API token' }],
+      errors: [
+        {
+          path: 'api_token',
+          message:
+            kind === 'jira'
+              ? 'Jira did not accept this email and API token'
+              : `${name} did not accept this token`,
+        },
+      ],
     });
   }
   if (code === 'forbidden') {
     return new AppError(
       422,
       'tool_forbidden',
-      'The account may not use Jira',
+      `The account may not use ${name}`,
       err instanceof Error ? err.message : undefined,
     );
   }
   if (code === 'not_found' || code === 'bad_request') {
-    return new AppError(422, 'tool_not_found', 'Jira was not found at this address', undefined, {
-      errors: [{ path: 'base_url', message: 'Check the site address' }],
+    return new AppError(422, 'tool_not_found', `${name} was not found at this address`, undefined, {
+      errors: [{ path: kind === 'jira' ? 'base_url' : 'owner', message: 'Check the address' }],
     });
   }
   return new AppError(
     502,
     'tool_unavailable',
-    'Jira could not be reached',
+    `${name} could not be reached`,
     'Try again in a moment.',
   );
 }
@@ -133,13 +163,22 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
   app.put('/v1/integrations/:kind', async (request) => {
     const { member, ctx } = await requireMember(request, deps.db);
     const { kind } = kindParam.parse(request.params);
-    const body = integrationBody.parse(request.body);
-    const baseUrl = normalizeSiteUrl(body.base_url);
-    const projects = normalizeProjects(body.projects);
+    let baseUrl: string;
+    let settings: IntegrationSettings;
+    if (kind === 'git_host') {
+      const body = codeHostBody.parse(request.body);
+      const owner = normalizeGitHubOwner(body.owner);
+      baseUrl = 'https://github.com';
+      settings = { host: 'github', owner, repos: normalizeRepos(owner, body.repos) };
+    } else {
+      const body = ticketTrackerBody.parse(request.body);
+      baseUrl = normalizeSiteUrl(body.base_url);
+      settings = { projects: normalizeProjects(body.projects) };
+    }
     const row = await withTenant(deps.db, ctx.orgId, (trx) =>
-      saveIntegration(trx, ctx, member, { kind, baseUrl, settings: { projects } }),
+      saveIntegration(trx, ctx, member, { kind, baseUrl, settings }),
     );
-    request.log.info({ kind, site: new URL(baseUrl).host, projects }, 'integration saved');
+    request.log.info({ kind, site: new URL(baseUrl).host, settings }, 'integration saved');
     return { integration: integrationDto(row) };
   });
 
@@ -152,7 +191,16 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
     const body = connectBody.parse(request.body);
     const integration = await withTenant(deps.db, ctx.orgId, (trx) => getIntegration(trx, kind));
     if (!integration) {
-      throw new AppError(409, 'integration_missing', 'Set up Jira for the organization first');
+      throw new AppError(
+        409,
+        'integration_missing',
+        `Set up ${toolName(kind)} for the organization first`,
+      );
+    }
+    if (kind === 'jira' && !body.account_email) {
+      throw new AppError(422, 'validation_failed', 'Enter the email of its account', undefined, {
+        errors: [{ path: 'account_email', message: 'Enter the email of its Atlassian account' }],
+      });
     }
     const started = performance.now();
     let checked;
@@ -160,19 +208,20 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
       checked = await tools.verify({
         kind,
         baseUrl: integration.base_url,
-        projects: integration.settings.projects ?? [],
-        email: body.account_email,
+        settings: integration.settings,
+        email: body.account_email ?? null,
         secret: body.api_token,
       });
     } catch (err) {
-      throw toolProblem(err, request.log);
+      throw toolProblem(kind, err, request.log);
     }
-    if (checked.missingProjects.length > 0) {
+    if (checked.missing.length > 0) {
+      const what = kind === 'git_host' ? 'repository' : 'project';
       throw new AppError(
         422,
         'tool_projects',
-        'This account cannot see every allowed project',
-        `Give it access to ${checked.missingProjects.join(', ')} in Jira, or change the allowed projects.`,
+        `This account cannot open every allowed ${what}`,
+        `Give it access to ${checked.missing.join(', ')} in ${toolName(kind)}, or change the allowed ${what === 'repository' ? 'repositories' : 'projects'}.`,
       );
     }
     const { tool, replaced } = await withTenant(deps.db, ctx.orgId, async (trx) => {
@@ -180,10 +229,11 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
       const out = await connectTool(trx, ctx, member, {
         memberId: id,
         integration,
-        account: { ...checked.account, email: checked.account.email ?? body.account_email },
+        account: { ...checked.account, email: checked.account.email ?? body.account_email ?? null },
         credentialRef: ref,
         canAct: body.can_act,
-        answerComments: body.answer_comments,
+        // Only ticket trackers have comments to answer.
+        answerComments: kind === 'jira' ? body.answer_comments : false,
       });
       if (out.replacedCredentialRef) await deleteSecret(trx, out.replacedCredentialRef);
       return { tool: out.tool, replaced: Boolean(out.replacedCredentialRef) };
@@ -216,7 +266,7 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
         .where('kind', '=', kind)
         .where('status', '<>', 'disconnected')
         .executeTakeFirst();
-      if (!tool?.credential_ref || !tool.account_email) return null;
+      if (!tool?.credential_ref) return null;
       const integration = await getIntegration(trx, kind);
       const secret = await readSecret(trx, tools.secrets, tool.credential_ref);
       return integration && secret
@@ -229,22 +279,25 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
       const checked = await tools.verify({
         kind,
         baseUrl: found.integration.base_url,
-        projects: found.integration.settings.projects ?? [],
+        settings: found.integration.settings,
         email: found.email,
         secret: found.secret,
       });
       result =
-        checked.missingProjects.length > 0
-          ? { ok: false, error: `It cannot see ${checked.missingProjects.join(', ')} any more` }
+        checked.missing.length > 0
+          ? { ok: false, error: `It cannot open ${checked.missing.join(', ')} any more` }
           : { ok: true };
     } catch (err) {
-      const code = err instanceof TicketError ? err.code : 'unknown';
-      if (code === 'unavailable' || code === 'timeout' || code === 'rate_limited')
-        throw toolProblem(err, request.log);
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'unavailable' || code === 'timeout' || code === 'rate_limited') {
+        throw toolProblem(kind, err, request.log);
+      }
       result = {
         ok: false,
         error:
-          code === 'auth' ? 'Jira no longer accepts its API token' : `Jira refused it (${code})`,
+          code === 'auth'
+            ? `${toolName(kind)} no longer accepts its token`
+            : `${toolName(kind)} refused it (${String(code ?? 'unknown')})`,
       };
     }
     const tool = await withTenant(deps.db, ctx.orgId, async (trx) => {

@@ -108,8 +108,8 @@ export function Onboarding({
             ))}
           </ul>
           <p className="mt-2 text-xs text-gray-600">
-            Connect its tools in the Tools section below. Git and Figma can be connected in a later
-            update and do not hold onboarding up.
+            Connect its tools in the Tools section below. Figma can be connected in a later update
+            and does not hold onboarding up.
           </p>
         </section>
       </CardContent>

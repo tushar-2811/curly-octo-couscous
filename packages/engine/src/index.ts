@@ -182,3 +182,11 @@ export {
   stripQuoted,
   OUTBOUND_HEADER,
 } from './google/email';
+// Code hosts: GitHub, the account an AI employee uses for code.
+export {
+  CodeHostError,
+  GitHubClient,
+  type CodeHostAccount,
+  type CodeHostErrorCode,
+  type RepoAccess,
+} from './code/github';

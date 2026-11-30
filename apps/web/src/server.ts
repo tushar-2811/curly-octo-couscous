@@ -1,6 +1,6 @@
 import { createDb, pingDb } from '@aiw/db';
 import { createLogger, resolveLogFormat, startTelemetry, stopTelemetry } from '@aiw/logger';
-import { createModels, JiraCloudClient, TicketDirectory } from '@aiw/engine';
+import { createModels, GitHubClient, JiraCloudClient, TicketDirectory } from '@aiw/engine';
 import { SecretBox } from '@aiw/platform';
 import { CHAT_SCOPES, GMAIL_SCOPES, IDENTITY_SCOPES } from '@aiw/workforce';
 import { buildApp } from './app';
@@ -49,16 +49,27 @@ const ticketDirectory = toolSecrets
 const tools: ToolDeps | undefined = toolSecrets
   ? {
       secrets: toolSecrets,
-      verify: async ({ baseUrl, projects, email, secret }) => {
+      verify: async ({ kind, baseUrl, settings, email, secret }) => {
+        if (kind === 'git_host') {
+          const github = new GitHubClient(secret);
+          const owner = settings.owner ?? '';
+          const account = await github.me();
+          if (!(await github.ownerExists(owner))) return { account, missing: [owner] };
+          const access = await github.repoAccess(owner, settings.repos ?? []);
+          return {
+            account,
+            missing: access.filter((a) => !a.read).map((a) => `${owner}/${a.repo}`),
+          };
+        }
         const jira = new JiraCloudClient({
           baseUrl,
-          email,
+          email: email ?? '',
           apiToken: secret,
-          projects,
+          projects: settings.projects ?? [],
           maxRetries: 0,
         });
-        const me = await jira.me();
-        return { account: me, missingProjects: await jira.missingProjects() };
+        const account = await jira.me();
+        return { account, missing: await jira.missingProjects() };
       },
     }
   : undefined;

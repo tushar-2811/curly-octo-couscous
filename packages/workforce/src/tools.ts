@@ -14,7 +14,7 @@ import { findRoleTemplate, type IntegrationKey } from './role-templates';
  */
 
 /** Tools that can be connected today. The others show as coming in a later update. */
-export const AVAILABLE_TOOLS: readonly IntegrationKey[] = ['jira'];
+export const AVAILABLE_TOOLS: readonly IntegrationKey[] = ['jira', 'git_host'];
 
 export function toolAvailable(kind: string): boolean {
   return (AVAILABLE_TOOLS as readonly string[]).includes(kind);
@@ -59,6 +59,47 @@ export function normalizeSiteUrl(value: string): string {
     );
   }
   return `https://${url.host.toLowerCase()}`;
+}
+
+const GITHUB_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
+
+/** "https://github.com/acme" or "@acme" → "acme" (a GitHub organization or user). */
+export function normalizeGitHubOwner(value: string): string {
+  const owner = value
+    .trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+    .replace(/^@/, '')
+    .split('/')[0]!
+    .trim();
+  if (!GITHUB_NAME.test(owner)) {
+    throw new WorkforceError(
+      'invalid_value',
+      'Enter the GitHub organization or user, like acme',
+      'owner',
+    );
+  }
+  return owner;
+}
+
+/** Repository names ("acme/web" or "web"), without duplicates. */
+export function normalizeRepos(owner: string, repos: string[]): string[] {
+  const names = [
+    ...new Set(
+      repos
+        .map((r) => r.trim().replace(/\.git$/i, ''))
+        .filter(Boolean)
+        .map((r) => {
+          const parts = r.replace(/^https?:\/\/(www\.)?github\.com\//i, '').split('/');
+          if (parts.length === 2 && parts[0]!.toLowerCase() !== owner.toLowerCase()) {
+            throw new WorkforceError('invalid_value', `${r} is not in ${owner}`, 'repos');
+          }
+          return parts.at(-1)!;
+        }),
+    ),
+  ];
+  const bad = names.find((n) => !GITHUB_NAME.test(n));
+  if (bad) throw new WorkforceError('invalid_value', `"${bad}" is not a repository name`, 'repos');
+  return names;
 }
 
 export async function listIntegrations(trx: Tx): Promise<Integration[]> {

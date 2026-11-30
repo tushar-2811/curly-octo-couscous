@@ -163,7 +163,11 @@ export interface Integration {
   kind: string;
   base_url: string;
   site: string;
+  /** Ticket trackers: allowed project keys. */
   projects: string[];
+  /** Code hosts: whose repositories, and which ones may be used. */
+  owner: string | null;
+  repos: string[];
   updated_at: string;
 }
 

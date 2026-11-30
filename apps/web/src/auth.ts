@@ -6,7 +6,13 @@ import type {
   TicketWriter,
 } from '@aiw/engine';
 import type { MessageDispatcher } from './messages';
-import { withTenant, type Database, type Kysely, type Member } from '@aiw/db';
+import {
+  withTenant,
+  type Database,
+  type IntegrationSettings,
+  type Kysely,
+  type Member,
+} from '@aiw/db';
 import { addLogContext } from '@aiw/logger';
 import type { ActorContext, SecretBox } from '@aiw/platform';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -32,12 +38,13 @@ export interface ToolDeps {
   verify: (input: {
     kind: string;
     baseUrl: string;
-    projects: string[];
-    email: string;
+    settings: IntegrationSettings;
+    email: string | null;
     secret: string;
   }) => Promise<{
     account: { id: string; name: string; email: string | null };
-    missingProjects: string[];
+    /** Allowed projects or repositories the account cannot open. */
+    missing: string[];
   }>;
 }
 

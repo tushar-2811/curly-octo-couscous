@@ -448,8 +448,12 @@ export interface IntegrationsTable {
 }
 
 export interface IntegrationSettings {
-  /** Project keys the AI employees may use, e.g. ["PF"]. Empty: every project they can see. */
+  /** Ticket trackers: project keys the AI employees may use, e.g. ["PF"]. Empty: all they can see. */
   projects?: string[];
+  /** Code hosts: which host ("github"), whose repositories, and which ones may be used. */
+  host?: string;
+  owner?: string;
+  repos?: string[];
 }
 
 export type EmployeeToolStatus = 'connected' | 'failed' | 'disconnected';

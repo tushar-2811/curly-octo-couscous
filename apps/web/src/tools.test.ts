@@ -23,11 +23,17 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
   const secrets = new SecretBox(randomBytes(32).toString('base64'));
   /** A fake Jira check: a refused token, an unseen project, or the account. */
   let accountOk = true;
-  const verify: ToolDeps['verify'] = async ({ projects, email, secret }) => {
+  const verify: ToolDeps['verify'] = async ({ kind, settings, email, secret }) => {
     if (secret.startsWith('bad') || !accountOk) throw new TicketError('auth', 'refused', 401);
+    if (kind === 'git_host') {
+      return {
+        account: { id: '42', name: 'nova-ai', email: null },
+        missing: (settings.repos ?? []).filter((r) => r === 'secret-repo'),
+      };
+    }
     return {
       account: { id: 'acc-nova', name: 'Nova (Atlassian)', email },
-      missingProjects: projects.filter((p) => p === 'SEC'),
+      missing: (settings.projects ?? []).filter((p) => p === 'SEC'),
     };
   };
   const built: { secret: string; projects: string[]; baseUrl: string }[] = [];
@@ -171,14 +177,15 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
       answer_comments: true,
     });
     const d = await detail();
-    expect(d.employee.status).toBe('permissions_configured');
+    // GitHub is required too, so onboarding waits for it.
+    expect(d.employee.status).toBe('integrations_pending');
     expect(d.onboarding.checks.find((c: { key: string }) => c.key === 'jira')).toMatchObject({
       status: 'passed',
       detail: 'Connected as Nova (Atlassian)',
     });
     expect(d.onboarding.checks.find((c: { key: string }) => c.key === 'git_host')).toMatchObject({
-      required: false,
-      detail: 'Can be connected in a later update',
+      required: true,
+      status: 'pending',
     });
     expect(d.tools.integrations[0].site).toBe('acme.atlassian.net');
     expect(d.ticket_intake).toMatchObject({ tracker: 'Jira', site: 'acme.atlassian.net' });
@@ -192,6 +199,47 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     );
     expect(stored).toHaveLength(1);
     expect(stored[0]!.ciphertext).not.toContain('token-1234567890');
+  });
+
+  it('connects its GitHub account for the allowed repositories, then onboarding moves on', async () => {
+    const git = (body: object) =>
+      call(admin, 'POST', `/v1/employees/${employeeId}/tools/git_host`, {
+        api_token: 'ghp_1234567890abcdef',
+        ...body,
+      });
+    expect((await git({})).json().code).toBe('integration_missing');
+    const badRepo = await call(admin, 'PUT', '/v1/integrations/git_host', {
+      owner: 'acme',
+      repos: ['other/web'],
+    });
+    expect(badRepo.statusCode).toBe(422);
+    expect(badRepo.json().errors[0].path).toBe('repos');
+    const saved = await call(admin, 'PUT', '/v1/integrations/git_host', {
+      owner: 'https://github.com/acme',
+      repos: ['acme/web', 'api.git', 'web', 'secret-repo'],
+    });
+    expect(saved.json().integration).toMatchObject({
+      kind: 'git_host',
+      site: 'github.com',
+      owner: 'acme',
+      repos: ['web', 'api', 'secret-repo'],
+    });
+    const unseen = await git({});
+    expect(unseen.statusCode).toBe(422);
+    expect(unseen.json().detail).toContain('secret-repo');
+    await call(admin, 'PUT', '/v1/integrations/git_host', { owner: 'acme', repos: ['web', 'api'] });
+
+    const res = await git({});
+    expect(res.statusCode).toBe(201);
+    expect(res.json().tool).toMatchObject({ kind: 'git_host', account_name: 'nova-ai' });
+    const d = await detail();
+    expect(d.employee.status).toBe('permissions_configured');
+    expect(d.onboarding.checks.find((c: { key: string }) => c.key === 'git_host')).toMatchObject({
+      status: 'passed',
+      detail: 'Connected as nova-ai',
+    });
+    // The ticket tracker is unaffected by the code host.
+    expect((await directory.forEmployee(orgId, employeeId))?.canAct).toBe(true);
   });
 
   it('gives the engine a tracker built from the employee’s own account', async () => {
@@ -221,14 +269,17 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     const checked = await call(admin, 'POST', `/v1/employees/${employeeId}/tools/jira/check`);
     expect(checked.json().tool).toMatchObject({
       status: 'failed',
-      last_error: 'Jira no longer accepts its API token',
+      last_error: 'Jira no longer accepts its token',
     });
     expect(await directory.forEmployee(orgId, employeeId)).toBeNull();
     accountOk = true;
 
     const gone = await call(admin, 'DELETE', `/v1/employees/${employeeId}/tools/jira`);
     expect(gone.statusCode).toBe(204);
-    expect((await detail()).tools.connected).toEqual([]);
+    // Only GitHub is left.
+    expect((await detail()).tools.connected.map((t: { kind: string }) => t.kind)).toEqual([
+      'git_host',
+    ]);
     const left = await withTenant(db, orgId, (trx) =>
       trx.selectFrom('platform.secrets').select('id').where('purpose', '=', 'tool:jira').execute(),
     );
