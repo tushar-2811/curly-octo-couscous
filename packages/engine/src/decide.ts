@@ -99,9 +99,7 @@ export function decide(
       const reasons = [
         c.intent === 'question' ? 'A question to answer' : 'A status check to answer',
       ];
-      if (needs.includes('code')) {
-        reasons.push('Reading code comes in Phase 3; answering from memory and tickets for now');
-      }
+      if (needs.includes('code')) reasons.push('Needs the code: asking its coding agent');
       return {
         action: 'reply',
         reasons,

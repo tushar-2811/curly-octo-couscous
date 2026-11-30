@@ -42,6 +42,17 @@ export const aiEnvSchema = z.object({
   TICKET_ACTIONS_PER_HOUR: z.coerce.number().int().min(1).max(500).default(20),
   /** How often ticket comments are read. */
   TICKET_POLL_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
+  /**
+   * Code questions: the coding agent an employee hands them to ("codex" uses
+   * OPENAI_API_KEY; "off" answers without reading code).
+   */
+  CODE_AGENT: z.enum(['codex', 'off']).default('codex'),
+  /** The Codex model; empty uses OPENAI_MODEL (Codex's own default may not be enabled for the key). */
+  CODEX_MODEL: z.string().trim().optional(),
+  /** Time limit for one code session (cloning and the agent). */
+  CODE_SESSION_SECONDS: z.coerce.number().int().min(30).max(900).default(240),
+  /** Most code sessions one employee may run in a day. */
+  CODE_SESSIONS_PER_DAY: z.coerce.number().int().min(1).max(1000).default(30),
 });
 
 /**

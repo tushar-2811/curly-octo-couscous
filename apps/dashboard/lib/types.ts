@@ -169,6 +169,8 @@ export interface Integration {
   host: string | null;
   owner: string | null;
   repos: string[];
+  /** The branch read by default; null: each repository's main branch. */
+  branch: string | null;
   updated_at: string;
 }
 

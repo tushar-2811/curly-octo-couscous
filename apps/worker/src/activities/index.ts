@@ -6,6 +6,7 @@ import {
   sendQueuedReplies,
   sendReply,
   type ChannelSender,
+  type CodeDeps,
   type Embedder,
   type StructuredLlm,
   type TicketDirectory,
@@ -29,6 +30,8 @@ export interface ActivityDeps {
   ticketActionsPerHour?: number;
   /** Each employee's own ticket tracker account. */
   ticketDirectory?: TicketDirectory | null;
+  /** Code questions, answered by the employee's coding agent. */
+  code?: CodeDeps | null;
   /** A sender per channel that is set up (message source → sender). */
   senders?: Record<string, ChannelSender>;
 }
@@ -86,6 +89,7 @@ export function createActivities(deps: ActivityDeps) {
             tickets: deps.tickets ?? null,
             ticketWriter: deps.ticketWriter ?? null,
             ticketDirectory: deps.ticketDirectory ?? null,
+            code: deps.code ?? null,
             ...(deps.ticketActionsPerHour
               ? { ticketActionsPerHour: deps.ticketActionsPerHour }
               : {}),

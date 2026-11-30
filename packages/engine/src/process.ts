@@ -26,6 +26,7 @@ import { orgChartEvidence } from './org-chart';
 import { runTicketActions } from './tickets/actions';
 import { ticketEvidence } from './tickets/evidence';
 import type { TicketDirectory } from './tickets/directory';
+import { answerCodeQuestion, type CodeDeps } from './code/questions';
 import type { TicketReader, TicketWriter } from './tickets/types';
 import { applyMentions, mentionablePeople } from './mentions';
 import { embedQuery, readersFor, rememberMessage, searchMemory } from './memory';
@@ -50,6 +51,8 @@ export interface EngineDeps {
    * used instead of `tickets` and `ticketWriter`.
    */
   ticketDirectory?: TicketDirectory | null;
+  /** Code questions: the employee's coding agent in a sandboxed checkout. Null when off. */
+  code?: CodeDeps | null;
   /** Send a queued reply right away (Chat). Used for "Looking into it…" before slow work. */
   deliverNow?: (reply: OutboundMessage) => Promise<OutboundMessage>;
   logger: Logger;
@@ -393,6 +396,25 @@ export async function processMessage(
         'org chart looked up',
       );
     }
+    // A question about the code: ask the employee's coding agent, with what is known so far.
+    const codeNotes: string[] = [];
+    let codeEvidence: Evidence | null = null;
+    if (decision.needs.includes('code') && deps.code) {
+      const code = await answerCodeQuestion(deps.code, {
+        orgId,
+        employee: { id: employee.id, name: employee.display_name },
+        message: saved.updated,
+        question: queryText,
+        repoHints: classification?.references.repos ?? [],
+        ticketKeys: tickets.tickets.map((t) => t.key),
+        context: [
+          ...thread.map((t) => `${t.sender}: ${t.text}`),
+          ...tickets.items.map((i) => i.content),
+        ].join('\n'),
+      });
+      codeEvidence = code.evidence;
+      codeNotes.push(...code.notes);
+    }
     // A request to change tickets: do it now, within the guardrails, then confirm in the reply.
     const ticketNotes: string[] = [];
     if (decision.actOnTickets) {
@@ -464,6 +486,7 @@ export async function processMessage(
       : [];
     // The org chart and tickets first: they are the current state; memory is what people said.
     const evidence: Evidence[] = [
+      ...(codeEvidence ? [codeEvidence] : []),
       ...orgChart.items,
       ...tickets.items,
       ...memoryHits.map((h) => ({
@@ -494,9 +517,12 @@ export async function processMessage(
         evidence,
         unavailable: decision.needs.filter(
           (n) =>
-            n !== 'memory' && n !== 'people_directory' && !(n === 'tickets' && tickets.available),
+            n !== 'memory' &&
+            n !== 'people_directory' &&
+            !(n === 'tickets' && tickets.available) &&
+            !(n === 'code' && deps.code),
         ),
-        notes: [...tickets.notes, ...orgChart.notes, ...ticketNotes],
+        notes: [...tickets.notes, ...orgChart.notes, ...ticketNotes, ...codeNotes],
       });
       const mentioned = applyMentions(draft.reply, mentionable, {
         mentions: channel.mentions,

@@ -11,6 +11,11 @@ export default function config(phase: string): NextConfig {
     output: 'standalone',
     poweredByHeader: false,
     reactStrictMode: true,
+    experimental: {
+      // The API can wait up to 45 s for the worker (a test message that reads code); the
+      // proxy's default 30 s would cut it off.
+      proxyTimeout: 60_000,
+    },
     // Browser calls go to /api/v1/* on the dashboard's own origin and are proxied to the
     // web process, so no CORS is needed and the API address stays server-side.
     async rewrites() {

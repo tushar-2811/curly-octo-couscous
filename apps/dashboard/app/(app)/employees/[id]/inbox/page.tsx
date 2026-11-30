@@ -306,8 +306,10 @@ function sourceSummary(sources: InboxReply['sources']): string {
   const tickets = sources.filter(isTicket).length;
   const system = sources.find(isTicket)?.system ?? 'Jira';
   const org = sources.filter((s) => s.source === 'org_chart').length;
-  const memories = sources.length - tickets - org;
+  const code = sources.filter((s) => s.source === 'code');
+  const memories = sources.length - tickets - org - code.length;
   return [
+    code.length > 0 ? `the code in ${code.map((c) => c.id).join(', ')}` : '',
     org > 0 ? `${org} org chart ${org === 1 ? 'entry' : 'entries'}` : '',
     tickets > 0 ? `${tickets} ${system} ${tickets === 1 ? 'ticket' : 'tickets'}` : '',
     memories > 0 ? `${memories} ${memories === 1 ? 'memory' : 'memories'}` : '',

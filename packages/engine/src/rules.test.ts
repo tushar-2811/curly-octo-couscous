@@ -149,7 +149,7 @@ describe('decision rules', () => {
     const plain = decide(facts({ direct_message: true }), cls({ needs: [] }));
     expect(plain).toMatchObject({ action: 'reply', needs: ['memory'], ackFirst: false });
     const code = decide(facts({ direct_message: true }), cls({ needs: ['code'] }));
-    expect(code.reasons[1]).toMatch(/Phase 3/);
+    expect(code.reasons[1]).toMatch(/coding agent/);
   });
 
   it('acknowledges work, remembers FYIs, clarifies guesses', () => {

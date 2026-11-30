@@ -14,6 +14,7 @@ import {
   listIntegrations,
   CODE_HOSTS,
   codeHostUrl,
+  normalizeBranch,
   normalizeCodeOwner,
   normalizeProjects,
   normalizeRepos,
@@ -54,6 +55,8 @@ const codeHostBody = z.object({
   host: z.enum(CODE_HOSTS).default('bitbucket'),
   owner: z.string().trim().min(1, 'Enter the workspace or organization').max(200),
   repos: z.array(z.string().trim().max(200)).max(100).default([]),
+  /** The branch to read by default; empty: each repository's main branch. */
+  branch: z.string().trim().max(250).optional(),
 });
 
 const connectBody = z.object({
@@ -77,6 +80,7 @@ export function integrationDto(i: Integration) {
     projects: i.settings.projects ?? [],
     host: i.settings.host ?? null,
     owner: i.settings.owner ?? null,
+    branch: i.settings.branch ?? null,
     repos: i.settings.repos ?? [],
     updated_at: new Date(i.updated_at).toISOString(),
   };
@@ -177,7 +181,13 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
       const body = codeHostBody.parse(request.body);
       const owner = normalizeCodeOwner(body.host, body.owner);
       baseUrl = codeHostUrl(body.host);
-      settings = { host: body.host, owner, repos: normalizeRepos(body.host, owner, body.repos) };
+      const branch = normalizeBranch(body.branch);
+      settings = {
+        host: body.host,
+        owner,
+        repos: normalizeRepos(body.host, owner, body.repos),
+        ...(branch ? { branch } : {}),
+      };
     } else {
       const body = ticketTrackerBody.parse(request.body);
       baseUrl = normalizeSiteUrl(body.base_url);

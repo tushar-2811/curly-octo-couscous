@@ -192,3 +192,21 @@ export {
 } from './code/types';
 export { BitbucketClient, BITBUCKET_GIT_USER, BITBUCKET_SCOPES } from './code/bitbucket';
 export { GitHubClient } from './code/github';
+export {
+  CodeAgentError,
+  CODE_QUESTION_PROMPT_VERSION,
+  codeQuestionPrompt,
+  CodexAgent,
+  type CodeAgent,
+  type CodeAnswer,
+  type CodeQuestion,
+} from './code/agent';
+export { LocalSandbox, SandboxError, type Checkout, type Sandbox } from './code/sandbox';
+export {
+  answerCodeQuestion,
+  chooseRepo,
+  cloneUrls,
+  codeAccountFor,
+  type CodeAccount,
+  type CodeDeps,
+} from './code/questions';

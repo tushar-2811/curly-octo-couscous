@@ -126,6 +126,16 @@ export function normalizeRepos(host: CodeHost, owner: string, repos: string[]): 
   return names;
 }
 
+/** The branch to read by default ("stage", "release/2.1"); empty: the main branch. */
+export function normalizeBranch(value: string | undefined): string | undefined {
+  const branch = (value ?? '').trim().replace(/^refs\/heads\//, '');
+  if (!branch) return undefined;
+  if (!/^(?!-)[\w./-]{1,200}$/.test(branch) || branch.includes('..')) {
+    throw new WorkforceError('invalid_value', `"${branch}" is not a branch name`, 'branch');
+  }
+  return branch;
+}
+
 export async function listIntegrations(trx: Tx): Promise<Integration[]> {
   return trx.selectFrom('workforce.integrations').selectAll().orderBy('kind').execute();
 }

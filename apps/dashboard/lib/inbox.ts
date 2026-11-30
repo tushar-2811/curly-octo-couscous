@@ -64,7 +64,7 @@ export interface InboxReply {
   /** Older drafts only have memory_id. */
   sources: {
     /** 'jira' on older replies. */
-    source?: 'memory' | 'ticket' | 'jira' | 'org_chart';
+    source?: 'memory' | 'ticket' | 'jira' | 'org_chart' | 'code';
     system?: string;
     id?: string;
     memory_id?: string;

@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { createDb } from '@aiw/db';
 import {
   chatSender,
+  CodexAgent,
+  LocalSandbox,
   createModels,
   emailSender,
   GoogleTokenBroker,
@@ -133,6 +135,37 @@ if (!chatSettings) {
   );
 }
 
+// Code questions: the employee's coding agent (Codex) in a temporary checkout.
+const code =
+  config.CODE_AGENT === 'codex' && config.OPENAI_API_KEY && config.TOKEN_ENCRYPTION_KEY
+    ? {
+        db,
+        secrets: new SecretBox(config.TOKEN_ENCRYPTION_KEY),
+        sandbox: new LocalSandbox(),
+        // Codex's own default model may not be enabled for this key: use the app's model.
+        agent: new CodexAgent({
+          apiKey: config.OPENAI_API_KEY,
+          model: config.CODEX_MODEL || config.OPENAI_MODEL,
+        }),
+        logger,
+        perDay: config.CODE_SESSIONS_PER_DAY,
+        timeoutMs: config.CODE_SESSION_SECONDS * 1000,
+      }
+    : null;
+if (code) {
+  logger.info(
+    {
+      agent: 'codex',
+      model: config.CODEX_MODEL || config.OPENAI_MODEL,
+      session_s: config.CODE_SESSION_SECONDS,
+      per_day: config.CODE_SESSIONS_PER_DAY,
+    },
+    'code questions enabled: read-only, in a temporary checkout',
+  );
+} else {
+  logger.warn('code questions are off (CODE_AGENT, OPENAI_API_KEY or TOKEN_ENCRYPTION_KEY)');
+}
+
 // A sender for each channel that is set up: the engine delivers through these.
 const senders: Record<string, ChannelSender> = {
   ...(google ? { google_chat: chatSender(google), gmail: emailSender(google, logger) } : {}),
@@ -160,6 +193,7 @@ const worker = await Worker.create({
     ...models,
     ticketActionsPerHour: config.TICKET_ACTIONS_PER_HOUR,
     ticketDirectory,
+    code,
     senders,
   }),
   interceptors: { activity: [() => ({ inbound: new ActivityLoggingInterceptor(logger) })] },

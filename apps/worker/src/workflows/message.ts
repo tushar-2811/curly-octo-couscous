@@ -18,8 +18,9 @@ const { sendReplies } = proxyActivities<Activities>({
 });
 
 const { processInboundMessage } = proxyActivities<Activities>({
-  // Classification, embeddings and a reply draft, each with its own timeout.
-  startToCloseTimeout: '2 minutes',
+  // Classification, embeddings, lookups (a code question can take a few minutes) and a
+  // reply draft, each with its own timeout.
+  startToCloseTimeout: '10 minutes',
   retry: {
     initialInterval: '5 seconds',
     backoffCoefficient: 2,

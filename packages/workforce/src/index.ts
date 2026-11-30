@@ -85,6 +85,7 @@ export {
   listTools,
   CODE_HOSTS,
   codeHostUrl,
+  normalizeBranch,
   normalizeCodeOwner,
   normalizeProjects,
   normalizeRepos,

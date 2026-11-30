@@ -454,6 +454,8 @@ export interface IntegrationSettings {
   host?: string;
   owner?: string;
   repos?: string[];
+  /** The branch to read by default; empty: each repository's main branch. */
+  branch?: string;
 }
 
 export type EmployeeToolStatus = 'connected' | 'failed' | 'disconnected';
@@ -481,6 +483,31 @@ export interface EmployeeToolsTable {
   updated_at: Timestamp;
 }
 
+/** A code question (or change) an employee handed to its coding agent. */
+export interface CodeSessionsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  message_id: string;
+  kind: Generated<'question' | 'change'>;
+  host: string;
+  repo: string;
+  commit_sha: string | null;
+  branch: ColumnType<string | null, string | null | undefined, string | null>;
+  agent: string;
+  model: string | null;
+  status: Generated<'running' | 'done' | 'failed'>;
+  answer: string | null;
+  files: ColumnType<{ path: string; why: string }[], string | undefined, string>;
+  confident: boolean | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  duration_ms: number | null;
+  error: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
 export interface Database {
   'workforce.organizations': OrganizationsTable;
   'workforce.members': MembersTable;
@@ -498,6 +525,7 @@ export interface Database {
   'conversations.people_accounts': PeopleAccountsTable;
   'workforce.integrations': IntegrationsTable;
   'workforce.employee_tools': EmployeeToolsTable;
+  'conversations.code_sessions': CodeSessionsTable;
   'conversations.ticket_actions': TicketActionsTable;
   'conversations.ticket_cursors': TicketCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;
@@ -528,3 +556,4 @@ export type GmailMailbox = Selectable<GmailMailboxesTable>;
 export type TicketAction = Selectable<TicketActionsTable>;
 export type Integration = Selectable<IntegrationsTable>;
 export type EmployeeTool = Selectable<EmployeeToolsTable>;
+export type CodeSession = Selectable<CodeSessionsTable>;

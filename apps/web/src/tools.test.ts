@@ -239,7 +239,19 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     expect(unseen.statusCode).toBe(422);
     expect(unseen.json().detail).toContain('secret-repo');
     expect(unseen.json().detail).toContain('in Bitbucket');
-    await call(admin, 'PUT', '/v1/integrations/git_host', { owner: 'acme', repos: ['web', 'api'] });
+    const badBranch = await call(admin, 'PUT', '/v1/integrations/git_host', {
+      owner: 'acme',
+      repos: ['web'],
+      branch: '--upload-pack=x',
+    });
+    expect(badBranch.statusCode).toBe(422);
+    expect(badBranch.json().errors[0].path).toBe('branch');
+    const withBranch = await call(admin, 'PUT', '/v1/integrations/git_host', {
+      owner: 'acme',
+      repos: ['web', 'api'],
+      branch: 'refs/heads/stage',
+    });
+    expect(withBranch.json().integration.branch).toBe('stage');
 
     const res = await git({ account_email: `nova@${domain}` });
     expect(res.statusCode).toBe(201);

@@ -475,6 +475,7 @@ function GitTool({
               {integration.repos.length > 0
                 ? `repositories ${integration.repos.join(', ')}`
                 : 'every repository its account can open'}
+              {` · reads ${integration.branch ?? 'the main branch'}`}
               {canEdit && !editing && (
                 <>
                   {' · '}
@@ -543,6 +544,7 @@ function ReposForm({
   const [host, setHost] = useState<Host>(hostOf(integration));
   const [owner, setOwner] = useState(integration?.owner ?? '');
   const [repos, setRepos] = useState(integration?.repos.join(', ') ?? '');
+  const [branch, setBranch] = useState(integration?.branch ?? '');
   const [pending, setPending] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -555,6 +557,7 @@ function ReposForm({
         body: {
           host,
           owner,
+          branch,
           repos: repos
             .split(/[,\s]+/)
             .map((r) => r.trim())
@@ -620,6 +623,20 @@ function ReposForm({
         error={form.fieldErrors.repos}
         placeholder="web-app, api"
         hint="Repository names, separated by commas. Leave empty to allow every repository their accounts can open."
+        disabled={pending}
+        autoComplete="off"
+      />
+      <Field
+        id="code-branch"
+        label="Branch to read"
+        value={branch}
+        onChange={(e) => {
+          setBranch(e.target.value);
+          form.touch('branch');
+        }}
+        error={form.fieldErrors.branch}
+        placeholder="stage"
+        hint="Leave empty for each repository’s main branch. When a question is about a ticket, its own branch (like feature/PF-123) is read if it exists."
         disabled={pending}
         autoComplete="off"
       />
