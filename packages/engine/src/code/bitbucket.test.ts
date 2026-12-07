@@ -70,4 +70,46 @@ describe('Bitbucket client', () => {
     expect(err).toBeInstanceOf(CodeHostError);
     expect(err).toMatchObject({ code: 'auth' });
   });
+
+  it('finds an open pull request from a branch, and opens one', async () => {
+    const sent: { method: string; url: string; body: unknown }[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      sent.push({
+        method: init?.method ?? 'GET',
+        url,
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      if (url.includes('/pullrequests?q=')) return new Response(JSON.stringify({ values: [] }));
+      return new Response(
+        JSON.stringify({
+          id: 7,
+          links: { html: { href: 'https://bitbucket.org/acme/web/pull-requests/7' } },
+        }),
+        { status: 201 },
+      );
+    };
+    const client = new BitbucketClient('nova@co.test', 'ATATT-token', { fetch: fetchImpl });
+    expect(await client.findPullRequest('acme', 'web', 'feature/PF-1-nova')).toBeNull();
+    expect(decodeURIComponent(sent[0]!.url)).toContain(
+      'source.branch.name="feature/PF-1-nova" AND state="OPEN"',
+    );
+    const pr = await client.openPullRequest('acme', 'web', {
+      title: 'PF-1: Snapshot widget',
+      description: 'What changed',
+      source: 'feature/PF-1-nova',
+      destination: 'stage',
+    });
+    expect(pr).toEqual({ id: '7', url: 'https://bitbucket.org/acme/web/pull-requests/7' });
+    expect(sent[1]).toMatchObject({
+      method: 'POST',
+      url: 'https://api.bitbucket.org/2.0/repositories/acme/web/pullrequests',
+      body: {
+        title: 'PF-1: Snapshot widget',
+        source: { branch: { name: 'feature/PF-1-nova' } },
+        destination: { branch: { name: 'stage' } },
+        close_source_branch: true,
+      },
+    });
+  });
 });

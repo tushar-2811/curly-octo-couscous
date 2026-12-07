@@ -95,8 +95,14 @@ function waitForPort(port, label, timeoutMs = 60_000) {
 
 const cleanups = [];
 
-// 2. Services
-const dockerRunning = has('docker', ['info']);
+// 2. Services. A machine already set up with local Postgres and Temporal (.data/) keeps them,
+// even when Docker is running (Docker may be there only for AI employees' ticket work).
+// DEV_SERVICES=docker or =local chooses explicitly.
+const servicesChoice = process.env.DEV_SERVICES;
+const localSetUp = existsSync(path.join(dataDir, 'postgres'));
+const dockerRunning =
+  servicesChoice === 'docker' ||
+  (servicesChoice !== 'local' && !localSetUp && has('docker', ['info']));
 if (dockerRunning) {
   say('starting Postgres and Temporal with Docker Compose');
   if (run('docker', ['compose', 'up', '-d', '--wait']).status !== 0)

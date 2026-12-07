@@ -188,6 +188,8 @@ export {
   type CodeHostAccount,
   type CodeHostClient,
   type CodeHostErrorCode,
+  type NewPullRequest,
+  type PullRequest,
   type RepoAccess,
 } from './code/types';
 export { BitbucketClient, BITBUCKET_GIT_USER, BITBUCKET_SCOPES } from './code/bitbucket';
@@ -200,6 +202,9 @@ export {
   type CodeAgent,
   type CodeAnswer,
   type CodeQuestion,
+  type WorkSetup,
+  type WorkThread,
+  type WorkTurn,
 } from './code/agent';
 export { LocalSandbox, SandboxError, type Checkout, type Sandbox } from './code/sandbox';
 export {
@@ -210,3 +215,40 @@ export {
   type CodeAccount,
   type CodeDeps,
 } from './code/questions';
+export { resolveBuild, type ResolvedBuild } from './code/build';
+export {
+  ContainerError,
+  DockerContainers,
+  findDocker,
+  type ContainerResult,
+  type ContainerRun,
+  type WorkContainers,
+  type WorkSession,
+} from './code/container';
+export { workBranchName, WORK_LIMITS } from './code/git';
+export {
+  codeHostFor,
+  queueTicketWork,
+  resumeTicketWork,
+  runTicketWork,
+  TICKET_WORK_PROMPT_VERSION,
+  type QueueResult,
+  type WorkDeps,
+  type WorkOutcome,
+} from './code/work';
+export type { WorkQueue } from './tickets/actions';
+export {
+  detectStack,
+  outsideSpecialty,
+  type Specialty,
+  type Stack,
+  type StackFamily,
+} from './code/stack';
+export {
+  checkRepoSetup,
+  installHint,
+  keysForStep,
+  repoSetupFor,
+  type SetupDeps,
+} from './code/setup';
+export type { RepoInfo, RootFiles } from './code/types';

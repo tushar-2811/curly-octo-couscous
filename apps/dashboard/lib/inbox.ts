@@ -57,7 +57,7 @@ export interface InboxDecision {
 
 export interface InboxReply {
   id: string;
-  kind: 'reply' | 'ack';
+  kind: 'reply' | 'ack' | 'update';
   body: string;
   status: 'draft' | 'queued' | 'sent' | 'failed';
   answered: 'yes' | 'partly' | 'no' | null;

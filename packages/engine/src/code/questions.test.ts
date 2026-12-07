@@ -43,6 +43,8 @@ describe('choosing the repository and clone addresses', () => {
         repos: [],
         branch: null,
         token: 'ATATT/x+y',
+        email: null,
+        branches: {},
       },
       'web',
     );

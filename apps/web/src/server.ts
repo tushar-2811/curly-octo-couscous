@@ -16,6 +16,7 @@ import { loadWebConfig } from './config';
 import { HttpGoogleOAuth } from './google-oauth';
 import { TemporalMessageDispatcher } from './messages';
 import { TemporalOnboardingSignals } from './onboarding';
+import { TemporalRepoChecks } from './repo-checks';
 import { SessionCodec } from './session';
 
 const config = loadWebConfig();
@@ -129,6 +130,14 @@ const app = await buildApp({
       ticketDirectory,
     },
     ...(tools ? { tools } : {}),
+    repoChecks: new TemporalRepoChecks(
+      {
+        address: config.TEMPORAL_ADDRESS,
+        namespace: config.TEMPORAL_NAMESPACE,
+        taskQueue: config.TEMPORAL_TASK_QUEUE,
+      },
+      logger,
+    ),
     onboarding: new TemporalOnboardingSignals(
       {
         address: config.TEMPORAL_ADDRESS,

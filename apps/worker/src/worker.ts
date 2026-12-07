@@ -3,6 +3,7 @@ import { createDb } from '@aiw/db';
 import {
   chatSender,
   CodexAgent,
+  DockerContainers,
   LocalSandbox,
   createModels,
   emailSender,
@@ -11,7 +12,10 @@ import {
   TicketDirectory,
   ticketCommentSender,
   type ChannelSender,
+  type SetupDeps,
+  type WorkDeps,
 } from '@aiw/engine';
+import { findRoleTemplate } from '@aiw/workforce';
 import { SecretBox } from '@aiw/platform';
 import { GoogleRunner } from './google-runner';
 import { TicketRunner } from './ticket-runner';
@@ -166,6 +170,58 @@ if (code) {
   logger.warn('code questions are off (CODE_AGENT, OPENAI_API_KEY or TOKEN_ENCRYPTION_KEY)');
 }
 
+// Ticket work: the coding agent changes the code; the project's install and checks run in
+// Docker containers; the employee opens the pull request.
+let work: WorkDeps | null = null;
+let setup: SetupDeps | null = null;
+if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
+  const containers = new DockerContainers({
+    ...(config.DOCKER_PATH ? { docker: config.DOCKER_PATH } : {}),
+    cpus: config.WORK_CPUS,
+    memoryMb: config.WORK_MEMORY_MB,
+  });
+  const docker = await containers.available();
+  if (docker) {
+    work = {
+      db,
+      secrets: code.secrets,
+      sandbox: code.sandbox,
+      containers,
+      agent: code.agent,
+      tickets: ticketDirectory,
+      logger,
+      perDay: config.WORK_PER_DAY,
+      timeoutMs: config.WORK_SESSION_MINUTES * 60_000,
+      stepTimeoutMs: config.WORK_STEP_MINUTES * 60_000,
+      maxRounds: config.WORK_MAX_ROUNDS,
+    };
+    setup = {
+      db,
+      secrets: code.secrets,
+      sandbox: code.sandbox,
+      containers,
+      logger,
+      specialtyOf: (roleKey) => findRoleTemplate(roleKey)?.specialty ?? null,
+      stepTimeoutMs: config.WORK_STEP_MINUTES * 60_000,
+    };
+    logger.info(
+      {
+        docker,
+        per_day: config.WORK_PER_DAY,
+        session_min: config.WORK_SESSION_MINUTES,
+        rounds: config.WORK_MAX_ROUNDS,
+      },
+      'ticket work enabled: code changes checked in Docker containers',
+    );
+  } else {
+    logger.error(
+      'ticket work is off: Docker is not running on this machine (start Docker Desktop, or set WORK_SANDBOX=off)',
+    );
+  }
+} else {
+  logger.warn('ticket work is off (WORK_SANDBOX, code questions or ticket trackers are off)');
+}
+
 // A sender for each channel that is set up: the engine delivers through these.
 const senders: Record<string, ChannelSender> = {
   ...(google ? { google_chat: chatSender(google), gmail: emailSender(google, logger) } : {}),
@@ -194,6 +250,8 @@ const worker = await Worker.create({
     ticketActionsPerHour: config.TICKET_ACTIONS_PER_HOUR,
     ticketDirectory,
     code,
+    work,
+    setup,
     senders,
   }),
   interceptors: { activity: [() => ({ inbound: new ActivityLoggingInterceptor(logger) })] },

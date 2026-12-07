@@ -34,6 +34,33 @@ export interface CodeAgent {
   /** "codex", later "claude_code". */
   readonly name: string;
   ask(question: CodeQuestion): Promise<CodeAnswer>;
+  /** Start changing code in a checkout (ticket work). Each turn continues the same thread. */
+  startWork?(setup: WorkSetup): WorkThread;
+}
+
+export interface WorkSetup {
+  /** The checkout to change. */
+  workdir: string;
+  /** A private folder outside the checkout for the agent's own state. */
+  home: string;
+}
+
+export interface WorkThread {
+  /** One turn: the agent changes files and reports. */
+  run(prompt: string, timeoutMs: number): Promise<WorkTurn>;
+}
+
+export interface WorkTurn {
+  /** What it changed, for the pull request: a short list in plain words. */
+  summary: string;
+  /** False when it could not do the task (unclear, or not possible here). */
+  done: boolean;
+  /** What it needs to know, when not done. */
+  question: string;
+  /** Files it changed, by its own account. */
+  files: string[];
+  model: string | null;
+  usage: { input: number; output: number } | null;
 }
 
 export class CodeAgentError extends Error {
@@ -75,6 +102,32 @@ const ANSWER_JSON_SCHEMA = {
       type: 'boolean',
       description: 'True only when the code clearly answers the question.',
     },
+  },
+} as const;
+
+const workSchema = z.object({
+  summary: z.string().trim().max(4000),
+  done: z.boolean(),
+  question: z.string().max(1000),
+  files: z.array(z.string().max(500)).max(60),
+});
+
+const WORK_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'done', 'question', 'files'],
+  properties: {
+    summary: {
+      type: 'string',
+      description:
+        'Only the code change: what you changed and why, as a short list for reviewers. Do not mention running checks, git, branches, pull requests, the network or your sandbox: the system does those.',
+    },
+    done: { type: 'boolean', description: 'True only when the task is done in the code.' },
+    question: {
+      type: 'string',
+      description: 'When not done: the one thing you need to know to finish. Else "".',
+    },
+    files: { type: 'array', items: { type: 'string' }, description: 'Files you changed.' },
   },
 } as const;
 
@@ -173,6 +226,78 @@ export class CodexAgent implements CodeAgent {
       };
     }
     return { ...parsed.data, model: this.options.model ?? null, usage: usageOf(turn.usage) };
+  }
+
+  startWork(setup: WorkSetup): WorkThread {
+    const codex = new Codex({
+      apiKey: this.options.apiKey,
+      ...(this.options.codexPath ? { codexPathOverride: this.options.codexPath } : {}),
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        HOME: setup.home,
+        CODEX_HOME: setup.home,
+        LANG: 'en_US.UTF-8',
+      },
+    });
+    // It may write in the checkout only (its sandbox keeps .git read-only), with no network:
+    // installing and running the project happen in a container, by our code.
+    const thread = codex.startThread({
+      workingDirectory: setup.workdir,
+      sandboxMode: 'workspace-write',
+      approvalPolicy: 'never',
+      networkAccessEnabled: false,
+      webSearchMode: 'disabled',
+      skipGitRepoCheck: true,
+      modelReasoningEffort: this.options.reasoningEffort ?? 'medium',
+      ...(this.options.model ? { model: this.options.model } : {}),
+    });
+    const model = this.options.model ?? null;
+    return {
+      run: async (prompt, timeoutMs) => {
+        let turn;
+        try {
+          turn = await thread.run(prompt, {
+            outputSchema: WORK_JSON_SCHEMA,
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+        } catch (err) {
+          const e = err as { name?: string; message?: string };
+          if (e.name === 'AbortError' || e.name === 'TimeoutError') {
+            throw new CodeAgentError('timeout', 'The coding agent did not finish in time');
+          }
+          throw new CodeAgentError(
+            'failed',
+            `The coding agent failed: ${(e.message ?? '').slice(0, 300)}`,
+          );
+        }
+        const changed = turn.items.flatMap((i) =>
+          i.type === 'file_change' ? i.changes.map((c) => c.path) : [],
+        );
+        let parsed;
+        try {
+          parsed = workSchema.safeParse(JSON.parse(turn.finalResponse));
+        } catch {
+          parsed = null;
+        }
+        if (!parsed?.success) {
+          const text = turn.finalResponse.trim();
+          return {
+            summary: text.slice(0, 4000),
+            done: changed.length > 0,
+            question: '',
+            files: [...new Set(changed)],
+            model,
+            usage: usageOf(turn.usage),
+          };
+        }
+        return {
+          ...parsed.data,
+          files: [...new Set([...parsed.data.files, ...changed])],
+          model,
+          usage: usageOf(turn.usage),
+        };
+      },
+    };
   }
 }
 

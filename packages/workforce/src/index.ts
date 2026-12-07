@@ -50,6 +50,7 @@ export {
   findRoleTemplate,
   INTEGRATION_LABELS,
   ROLE_TEMPLATES,
+  WEB_FRONTEND_STACKS,
   type IntegrationKey,
   type RoleTemplate,
 } from './role-templates';
@@ -96,3 +97,18 @@ export {
   updateTool,
   type CodeHost,
 } from './tools';
+export {
+  listSetups,
+  MAX_KEYS,
+  normalizeRepoKey,
+  parseEnvText,
+  recheckSetup,
+  removeRepoKey,
+  selectRepos,
+  setRepoKey,
+  setRepoKeys,
+  updateSetup,
+  type ParsedEnv,
+  type RepoChoice,
+  type SelectResult,
+} from './repos';

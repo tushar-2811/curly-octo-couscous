@@ -334,4 +334,73 @@ describe.skipIf(!url)('jira actions', () => {
     expect(limited.notes[0]).toContain('limit of 3 ticket changes an hour');
     expect(writer.calls).toEqual([]);
   });
+  it('queues ticket work once, after taking the ticket, and reports it', async () => {
+    writer = new FakeWriter();
+    const queued: Parameters<NonNullable<TicketActionDeps['work']>>[0][] = [];
+    const work: TicketActionDeps['work'] = async (input) => {
+      queued.push(input);
+      return { sessionId: `00000000-0000-7000-8000-00000000000${queued.length}` };
+    };
+    const message = await ask('@Nova can you do PF-1 in the web repo?');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to do it',
+      actions: [
+        step({ kind: 'work' }),
+        step({ kind: 'work' }),
+        step({ kind: 'transition', to_status: 'In Progress' }),
+      ],
+    });
+    const r = await runTicketActions(deps({ work }), {
+      ...request(message),
+      thread: [{ sender: 'Raj Kumar', text: 'PF-1 is the snapshot widget' }],
+      repoHints: ['web'],
+    });
+    expect(llm.requests.at(-1)!.input).toContain('Can you write code: yes.');
+    expect(writer.calls.map((c) => c.op)).toEqual(['transition']);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      issueKey: 'PF-1',
+      repoHints: ['web'],
+      messageId: message.id,
+    });
+    expect(queued[0]!.request).toContain('Raj Kumar: PF-1 is the snapshot widget');
+    expect(queued[0]!.request).toContain('Mia Wong (the request): @Nova can you do PF-1');
+    expect(r.workIds).toEqual(['00000000-0000-7000-8000-000000000001']);
+    expect(r.notes[0]).toContain('started the work on PF-1');
+    // A retried message reports the same work and queues nothing new.
+    const again = await runTicketActions(deps({ work }), request(message));
+    expect(again.workIds).toEqual(r.workIds);
+    expect(queued).toHaveLength(1);
+  });
+
+  it('says why when it cannot write code', async () => {
+    writer = new FakeWriter();
+    const message = await ask('@Nova please fix PF-1');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to fix it',
+      actions: [step({ kind: 'work' })],
+    });
+    const none = await runTicketActions(deps(), request(message));
+    expect(llm.requests.at(-1)!.input).toContain('Can you write code: no.');
+    expect(none.workIds).toEqual([]);
+    expect(none.notes.join(' ')).toContain('do PF-1 (write the code) (you cannot write code yet');
+    const message2 = await ask('@Nova please fix PF-1 again');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to fix it',
+      actions: [step({ kind: 'work' })],
+    });
+    const limited = await runTicketActions(
+      deps({
+        work: async () => ({ reason: 'you reached your limit of 5 pieces of ticket work a day' }),
+      }),
+      request(message2),
+    );
+    expect(limited.notes.join(' ')).toContain('limit of 5 pieces of ticket work a day');
+  });
 });

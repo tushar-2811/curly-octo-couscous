@@ -23,7 +23,7 @@ import type { Embedder } from './embeddings';
 import { loadConversation } from './context';
 import { channelFor, handlesForIdentity } from './channels/registry';
 import { orgChartEvidence } from './org-chart';
-import { runTicketActions } from './tickets/actions';
+import { runTicketActions, type WorkQueue } from './tickets/actions';
 import { ticketEvidence } from './tickets/evidence';
 import type { TicketDirectory } from './tickets/directory';
 import { answerCodeQuestion, type CodeDeps } from './code/questions';
@@ -53,6 +53,17 @@ export interface EngineDeps {
   ticketDirectory?: TicketDirectory | null;
   /** Code questions: the employee's coding agent in a sandboxed checkout. Null when off. */
   code?: CodeDeps | null;
+  /** Ticket work (writing the code for a ticket): queues it. Null when off. */
+  work?: WorkQueue | null;
+  /** Ticket work waiting for an answer: this message may be it (code/work.ts). */
+  resumeWork?:
+    | ((input: {
+        orgId: string;
+        employeeId: string;
+        message: InboundMessage;
+        ticketKey: string | null;
+      }) => Promise<{ sessionId: string; issueKey: string; question: string } | null>)
+    | null;
   /** Send a queued reply right away (Chat). Used for "Looking into it…" before slow work. */
   deliverNow?: (reply: OutboundMessage) => Promise<OutboundMessage>;
   logger: Logger;
@@ -71,6 +82,8 @@ export interface ProcessResult {
   replies: OutboundMessage[];
   /** True when the message had already been decided and nothing ran again. */
   alreadyDecided: boolean;
+  /** Ticket work this message queued, still waiting to run. */
+  workIds: string[];
 }
 
 export class EngineError extends Error {
@@ -116,7 +129,15 @@ export async function processMessage(
         .where('in_reply_to', '=', messageId)
         .orderBy('id')
         .execute();
-      return { done: true as const, message, decision, replies };
+      // Work it queued that never started (the last attempt stopped early): start it now.
+      const queued = await trx
+        .selectFrom('conversations.code_sessions')
+        .select('id')
+        .where('message_id', '=', messageId)
+        .where('kind', '=', 'change')
+        .where('status', '=', 'queued')
+        .execute();
+      return { done: true as const, message, decision, replies, workIds: queued.map((q) => q.id) };
     }
     const employee = await trx
       .selectFrom('workforce.members as m')
@@ -159,6 +180,7 @@ export async function processMessage(
       memory: null,
       replies: loaded.replies,
       alreadyDecided: true,
+      workIds: loaded.workIds,
     };
   }
 
@@ -306,6 +328,7 @@ export async function processMessage(
   ]);
 
   let replies: OutboundMessage[] = [];
+  const workIds: string[] = [];
   if (wantsReply && deps.llm) {
     const outStatus: 'draft' | 'queued' = channel.test ? 'draft' : 'queued';
     const base = { org_id: orgId, employee_id: employee.id, in_reply_to: messageId };
@@ -417,7 +440,30 @@ export async function processMessage(
     }
     // A request to change tickets: do it now, within the guardrails, then confirm in the reply.
     const ticketNotes: string[] = [];
-    if (decision.actOnTickets) {
+    // An answer to a question its ticket work asked (here or on the ticket): carry on with it.
+    const resumed =
+      deps.resumeWork &&
+      message.sender_member_id &&
+      !facts.from_self &&
+      classification?.intent !== 'social'
+        ? await deps
+            .resumeWork({
+              orgId,
+              employeeId: employee.id,
+              message: saved.updated,
+              ticketKey: ticketOfMessage,
+            })
+            .catch((err: unknown) => {
+              log.error({ err }, 'could not check for ticket work waiting for an answer');
+              return null;
+            })
+        : null;
+    if (resumed) {
+      workIds.push(resumed.sessionId);
+      ticketNotes.push(
+        `This message answers the question you asked while working on ${resumed.issueKey} ("${resumed.question.slice(0, 300)}"). You are carrying on with the work now, with their answer, and will post the pull request here when it is ready. Thank them and say exactly that, in one or two sentences.`,
+      );
+    } else if (decision.actOnTickets) {
       if (!actor) {
         ticketNotes.push(
           'You cannot change tickets yet (it is not switched on). Say what you would do instead.',
@@ -432,6 +478,7 @@ export async function processMessage(
             writer: actor,
             logger: log,
             perHour: deps.ticketActionsPerHour ?? 20,
+            work: deps.work ?? null,
           },
           {
             orgId,
@@ -440,9 +487,11 @@ export async function processMessage(
             thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
             tickets: tickets.tickets,
             via: channel.name,
+            repoHints: classification?.references.repos ?? [],
           },
         );
         ticketNotes.push(...actions.notes);
+        workIds.push(...actions.workIds);
       }
     }
     // Who the reply may @mention: the sender and the people the answer is about.
@@ -618,6 +667,7 @@ export async function processMessage(
     memory,
     replies,
     alreadyDecided: false,
+    workIds,
   };
 }
 

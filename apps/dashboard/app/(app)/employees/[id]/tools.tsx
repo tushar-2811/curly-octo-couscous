@@ -19,6 +19,7 @@ import type {
 } from '@/lib/types';
 import { useFormErrors } from '@/lib/use-form-errors';
 import { formatDateTime } from '@/lib/utils';
+import { Repositories } from './repositories';
 
 const LABELS: Record<string, string> = {
   jira: 'Jira',
@@ -427,7 +428,7 @@ const HOSTS = {
     name: 'GitHub',
     site: 'github.com',
     owner: 'GitHub organization or user',
-    ownerHint: 'As in github.com/yourcompany.',
+    ownerHint: 'Who owns the repositories, as in github.com/yourcompany.',
   },
 } as const;
 type Host = keyof typeof HOSTS;
@@ -471,11 +472,7 @@ function GitTool({
           </p>
           {integration ? (
             <p className="text-gray-600 [overflow-wrap:anywhere]">
-              {host.site}/{integration.owner} ·{' '}
-              {integration.repos.length > 0
-                ? `repositories ${integration.repos.join(', ')}`
-                : 'every repository its account can open'}
-              {` · reads ${integration.branch ?? 'the main branch'}`}
+              {host.site}/{integration.owner}
               {canEdit && !editing && (
                 <>
                   {' · '}
@@ -506,14 +503,23 @@ function GitTool({
       {integration && !editing && (
         <>
           {tool && !replacing ? (
-            <Connected
-              employee={employee}
-              tool={tool}
-              intake={null}
-              canEdit={canEdit}
-              hostName={host.name}
-              onReplace={() => setReplacing(true)}
-            />
+            <>
+              <Connected
+                employee={employee}
+                tool={tool}
+                intake={null}
+                canEdit={canEdit}
+                hostName={host.name}
+                onReplace={() => setReplacing(true)}
+              />
+              {tool.status === 'connected' && (
+                <Repositories
+                  employeeId={employee.id}
+                  name={employee.display_name}
+                  canEdit={canEdit}
+                />
+              )}
+            </>
           ) : canEdit ? (
             <GitConnectForm
               employee={employee}
@@ -531,7 +537,7 @@ function GitTool({
   );
 }
 
-/** Where the organization's code is, and which repositories AI employees may use. */
+/** Where the organization's code is: the host and the workspace or organization. */
 function ReposForm({
   integration,
   onDone,
@@ -543,8 +549,6 @@ function ReposForm({
   const form = useFormErrors();
   const [host, setHost] = useState<Host>(hostOf(integration));
   const [owner, setOwner] = useState(integration?.owner ?? '');
-  const [repos, setRepos] = useState(integration?.repos.join(', ') ?? '');
-  const [branch, setBranch] = useState(integration?.branch ?? '');
   const [pending, setPending] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -554,15 +558,7 @@ function ReposForm({
     try {
       await clientFetch('/v1/integrations/git_host', {
         method: 'PUT',
-        body: {
-          host,
-          owner,
-          branch,
-          repos: repos
-            .split(/[,\s]+/)
-            .map((r) => r.trim())
-            .filter(Boolean),
-        },
+        body: { host, owner },
       });
       onDone();
       router.refresh();
@@ -589,7 +585,7 @@ function ReposForm({
       )}
       <SelectField
         id="code-host"
-        label="Where your code is"
+        label="Version control platform"
         value={host}
         onChange={(e) => setHost(e.target.value as Host)}
         options={[
@@ -608,38 +604,17 @@ function ReposForm({
         }}
         error={form.fieldErrors.owner}
         placeholder="yourcompany"
-        hint={HOSTS[host].ownerHint}
+        hint={`${HOSTS[host].ownerHint} Repositories are chosen from a list once the employee’s account is connected.`}
         disabled={pending}
         autoComplete="off"
       />
-      <Field
-        id="code-repos"
-        label="Repositories AI employees may use"
-        value={repos}
-        onChange={(e) => {
-          setRepos(e.target.value);
-          form.touch('repos');
-        }}
-        error={form.fieldErrors.repos}
-        placeholder="web-app, api"
-        hint="Repository names, separated by commas. Leave empty to allow every repository their accounts can open."
-        disabled={pending}
-        autoComplete="off"
-      />
-      <Field
-        id="code-branch"
-        label="Branch to read"
-        value={branch}
-        onChange={(e) => {
-          setBranch(e.target.value);
-          form.touch('branch');
-        }}
-        error={form.fieldErrors.branch}
-        placeholder="stage"
-        hint="Leave empty for each repository’s main branch. When a question is about a ticket, its own branch (like feature/PF-123) is read if it exists."
-        disabled={pending}
-        autoComplete="off"
-      />
+      {integration &&
+        ((owner.trim() && owner.trim() !== integration.owner) || host !== hostOf(integration)) && (
+          <p role="alert" className="font-semibold text-red-600">
+            Warning: changing the platform or workspace disconnects the employees’ accounts on it
+            and removes the chosen repositories and their keys.
+          </p>
+        )}
       <div className="flex gap-2">
         <Button type="submit" size="sm" loading={pending}>
           {pending ? 'Saving' : 'Save'}
@@ -721,22 +696,47 @@ function GitConnectForm({
           </a>
         </p>
       ) : (
-        <p className="text-gray-600">
-          Sign in to GitHub as {employee.display_name}’s own account, create a fine-grained personal
-          access token for {integration.owner}
-          {repos} with read and write access to contents and pull requests, and paste it here. It is
-          checked with GitHub, then stored encrypted.{' '}
-          <a
-            href="https://github.com/settings/personal-access-tokens/new"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-gray-600"
-          >
-            Create a token
-            <ExternalLink className="size-3" aria-hidden />
-            <span className="sr-only">(opens GitHub)</span>
-          </a>
-        </p>
+        <div className="space-y-2 text-gray-600">
+          <p>
+            Sign in to GitHub as {employee.display_name}’s own account and create a personal access
+            token. It is checked with GitHub, then stored encrypted; its repositories in{' '}
+            {integration.owner} are listed next.
+          </p>
+          <ul className="list-disc space-y-1 pl-5">
+            <li>
+              <span className="font-medium text-black">Fine-grained (recommended):</span> resource
+              owner {integration.owner}; the repositories it may work in; permissions Contents and
+              Pull requests: read and write (Metadata: read is added for you).{' '}
+              <a
+                href="https://github.com/settings/personal-access-tokens/new"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-black"
+              >
+                Create a fine-grained token
+                <ExternalLink className="size-3" aria-hidden />
+                <span className="sr-only">(opens GitHub)</span>
+              </a>
+            </li>
+            <li>
+              <span className="font-medium text-black">Classic:</span> the repo scope.{' '}
+              <a
+                href="https://github.com/settings/tokens/new?scopes=repo&description=AI%20employee"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-black"
+              >
+                Create a classic token
+                <ExternalLink className="size-3" aria-hidden />
+                <span className="sr-only">(opens GitHub)</span>
+              </a>
+            </li>
+            <li>
+              If {integration.owner} uses single sign-on, authorize the token for it (Configure SSO,
+              next to the token).
+            </li>
+          </ul>
+        </div>
       )}
       {form.alert && (
         <FormAlert
@@ -765,6 +765,7 @@ function GitConnectForm({
         id="code-token"
         type="password"
         label={bitbucket ? 'API token' : 'Personal access token'}
+        placeholder={bitbucket ? 'ATATT…' : 'github_pat_… or ghp_…'}
         value={token}
         onChange={(e) => {
           setToken(e.target.value);

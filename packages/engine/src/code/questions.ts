@@ -35,6 +35,10 @@ export interface CodeAccount {
   /** The branch to read by default; null: each repository's main branch. */
   branch: string | null;
   token: string;
+  /** The account's email (Bitbucket's API signs in with it). */
+  email: string | null;
+  /** Each set-up repository's own branch (else `branch`). */
+  branches: Record<string, string>;
 }
 
 /** The employee's own code host account, from its connected tools. */
@@ -47,7 +51,7 @@ export async function codeAccountFor(
     const row = await trx
       .selectFrom('workforce.employee_tools as t')
       .innerJoin('workforce.integrations as i', 'i.id', 't.integration_id')
-      .select(['t.id', 't.credential_ref', 'i.settings'])
+      .select(['t.id', 't.credential_ref', 't.account_email', 'i.settings'])
       .where('t.member_id', '=', employeeId)
       .where('t.kind', '=', 'git_host')
       .where('t.status', '=', 'connected')
@@ -56,6 +60,11 @@ export async function codeAccountFor(
     if (!row?.credential_ref || !row.settings.owner) return null;
     const token = await readSecret(trx, deps.secrets, row.credential_ref);
     if (!token) return null;
+    const setups = await trx
+      .selectFrom('workforce.repo_setups')
+      .select(['repo', 'branch'])
+      .where('branch', 'is not', null)
+      .execute();
     return {
       toolId: row.id,
       host: row.settings.host === 'github' ? 'github' : 'bitbucket',
@@ -63,6 +72,8 @@ export async function codeAccountFor(
       repos: row.settings.repos ?? [],
       branch: row.settings.branch || null,
       token,
+      email: row.account_email,
+      branches: Object.fromEntries(setups.map((x) => [x.repo, x.branch!])),
     };
   });
 }
@@ -209,6 +220,7 @@ export async function answerCodeQuestion(
       // A ticket's own branch first, then the organization's default branch.
       const branches = [
         ...(input.ticketKeys ?? []).flatMap((k) => [`feature/${k}`, k, `bugfix/${k}`]),
+        ...(account.branches[repo] ? [account.branches[repo]] : []),
         ...(account.branch ? [account.branch] : []),
       ];
       checkout = await deps.sandbox.checkout({

@@ -332,7 +332,7 @@ export interface OutboundMessagesTable {
   org_id: string;
   employee_id: string;
   in_reply_to: string;
-  kind: 'reply' | 'ack';
+  kind: 'reply' | 'ack' | 'update';
   body: string;
   status: Generated<OutboundStatus>;
   answered: 'yes' | 'partly' | 'no' | null;
@@ -381,7 +381,7 @@ export interface PeopleAccountsTable {
   updated_at: Timestamp;
 }
 
-export type TicketActionKind = 'comment' | 'transition' | 'assign';
+export type TicketActionKind = 'comment' | 'transition' | 'assign' | 'work';
 
 /** A ticket change the employee made (or decided not to), once per message and step. */
 export interface TicketActionsTable {
@@ -458,6 +458,68 @@ export interface IntegrationSettings {
   branch?: string;
 }
 
+/** How ticket work installs and checks a repository, in a container (set by an admin). */
+export interface RepoBuild {
+  /** The container image, e.g. "node:20". */
+  image?: string;
+  /** Run once, with network, e.g. "npm ci". */
+  install?: string;
+  /** Run after each change, without network, e.g. ["npm run lint", "npm test"]. */
+  checks?: string[];
+}
+
+/** A key a project needs; the value is in platform.secrets. */
+export interface RepoSecret {
+  /** An environment variable name ("API_URL") or a file path in the repository (".npmrc"). */
+  name: string;
+  kind: 'env' | 'file';
+  /** "install": only while installing dependencies; "all": also for the checks. */
+  use: 'install' | 'all';
+  ref: string;
+  updated_at: string;
+}
+
+export interface SetupFinding {
+  level: 'error' | 'warning' | 'info';
+  /** "install_failed", "env_example", "private_registry"… */
+  code: string;
+  message: string;
+  /** Keys it suggests adding, e.g. names from .env.example. */
+  keys?: string[];
+}
+
+export type RepoSetupStatus =
+  'queued' | 'checking' | 'ready' | 'needs_setup' | 'unsupported' | 'failed';
+
+export interface RepoSetupsTable {
+  id: Generated<string>;
+  org_id: string;
+  integration_id: string;
+  repo: string;
+  /** The branch to work from; null: the repository's main branch. */
+  branch: string | null;
+  /** The employee whose code host account runs the check. */
+  checked_by: string | null;
+  status: Generated<RepoSetupStatus>;
+  stack_key: string | null;
+  stack_label: string | null;
+  overrides: ColumnType<RepoBuild, string | undefined, string>;
+  /** What the last check used: image, install, checks. */
+  build: ColumnType<
+    { image: string; install: string | null; checks: { name: string; command: string }[] } | null,
+    string | null | undefined,
+    string | null
+  >;
+  findings: ColumnType<SetupFinding[], string | undefined, string>;
+  results: ColumnType<WorkCheck[], string | undefined, string>;
+  secrets: ColumnType<RepoSecret[], string | undefined, string>;
+  duration_ms: number | null;
+  error: string | null;
+  checked_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export type EmployeeToolStatus = 'connected' | 'failed' | 'disconnected';
 
 /** An AI employee's own account on one of the organization's tools. */
@@ -496,7 +558,7 @@ export interface CodeSessionsTable {
   branch: ColumnType<string | null, string | null | undefined, string | null>;
   agent: string;
   model: string | null;
-  status: Generated<'running' | 'done' | 'failed'>;
+  status: Generated<CodeSessionStatus>;
   answer: string | null;
   files: ColumnType<{ path: string; why: string }[], string | undefined, string>;
   confident: boolean | null;
@@ -504,8 +566,38 @@ export interface CodeSessionsTable {
   output_tokens: number | null;
   duration_ms: number | null;
   error: string | null;
+  /** Ticket work: the ticket, the branch it started from and its own branch. */
+  issue_key: ColumnType<string | null, string | null | undefined, string | null>;
+  base_branch: ColumnType<string | null, string | null | undefined, string | null>;
+  work_branch: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Ticket work: what was asked, in the requester's words. */
+  request: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Ticket work: the checks run in the last round and how each ended. */
+  checks: ColumnType<WorkCheck[], string | undefined, string>;
+  /** Ticket work: how many times the agent changed the code. */
+  rounds: Generated<number>;
+  pr_url: ColumnType<string | null, string | null | undefined, string | null>;
+  started_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  finished_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  /** Ticket work: what it asked, while waiting for an answer. */
+  question: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The session that carried on after the answer, and the one this carries on from. */
+  continued_by: ColumnType<string | null, string | null | undefined, string | null>;
+  continues: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+/** waiting: asked a question; resumed: answered, and continued in another session. */
+export type CodeSessionStatus = 'queued' | 'running' | 'waiting' | 'resumed' | 'done' | 'failed';
+
+export interface WorkCheck {
+  name: string;
+  command: string;
+  ok: boolean;
+  /** The end of its output, when it failed. */
+  output?: string;
+  duration_ms: number;
 }
 
 export interface Database {
@@ -525,6 +617,7 @@ export interface Database {
   'conversations.people_accounts': PeopleAccountsTable;
   'workforce.integrations': IntegrationsTable;
   'workforce.employee_tools': EmployeeToolsTable;
+  'workforce.repo_setups': RepoSetupsTable;
   'conversations.code_sessions': CodeSessionsTable;
   'conversations.ticket_actions': TicketActionsTable;
   'conversations.ticket_cursors': TicketCursorsTable;
@@ -557,3 +650,4 @@ export type TicketAction = Selectable<TicketActionsTable>;
 export type Integration = Selectable<IntegrationsTable>;
 export type EmployeeTool = Selectable<EmployeeToolsTable>;
 export type CodeSession = Selectable<CodeSessionsTable>;
+export type RepoSetup = Selectable<RepoSetupsTable>;

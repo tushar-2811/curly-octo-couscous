@@ -54,7 +54,8 @@ const ticketTrackerBody = z.object({
 const codeHostBody = z.object({
   host: z.enum(CODE_HOSTS).default('bitbucket'),
   owner: z.string().trim().min(1, 'Enter the workspace or organization').max(200),
-  repos: z.array(z.string().trim().max(200)).max(100).default([]),
+  /** Left out: unchanged (repositories are picked from the list once an account is connected). */
+  repos: z.array(z.string().trim().max(200)).max(100).optional(),
   /** The branch to read by default; empty: each repository's main branch. */
   branch: z.string().trim().max(250).optional(),
 });
@@ -175,27 +176,57 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
   app.put('/v1/integrations/:kind', async (request) => {
     const { member, ctx } = await requireMember(request, deps.db);
     const { kind } = kindParam.parse(request.params);
-    let baseUrl: string;
-    let settings: IntegrationSettings;
-    if (kind === 'git_host') {
+    const row = await withTenant(deps.db, ctx.orgId, async (trx) => {
+      if (kind !== 'git_host') {
+        const body = ticketTrackerBody.parse(request.body);
+        const baseUrl = normalizeSiteUrl(body.base_url);
+        const settings: IntegrationSettings = { projects: normalizeProjects(body.projects) };
+        return saveIntegration(trx, ctx, member, { kind, baseUrl, settings });
+      }
       const body = codeHostBody.parse(request.body);
       const owner = normalizeCodeOwner(body.host, body.owner);
-      baseUrl = codeHostUrl(body.host);
       const branch = normalizeBranch(body.branch);
-      settings = {
-        host: body.host,
-        owner,
-        repos: normalizeRepos(body.host, owner, body.repos),
-        ...(branch ? { branch } : {}),
-      };
-    } else {
-      const body = ticketTrackerBody.parse(request.body);
-      baseUrl = normalizeSiteUrl(body.base_url);
-      settings = { projects: normalizeProjects(body.projects) };
-    }
-    const row = await withTenant(deps.db, ctx.orgId, (trx) =>
-      saveIntegration(trx, ctx, member, { kind, baseUrl, settings }),
-    );
+      const before = await getIntegration(trx, kind);
+      // A different workspace starts again: its repositories are picked anew.
+      const sameOwner = before?.settings.owner === owner && before.settings.host === body.host;
+      const repos = body.repos
+        ? normalizeRepos(body.host, owner, body.repos)
+        : sameOwner
+          ? (before?.settings.repos ?? [])
+          : [];
+      const saved = await saveIntegration(trx, ctx, member, {
+        kind,
+        baseUrl: codeHostUrl(body.host),
+        settings: { host: body.host, owner, repos, ...(branch ? { branch } : {}) },
+      });
+      // Another platform or workspace: accounts and repository setups for the old one go,
+      // with their stored tokens and keys.
+      if (before && !sameOwner) {
+        const accounts = await trx
+          .selectFrom('workforce.employee_tools')
+          .select('member_id')
+          .where('kind', '=', kind)
+          .where('status', '<>', 'disconnected')
+          .execute();
+        for (const a of accounts) {
+          const { credentialRef } = await disconnectTool(trx, ctx, member, {
+            memberId: a.member_id,
+            kind,
+          });
+          if (credentialRef) await deleteSecret(trx, credentialRef);
+        }
+        const setups = await trx.selectFrom('workforce.repo_setups').selectAll().execute();
+        for (const x of setups) for (const k of x.secrets) await deleteSecret(trx, k.ref);
+        await trx.deleteFrom('workforce.repo_setups').execute();
+        request.log.info(
+          { accounts: accounts.length, setups: setups.length, host: body.host },
+          'code host changed: old accounts and repository setups removed',
+        );
+      }
+      return saved;
+    });
+    const baseUrl = row.base_url;
+    const settings = row.settings;
     request.log.info({ kind, site: new URL(baseUrl).host, settings }, 'integration saved');
     return { integration: integrationDto(row) };
   });
@@ -349,6 +380,49 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
     );
     request.log.info({ employee_id: id, kind, ...body }, 'employee tool updated');
     return { tool: toolDto(tool) };
+  });
+
+  /** An AI employee's ticket work: what it is doing and has done, newest first. */
+  app.get('/v1/employees/:id/work', async (request) => {
+    const { ctx } = await requireMember(request, deps.db);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const rows = await withTenant(deps.db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.code_sessions')
+        .select([
+          'id',
+          'issue_key',
+          'repo',
+          'status',
+          'base_branch',
+          'work_branch',
+          'pr_url',
+          'checks',
+          'rounds',
+          'error',
+          'answer',
+          'question',
+          'continues',
+          'duration_ms',
+          'input_tokens',
+          'output_tokens',
+          'created_at',
+          'finished_at',
+        ])
+        .where('employee_id', '=', id)
+        .where('kind', '=', 'change')
+        .orderBy('created_at', 'desc')
+        .limit(20)
+        .execute(),
+    );
+    return {
+      work: rows.map((r) => ({
+        ...r,
+        checks: r.checks.map((c) => ({ name: c.name, command: c.command, ok: c.ok })),
+        created_at: new Date(r.created_at).toISOString(),
+        finished_at: r.finished_at ? new Date(r.finished_at).toISOString() : null,
+      })),
+    };
   });
 
   app.delete('/v1/employees/:id/tools/:kind', async (request, reply) => {

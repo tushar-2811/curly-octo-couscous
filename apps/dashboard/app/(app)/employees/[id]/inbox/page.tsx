@@ -324,7 +324,8 @@ function Reply({ reply: r, name }: { reply: InboxReply; name: string }) {
     <div>
       <p className="text-xs text-gray-600">
         <span className="font-medium text-black">{name}</span>
-        {r.kind === 'ack' ? ' · first note' : ''} · {REPLY_STATUS[r.status]}
+        {r.kind === 'ack' ? ' · first note' : r.kind === 'update' ? ' · later update' : ''} ·{' '}
+        {REPLY_STATUS[r.status]}
         {r.answered ? ` · ${ANSWERED[r.answered]}` : ''}
         {r.latency_ms !== null ? ` · ${(r.latency_ms / 1000).toFixed(1)} s` : ''}
       </p>

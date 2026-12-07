@@ -2,7 +2,11 @@ import { withTenant, type Database, type Kysely } from '@aiw/db';
 import {
   EngineError,
   extractConversationFacts,
+  checkRepoSetup,
   processMessage,
+  queueTicketWork,
+  resumeTicketWork,
+  runTicketWork,
   sendQueuedReplies,
   sendReply,
   type ChannelSender,
@@ -11,10 +15,14 @@ import {
   type StructuredLlm,
   type TicketDirectory,
   type TicketReader,
+  type SetupDeps,
   type TicketWriter,
+  type WorkDeps,
+  type WorkOutcome,
 } from '@aiw/engine';
 import type { Logger } from '@aiw/logger';
 import { ApplicationFailure } from '@temporalio/common';
+import { Context } from '@temporalio/activity';
 import { continueOnboarding } from '@aiw/workforce';
 
 export interface ActivityDeps {
@@ -34,6 +42,10 @@ export interface ActivityDeps {
   code?: CodeDeps | null;
   /** A sender per channel that is set up (message source → sender). */
   senders?: Record<string, ChannelSender>;
+  /** Ticket work: writing the code for tickets in containers. Null when off. */
+  work?: WorkDeps | null;
+  /** Repository setup checks (in the same containers). Null when off. */
+  setup?: SetupDeps | null;
 }
 
 export interface MessageOutcome {
@@ -41,6 +53,8 @@ export interface MessageOutcome {
   status: string;
   replies: number;
   alreadyDecided: boolean;
+  /** Ticket work the message queued: each runs in its own workflow. */
+  workIds: string[];
 }
 
 /** Activities get their dependencies injected, so tests can pass fakes. */
@@ -90,6 +104,9 @@ export function createActivities(deps: ActivityDeps) {
             ticketWriter: deps.ticketWriter ?? null,
             ticketDirectory: deps.ticketDirectory ?? null,
             code: deps.code ?? null,
+            work: deps.work ? (request) => queueTicketWork(deps.work!, request) : null,
+            // An answer to a question its ticket work asked carries that work on.
+            resumeWork: deps.work ? (request) => resumeTicketWork(deps.work!, request) : null,
             ...(deps.ticketActionsPerHour
               ? { ticketActionsPerHour: deps.ticketActionsPerHour }
               : {}),
@@ -119,6 +136,7 @@ export function createActivities(deps: ActivityDeps) {
           status: result.message.status,
           replies: result.replies.length,
           alreadyDecided: result.alreadyDecided,
+          workIds: result.workIds,
         };
       } catch (err) {
         if (err instanceof EngineError) {
@@ -148,6 +166,58 @@ export function createActivities(deps: ActivityDeps) {
         input.conversationKey,
       );
       return { read: result.read, added: result.added.length, superseded: result.superseded };
+    },
+
+    /**
+     * Do one queued piece of ticket work, start to pull request (it takes minutes). It
+     * heartbeats so a lost worker is noticed; a retried run reports a finished session
+     * instead of doing it again.
+     */
+    async doTicketWork(input: { orgId: string; sessionId: string }): Promise<WorkOutcome> {
+      if (!deps.work) {
+        throw ApplicationFailure.nonRetryable('Ticket work is off on this worker', 'WorkOff');
+      }
+      const beat = setInterval(() => {
+        try {
+          Context.current().heartbeat();
+        } catch {
+          // Not running inside an activity (tests).
+        }
+      }, 20_000);
+      try {
+        return await runTicketWork(deps.work, input);
+      } finally {
+        clearInterval(beat);
+      }
+    },
+
+    /**
+     * Check one repository's setup: kind of project, install and checks in a container,
+     * what it still needs. Heartbeats like ticket work; a retry checks again.
+     */
+    async checkRepoSetup(input: {
+      orgId: string;
+      setupId: string;
+    }): Promise<{ status: string; stack: string | null }> {
+      if (!deps.setup) {
+        throw ApplicationFailure.nonRetryable(
+          'Repository checks are off on this worker (Docker is needed)',
+          'WorkOff',
+        );
+      }
+      const beat = setInterval(() => {
+        try {
+          Context.current().heartbeat();
+        } catch {
+          // Not running inside an activity (tests).
+        }
+      }, 20_000);
+      try {
+        const row = await checkRepoSetup(deps.setup, input);
+        return { status: row.status, stack: row.stack_label };
+      } finally {
+        clearInterval(beat);
+      }
     },
 
     /**

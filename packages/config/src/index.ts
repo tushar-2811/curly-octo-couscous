@@ -53,6 +53,24 @@ export const aiEnvSchema = z.object({
   CODE_SESSION_SECONDS: z.coerce.number().int().min(30).max(900).default(240),
   /** Most code sessions one employee may run in a day. */
   CODE_SESSIONS_PER_DAY: z.coerce.number().int().min(1).max(1000).default(30),
+  /**
+   * Ticket work (writing the code for a ticket and opening a pull request): where the
+   * project's own code runs. "docker" needs Docker on the worker machine; "off" turns it off.
+   */
+  WORK_SANDBOX: z.enum(['docker', 'off']).default('docker'),
+  /** The docker binary; empty finds it on PATH or in Docker Desktop. */
+  DOCKER_PATH: z.string().trim().optional(),
+  /** Time limit for one piece of ticket work, start to pull request. */
+  WORK_SESSION_MINUTES: z.coerce.number().int().min(5).max(120).default(40),
+  /** Time limit for installing dependencies, and for one check. */
+  WORK_STEP_MINUTES: z.coerce.number().int().min(1).max(60).default(15),
+  /** Most times the coding agent is sent back to fix failing checks. */
+  WORK_MAX_ROUNDS: z.coerce.number().int().min(1).max(6).default(3),
+  /** Most pieces of ticket work one employee may start in a day. */
+  WORK_PER_DAY: z.coerce.number().int().min(1).max(100).default(5),
+  /** Limits for each work container. */
+  WORK_CPUS: z.coerce.number().min(0.5).max(16).default(2),
+  WORK_MEMORY_MB: z.coerce.number().int().min(512).max(32768).default(4096),
 });
 
 /**

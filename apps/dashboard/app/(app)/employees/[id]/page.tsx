@@ -13,6 +13,8 @@ import { Lifecycle } from './lifecycle';
 import { Onboarding } from './onboarding';
 import { Profile } from './profile';
 import { Tools } from './tools';
+import { TicketWorkCard, TicketWorkSkeleton } from './work';
+import { Suspense } from 'react';
 
 export const metadata: Metadata = { title: 'AI employee' };
 export const dynamic = 'force-dynamic';
@@ -145,6 +147,11 @@ export default async function EmployeePage({
             intake={ticket_intake ?? null}
             isAdmin={isAdmin}
           />
+        )}
+        {detail.tools?.connected.some((t) => t.kind === 'git_host') && (
+          <Suspense fallback={<TicketWorkSkeleton />}>
+            <TicketWorkCard employeeId={employee.id} name={employee.display_name} />
+          </Suspense>
         )}
         <Profile
           employee={employee}

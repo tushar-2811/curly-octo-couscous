@@ -17,7 +17,29 @@ export interface RoleTemplate {
   capabilities: string[];
   integrations: { key: IntegrationKey; required: boolean }[];
   defaults: { maxConcurrency: number; maxOpenTasks: number };
+  /**
+   * The kinds of projects it works on (stack keys from the engine's stack detection). Ticket
+   * work and repository setup only accept these. Absent: any project.
+   */
+  specialty?: { label: string; stacks: string[] };
 }
+
+/** Web frontend frameworks and tooling. */
+export const WEB_FRONTEND_STACKS = [
+  'nextjs',
+  'react',
+  'vue',
+  'nuxt',
+  'angular',
+  'svelte',
+  'sveltekit',
+  'remix',
+  'astro',
+  'gatsby',
+  'solid',
+  'preact',
+  'static',
+];
 
 export const INTEGRATION_LABELS: Record<IntegrationKey, string> = {
   google_workspace: 'Google Workspace account',
@@ -51,6 +73,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
     ],
     integrations: [...ENGINEERING_INTEGRATIONS, { key: 'figma', required: false }],
     defaults: { maxConcurrency: 2, maxOpenTasks: 6 },
+    specialty: { label: 'web frontends', stacks: WEB_FRONTEND_STACKS },
   },
   {
     key: 'backend_engineer',
