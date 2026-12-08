@@ -552,6 +552,10 @@ function SetupCard({
                     <dd className="font-mono text-xs">
                       {setup.build.checks.map((c) => c.command).join(' · ') || 'none'}
                     </dd>
+                    <dt className="text-gray-600">Preview</dt>
+                    <dd className="font-mono text-xs">
+                      {setup.overrides.preview ?? 'the dev script, else the start script'}
+                    </dd>
                   </dl>
                 ) : (
                   <p className="text-gray-600">Worked out by the first check.</p>
@@ -583,6 +587,7 @@ function CommandsForm({
   const [image, setImage] = useState(setup.overrides.image ?? '');
   const [install, setInstall] = useState(setup.overrides.install ?? '');
   const [checks, setChecks] = useState((setup.overrides.checks ?? []).join('\n'));
+  const [preview, setPreview] = useState(setup.overrides.preview ?? '');
   const [pending, setPending] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -600,6 +605,7 @@ function CommandsForm({
             .split('\n')
             .map((c) => c.trim())
             .filter(Boolean),
+          preview,
         },
       });
       onDone(r.setup);
@@ -671,6 +677,19 @@ function CommandsForm({
         placeholder={setup.build?.checks.map((c) => c.command).join('\n') || 'npm run lint'}
         rows={3}
         disabled={pending}
+      />
+      <Field
+        id={`setup-preview-${setup.id}`}
+        label="Preview command (serves the app for screenshots)"
+        value={preview}
+        onChange={(e) => {
+          setPreview(e.target.value);
+          form.touch('preview');
+        }}
+        error={form.fieldErrors.preview}
+        placeholder="the dev script, else the start script"
+        disabled={pending}
+        autoComplete="off"
       />
       <div className="flex gap-2">
         <Button type="submit" size="sm" loading={pending}>

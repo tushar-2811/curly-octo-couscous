@@ -32,6 +32,20 @@ export interface ContainerRun {
   mounts?: { source: string; target: string }[];
   /** Environment values for this run, from a file on this machine (NAME=value lines). */
   envFile?: string;
+  /** Folders on this machine mounted writable (absolute targets): where a run leaves files. */
+  outputs?: { source: string; target: string }[];
+  /** Share this running container's network (its localhost) instead of `network`. */
+  joinNetworkOf?: string;
+  /** More environment values (NAME=value), for the run's own settings: never keys. */
+  env?: string[];
+}
+
+/** A container left running (an app being served): its logs, and a way to stop it. */
+export interface RunningContainer {
+  name: string;
+  /** The end of its output so far. */
+  logs(): Promise<string>;
+  stop(): Promise<void>;
 }
 
 export interface ContainerResult {
@@ -49,6 +63,8 @@ export interface WorkContainers {
   /** Pull the image if needed and create the session's volumes. */
   prepare(session: WorkSession): Promise<void>;
   run(session: WorkSession, run: ContainerRun): Promise<ContainerResult>;
+  /** Start a container in the background, under the same rules as `run`. */
+  start(session: WorkSession, run: ContainerRun): Promise<RunningContainer>;
   /** Remove the session's containers and volumes. Safe to call twice. */
   dispose(session: WorkSession): Promise<void>;
 }
@@ -171,17 +187,15 @@ export class DockerContainers implements WorkContainers {
     });
   }
 
-  run(session: WorkSession, run: ContainerRun): Promise<ContainerResult> {
+  /** The `docker run` arguments after "run": the same rules for every container. */
+  private runArgs(session: WorkSession, run: ContainerRun, name: string): string[] {
     const v = this.volumes(session);
-    const name = `aiw-work-${safe(session.id)}-${++this.counter}`;
-    const args = [
-      'run',
-      '--rm',
+    return [
       '--name',
       name,
       '--init',
       '--network',
-      run.network ? 'bridge' : 'none',
+      run.joinNetworkOf ? `container:${run.joinNetworkOf}` : run.network ? 'bridge' : 'none',
       '--cap-drop',
       'ALL',
       '--security-opt',
@@ -208,6 +222,7 @@ export class DockerContainers implements WorkContainers {
         '-v',
         `${m.source}:${m.target.startsWith('/') ? m.target : `/work/${m.target}`}:ro`,
       ]),
+      ...(run.outputs ?? []).flatMap((m) => ['-v', `${m.source}:${m.target}:rw`]),
       ...(run.envFile ? ['--env-file', run.envFile] : []),
       '-w',
       '/work',
@@ -223,12 +238,43 @@ export class DockerContainers implements WorkContainers {
         'npm_config_update_notifier=false',
         'npm_config_store_dir=/cache/pnpm',
         'YARN_CACHE_FOLDER=/cache/yarn',
+        ...(run.env ?? []),
       ].flatMap((e) => ['-e', e]),
       run.image,
       'sh',
       '-c',
       run.command,
     ];
+  }
+
+  async start(session: WorkSession, run: ContainerRun): Promise<RunningContainer> {
+    const name = `aiw-work-${safe(session.id)}-${++this.counter}`;
+    try {
+      await this.exec(['run', '--detach', ...this.runArgs(session, run, name)], 60_000);
+    } catch (err) {
+      const e = err as { stderr?: string };
+      throw new ContainerError(
+        'failed',
+        `Could not start the container: ${(e.stderr ?? '').trim().slice(0, 300)}`,
+      );
+    }
+    return {
+      name,
+      logs: async () => {
+        const out = await this.exec(['logs', '--tail', '200', name], 15_000).catch(
+          (err: unknown) => err as { stdout?: string; stderr?: string },
+        );
+        return `${out.stdout ?? ''}${out.stderr ?? ''}`.slice(-OUTPUT_TAIL);
+      },
+      stop: async () => {
+        await this.exec(['rm', '-f', name], 30_000).catch(() => undefined);
+      },
+    };
+  }
+
+  run(session: WorkSession, run: ContainerRun): Promise<ContainerResult> {
+    const name = `aiw-work-${safe(session.id)}-${++this.counter}`;
+    const args = ['run', '--rm', ...this.runArgs(session, run, name)];
     // Docker creates a mount point that does not exist; remove those afterwards.
     const placeholders = (run.mounts ?? [])
       .filter((m) => !m.target.startsWith('/'))

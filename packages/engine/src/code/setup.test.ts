@@ -66,7 +66,7 @@ class OriginSandbox implements Sandbox {
 }
 
 class FakeContainers implements WorkContainers {
-  runs: (ContainerRun & { files: Record<string, string>; env: string | null })[] = [];
+  runs: (Omit<ContainerRun, 'env'> & { files: Record<string, string>; env: string | null })[] = [];
   outcome: (run: ContainerRun) => { ok: boolean; output?: string } = () => ({ ok: true });
   async available() {
     return 'fake';
@@ -88,6 +88,9 @@ class FakeContainers implements WorkContainers {
       output: r.output ?? '',
       durationMs: 3,
     };
+  }
+  async start(): Promise<never> {
+    throw new Error('not used');
   }
   async dispose() {}
 }

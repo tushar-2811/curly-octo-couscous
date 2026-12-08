@@ -4,6 +4,7 @@ import {
   chatSender,
   codeHostFor,
   CodexAgent,
+  playwrightVersionOf,
   DockerContainers,
   LocalSandbox,
   createModels,
@@ -195,6 +196,12 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
     memoryMb: config.WORK_MEMORY_MB,
   });
   const docker = await containers.available();
+  // Dev evidence: screenshots of web frontend changes, on the ticket.
+  const evidenceVersion =
+    config.EVIDENCE_IMAGE === 'off' ? null : playwrightVersionOf(config.EVIDENCE_IMAGE);
+  const evidence = evidenceVersion
+    ? { image: config.EVIDENCE_IMAGE, playwright: evidenceVersion }
+    : null;
   if (docker) {
     work = {
       db,
@@ -208,6 +215,7 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
       timeoutMs: config.WORK_SESSION_MINUTES * 60_000,
       stepTimeoutMs: config.WORK_STEP_MINUTES * 60_000,
       maxRounds: config.WORK_MAX_ROUNDS,
+      evidence,
     };
     setup = {
       db,
@@ -224,6 +232,7 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
         per_day: config.WORK_PER_DAY,
         session_min: config.WORK_SESSION_MINUTES,
         rounds: config.WORK_MAX_ROUNDS,
+        evidence: evidence?.image ?? 'off',
       },
       'ticket work enabled: code changes checked in Docker containers',
     );

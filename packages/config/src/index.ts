@@ -77,6 +77,18 @@ export const aiEnvSchema = z.object({
   REVIEW_QUIET_MINUTES: z.coerce.number().min(0).max(120).default(2),
   /** Most rounds of changes for review comments on one pull request. */
   REVIEW_MAX_REVISIONS: z.coerce.number().int().min(0).max(20).default(5),
+  /**
+   * Dev evidence: the browser image for screenshots of web frontend changes, posted on the
+   * ticket. A Playwright image (its tag names the version); "off" turns screenshots off.
+   */
+  EVIDENCE_IMAGE: z
+    .string()
+    .trim()
+    .default('mcr.microsoft.com/playwright:v1.49.1-noble')
+    .refine((v) => v === 'off' || /:v\d+\.\d+\.\d+/.test(v), {
+      message:
+        'Use a Playwright image whose tag names the version (…/playwright:v1.49.1-noble), or "off"',
+    }),
 });
 
 /**

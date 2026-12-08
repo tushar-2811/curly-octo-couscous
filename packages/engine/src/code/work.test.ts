@@ -57,8 +57,42 @@ class FakeContainers implements WorkContainers {
   npmrcSeen: Record<string, string> = {};
   envSeen: Record<string, string> = {};
   output: (run: ContainerRun) => string | null = () => null;
+  /** Apps started for screenshots, and what the browser finds. */
+  started: ContainerRun[] = [];
+  stopped = 0;
+  browser: 'ok' | 'no_server' = 'ok';
+  async start(_s: WorkSession, run: ContainerRun) {
+    this.started.push(run);
+    return {
+      name: `app-${this.started.length}`,
+      logs: async () => 'Error: Cannot find module next',
+      stop: async () => void this.stopped++,
+    };
+  }
   async run(_s: WorkSession, run: ContainerRun) {
     this.runs.push(run);
+    if (run.command === 'node /aiw/shoot.mjs') {
+      // The browser: a picture per page, as Playwright would leave them.
+      const out = run.outputs![0]!.source;
+      const pages = JSON.parse(
+        run.env!.find((e) => e.startsWith('AIW_PAGES='))!.slice('AIW_PAGES='.length),
+      ) as string[];
+      if (this.browser === 'no_server') {
+        writeFileSync(join(out, 'results.json'), JSON.stringify({ error: 'no_server' }));
+      } else {
+        const results = pages.map((page, i) => {
+          writeFileSync(join(out, `shot-${i + 1}.png`), `png of ${page}`);
+          return {
+            page,
+            file: `shot-${i + 1}.png`,
+            finalPath: page === '/account' ? '/login' : page,
+            status: 200,
+          };
+        });
+        writeFileSync(join(out, 'results.json'), JSON.stringify({ port: 3000, results }));
+      }
+      return { ok: true, exitCode: 0, timedOut: false, output: '', durationMs: 5 };
+    }
     for (const m of run.mounts ?? []) {
       if (m.target === '.npmrc') this.npmrcSeen[run.command] = readFileSync(m.source, 'utf8');
     }
@@ -164,6 +198,15 @@ class FakeTracker implements TicketWriter {
     this.comments.push({ key, body });
     return { id: 'c1' };
   }
+  evidence: { key: string; wiki: string; pictures: { name: string; data: string }[] }[] = [];
+  async commentWithPictures(key: string, wiki: string, pictures: { name: string; data: Buffer }[]) {
+    this.evidence.push({
+      key,
+      wiki,
+      pictures: pictures.map((p) => ({ name: p.name, data: p.data.toString() })),
+    });
+    return { id: 'e1' };
+  }
 }
 
 class FakeHost implements CodeHostClient {
@@ -244,7 +287,7 @@ describe.skipIf(!url)('ticket work', () => {
       forEmployee: async () => ({ toolId: 't', tracker, canAct: true, answerComments: false }),
     },
     logger: silent,
-    perDay: 10,
+    perDay: 50,
     timeoutMs: 600_000,
     stepTimeoutMs: 60_000,
     maxRounds: 3,
@@ -292,7 +335,7 @@ describe.skipIf(!url)('ticket work', () => {
     writeFileSync(join(origin, 'widget.ts'), 'export const widget = () => 1;\n');
     writeFileSync(
       join(origin, 'package.json'),
-      JSON.stringify({ scripts: { lint: 'eslint .', test: 'vitest run' } }),
+      JSON.stringify({ scripts: { dev: 'next dev', lint: 'eslint .', test: 'vitest run' } }),
     );
     writeFileSync(join(origin, 'package-lock.json'), '{}');
     sh(origin, 'add', '.');
@@ -910,6 +953,107 @@ describe.skipIf(!url)('ticket work', () => {
     expect(agent.prompts[0]).toContain('Decide yourself whether this work needs a design');
     // The token is for the Figma server only: never in what the agent is told.
     expect(agent.prompts[0]).not.toContain('figd_token_123');
+  });
+
+  it('posts dev evidence on the ticket: screenshots of the pages the change shows', async () => {
+    const setStack = (stack: string | null) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('workforce.repo_setups')
+          .set({ stack_key: stack })
+          .where('repo', '=', 'web')
+          .execute(),
+      );
+    const evidence = { image: 'mcr.microsoft.com/playwright:v1.49.1-noble', playwright: '1.49.1' };
+    await setStack('nextjs');
+    try {
+      containers = new FakeContainers();
+      agent = new FakeAgent();
+      agent.turn = (dir) => {
+        writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 2;\n');
+        return {
+          summary: '- Added the snapshot widget',
+          done: true,
+          files: ['widget.ts'],
+          // Only app paths are kept: never another site.
+          pages: ['/dashboard?tab=snapshots', 'https://evil.test/x', '//evil.test', '/account'],
+        };
+      };
+      tracker = new FakeTracker();
+      host = new FakeHost();
+      host.nextPr = '80';
+      const { sessionId } = await queue('@Nova please do PF-1');
+      const out = await runTicketWork(deps({ evidence }), { orgId: ctx.orgId, sessionId });
+      expect(out.status).toBe('done');
+      expect(agent.prompts[0]).toContain('In pages, name up to 4 paths of the running app');
+
+      // The app: served with the project's dev script, no network; stopped afterwards.
+      expect(containers.started).toHaveLength(1);
+      expect(containers.started[0]).toMatchObject({ command: 'npm run dev', network: false });
+      expect(containers.stopped).toBe(1);
+      // The browser: Playwright's image, on the app's network only, with no keys.
+      const browser = containers.runs.find((r) => r.command === 'node /aiw/shoot.mjs')!;
+      expect(browser).toMatchObject({
+        image: evidence.image,
+        network: false,
+        joinNetworkOf: 'app-1',
+      });
+      expect(browser.envFile).toBeUndefined();
+      expect(browser.env).toContain('AIW_PAGES=["/dashboard?tab=snapshots","/account"]');
+      const lib = containers.runs.find((r) => r.command.includes('playwright-core@1.49.1'))!;
+      expect(lib).toMatchObject({ image: evidence.image, network: true });
+
+      // On the ticket: the pictures, shown inline under "dev evidence".
+      expect(tracker.evidence).toHaveLength(1);
+      const posted = tracker.evidence[0]!;
+      expect(posted.key).toBe('PF-1');
+      expect(posted.pictures).toEqual([
+        { name: 'PF-1-1-dashboard.png', data: 'png of /dashboard?tab=snapshots' },
+        { name: 'PF-1-2-account.png', data: 'png of /account' },
+      ]);
+      expect(posted.wiki).toMatch(/^h3\. dev evidence/);
+      expect(posted.wiki).toContain(
+        '[pull request|https://bitbucket.org/htds/web/pull-requests/80]',
+      );
+      expect(posted.wiki).toContain(
+        '*{{/dashboard?tab=snapshots}}*\n!PF-1-1-dashboard.png|width=900!',
+      );
+      expect(posted.wiki).toContain('opened {{/login}} instead: it may need a signed-in user');
+      expect(text(tracker.comments.at(-1)!.body)).toContain(
+        'Screenshots are in the dev evidence comment.',
+      );
+
+      // The app does not start: the ticket says so, and the work is still done.
+      containers = new FakeContainers();
+      containers.browser = 'no_server';
+      tracker = new FakeTracker();
+      host.nextPr = '81';
+      const again = await queue('@Nova please do PF-1 once more');
+      const second = await runTicketWork(deps({ evidence }), {
+        orgId: ctx.orgId,
+        sessionId: again.sessionId,
+      });
+      expect(second.status).toBe('done');
+      expect(tracker.evidence[0]!.pictures).toEqual([]);
+      expect(tracker.evidence[0]!.wiki).toContain(
+        'I could not take screenshots with the change ([pull request|https://bitbucket.org/htds/web/pull-requests/81]',
+      );
+      expect(tracker.evidence[0]!.wiki).toContain('the app did not start with `npm run dev`');
+      expect(containers.stopped).toBe(1);
+      expect(text(tracker.comments.at(-1)!.body)).not.toContain('Screenshots are in');
+
+      // No screen changed: nothing is served and nothing posted.
+      containers = new FakeContainers();
+      agent = new FakeAgent();
+      tracker = new FakeTracker();
+      host.nextPr = '82';
+      const third = await queue('@Nova please do PF-1 one last time');
+      await runTicketWork(deps({ evidence }), { orgId: ctx.orgId, sessionId: third.sessionId });
+      expect(containers.started).toHaveLength(0);
+      expect(tracker.evidence).toHaveLength(0);
+    } finally {
+      await setStack(null);
+    }
   });
 
   it('stops at the daily limit', async () => {

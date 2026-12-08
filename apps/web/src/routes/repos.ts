@@ -57,6 +57,7 @@ const updateBody = z
     image: z.string().max(200).optional(),
     install: z.string().max(600).optional(),
     checks: z.array(z.string().max(600)).max(10).optional(),
+    preview: z.string().max(600).optional(),
   })
   .refine((b) => Object.keys(b).length > 0, 'Nothing to change');
 

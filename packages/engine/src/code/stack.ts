@@ -31,6 +31,9 @@ const WEB: { dep: string | RegExp; key: string; label: string }[] = [
   { dep: 'react', key: 'react', label: 'React' },
 ];
 
+/** Stacks that are web frontends (their pages can be screenshotted). */
+export const WEB_FRONTEND_STACKS: ReadonlySet<string> = new Set(WEB.map((w) => w.key));
+
 const NODE_BACKEND = [
   'express',
   '@nestjs/core',

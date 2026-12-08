@@ -102,6 +102,16 @@ export interface TicketWriter extends TicketReader {
   recentlyUpdated(minutes: number, limit: number): Promise<{ key: string; summary: string }[]>;
   /** A ticket's newest comments. */
   listComments(key: string, max: number): Promise<FeedComment[]>;
+  /**
+   * Attach pictures to a ticket and comment with them shown inline (`wiki`: the tracker's
+   * wiki markup, naming each picture by file name). Trackers without it skip dev evidence.
+   */
+  commentWithPictures?(
+    key: string,
+    wiki: string,
+    pictures: { name: string; data: Buffer }[],
+    tag?: Record<string, unknown>,
+  ): Promise<{ id: string }>;
 }
 
 export type TicketErrorCode =

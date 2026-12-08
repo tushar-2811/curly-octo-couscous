@@ -466,6 +466,8 @@ export interface RepoBuild {
   install?: string;
   /** Run after each change, without network, e.g. ["npm run lint", "npm test"]. */
   checks?: string[];
+  /** Serves the app for dev evidence screenshots, e.g. "npm run dev". Default: dev or start. */
+  preview?: string;
 }
 
 /** A key a project needs; the value is in platform.secrets. */

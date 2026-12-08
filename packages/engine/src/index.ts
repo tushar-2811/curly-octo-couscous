@@ -225,6 +225,7 @@ export {
   findDocker,
   type ContainerResult,
   type ContainerRun,
+  type RunningContainer,
   type WorkContainers,
   type WorkSession,
 } from './code/container';
@@ -259,6 +260,16 @@ export {
   type FigmaLink,
 } from './design/figma';
 export { figmaAccountFor } from './design/for-work';
+export {
+  evidenceComment,
+  evidencePages,
+  playwrightVersionOf,
+  previewCommand,
+  takeScreenshots,
+  type EvidenceResult,
+  type EvidenceSettings,
+  type Screenshot,
+} from './code/evidence';
 export { callFigmaTool, FIGMA_TOOL, serveFigmaMcp } from './design/mcp-server';
 export type { WorkQueue } from './tickets/actions';
 export {

@@ -178,6 +178,8 @@ export interface RepoBuild {
   image?: string;
   install?: string;
   checks?: string[];
+  /** Serves the app for dev evidence screenshots. */
+  preview?: string;
 }
 
 export interface SetupFinding {

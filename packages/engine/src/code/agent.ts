@@ -70,6 +70,8 @@ export interface WorkTurn {
   question: string;
   /** Files it changed, by its own account. */
   files: string[];
+  /** App pages (paths like "/settings") where the change can be seen; empty: no screen. */
+  pages?: string[];
   model: string | null;
   usage: { input: number; output: number } | null;
 }
@@ -121,12 +123,13 @@ const workSchema = z.object({
   done: z.boolean(),
   question: z.string().max(1000),
   files: z.array(z.string().max(500)).max(60),
+  pages: z.array(z.string().max(300)).max(10).default([]),
 });
 
 const WORK_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['summary', 'done', 'question', 'files'],
+  required: ['summary', 'done', 'question', 'files', 'pages'],
   properties: {
     summary: {
       type: 'string',
@@ -139,6 +142,12 @@ const WORK_JSON_SCHEMA = {
       description: 'When not done: the one thing you need to know to finish. Else "".',
     },
     files: { type: 'array', items: { type: 'string' }, description: 'Files you changed.' },
+    pages: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'For a change people can see in the app: up to 4 URL paths of the running app (like "/settings" or "/orders?tab=open"; no domain) where a reviewer sees it. [] when no screen changes.',
+    },
   },
 } as const;
 
@@ -318,6 +327,7 @@ export class CodexAgent implements CodeAgent {
             done: changed.length > 0,
             question: '',
             files: [...new Set(changed)],
+            pages: [],
             model,
             usage: usageOf(turn.usage),
           };

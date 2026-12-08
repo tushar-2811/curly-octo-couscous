@@ -136,7 +136,13 @@ export async function updateSetup(
   ctx: ActorContext,
   actor: Member,
   id: string,
-  input: { branch?: string | null; image?: string; install?: string; checks?: string[] },
+  input: {
+    branch?: string | null;
+    image?: string;
+    install?: string;
+    checks?: string[];
+    preview?: string;
+  },
 ): Promise<RepoSetup> {
   requireAdmin(actor);
   const setup = await getSetup(trx, id);
@@ -176,6 +182,11 @@ export async function updateSetup(
     }
     if (checks.length > 0) overrides.checks = checks;
     else delete overrides.checks;
+  }
+  if (input.preview !== undefined) {
+    const preview = line(input.preview, 'preview');
+    if (preview) overrides.preview = preview;
+    else delete overrides.preview;
   }
   const branch =
     input.branch === undefined
