@@ -4,6 +4,8 @@ import {
   type CodeHostClient,
   type NewPullRequest,
   type PullRequest,
+  type PullRequestComment,
+  type PullRequestState,
   type RepoAccess,
   type RepoInfo,
   type RootFiles,
@@ -166,6 +168,68 @@ export class BitbucketClient implements CodeHostClient {
       files,
       packageJson: pkg === null ? null : typeof pkg === 'string' ? pkg : JSON.stringify(pkg),
     };
+  }
+
+  async pullRequestState(
+    workspace: string,
+    repo: string,
+    id: string,
+  ): Promise<PullRequestState | null> {
+    if (!SLUG.test(repo) || !/^\d+$/.test(id)) return null;
+    const pr = await this.get<{ state?: string }>(
+      `${repoPath(workspace, repo)}/pullrequests/${id}?fields=state`,
+    );
+    if (!pr?.state) return null;
+    return pr.state === 'OPEN' ? 'open' : pr.state === 'MERGED' ? 'merged' : 'closed';
+  }
+
+  async pullRequestComments(
+    workspace: string,
+    repo: string,
+    id: string,
+    since: Date,
+  ): Promise<PullRequestComment[]> {
+    if (!SLUG.test(repo) || !/^\d+$/.test(id)) return [];
+    const page = await this.get<{
+      values?: {
+        id: number;
+        content?: { raw?: string };
+        user?: { account_id?: string; uuid?: string; display_name?: string; nickname?: string };
+        inline?: { path?: string; to?: number | null; from?: number | null };
+        created_on: string;
+        deleted?: boolean;
+        pending?: boolean;
+      }[];
+    }>(`${repoPath(workspace, repo)}/pullrequests/${id}/comments?pagelen=100&sort=-created_on`);
+    // The newest hundred, filtered here: a filter on created_on varies with the API's moods.
+    return (page?.values ?? [])
+      .filter((c) => !c.deleted && !c.pending && new Date(c.created_on) > since)
+      .map((c) => {
+        const who = c.user?.display_name ?? c.user?.nickname ?? 'someone';
+        return {
+          id: `c${c.id}`,
+          authorId: c.user?.account_id ?? c.user?.uuid ?? '',
+          author: who,
+          mention: c.user?.account_id ? `@{${c.user.account_id}}` : `@${who}`,
+          body: c.content?.raw ?? '',
+          path: c.inline?.path ?? null,
+          line: c.inline?.to ?? c.inline?.from ?? null,
+          review: null,
+          createdAt: c.created_on,
+        };
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async commentOnPullRequest(workspace: string, repo: string, id: string, body: string) {
+    if (!SLUG.test(repo) || !/^\d+$/.test(id)) {
+      throw new CodeHostError('bad_request', 'Not a Bitbucket pull request');
+    }
+    const r = await this.get(`${repoPath(workspace, repo)}/pullrequests/${id}/comments`, {
+      method: 'POST',
+      body: { content: { raw: body.slice(0, 60_000) } },
+    });
+    if (r === null) throw new CodeHostError('not_found', `Bitbucket has no pull request ${id}`);
   }
 
   /** Null on 404 (missing, or not visible to this account). */

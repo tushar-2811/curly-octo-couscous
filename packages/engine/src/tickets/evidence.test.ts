@@ -90,6 +90,23 @@ describe('Atlassian document format', () => {
     };
     expect(adfToText(doc)).toBe('Scope\nAsk @Mia\nhttps://x.test/a\n- one\n- two\n');
     expect(adfToText(null)).toBe('');
+    // Linked words keep their address (a design linked as "Design").
+    expect(
+      adfToText({
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: 'Design',
+            marks: [{ type: 'link', attrs: { href: 'https://www.figma.com/design/ABC/App' } }],
+          },
+          { type: 'text', text: ' and ' },
+          { type: 'embedCard', attrs: { url: 'https://www.figma.com/file/XYZ/Old' } },
+        ],
+      }),
+    ).toBe(
+      'Design (https://www.figma.com/design/ABC/App) and https://www.figma.com/file/XYZ/Old\n',
+    );
   });
 
   it('summarizes a ticket with status, owner and recent comments', () => {

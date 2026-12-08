@@ -12,6 +12,11 @@ export interface Decision {
   ackFirst: boolean;
   /** A request to change tickets: plan and make the changes, then reply. */
   actOnTickets?: boolean;
+  /**
+   * Work asked for without a ticket: the employee works only from a ticket (its branch is
+   * named after it), so the reply asks for one and the request waits for it.
+   */
+  askForTicket?: boolean;
 }
 
 export interface DecisionPolicy {
@@ -88,11 +93,14 @@ export function decide(
           actOnTickets: true,
         };
       }
-      return decision(
-        'acknowledge',
-        'A work request: acknowledged and recorded (doing the work comes in Phase 3)',
-        c.needs,
-      );
+      return {
+        ...decision(
+          'reply',
+          'A work request without a ticket: asking for the ticket to work from',
+          c.needs,
+        ),
+        askForTicket: true,
+      };
     case 'question':
     case 'status_check': {
       const needs: Need[] = c.needs.length > 0 ? c.needs : ['memory'];

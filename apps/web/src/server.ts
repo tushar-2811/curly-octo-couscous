@@ -4,6 +4,7 @@ import {
   BitbucketClient,
   createModels,
   GitHubClient,
+  FigmaClient,
   JiraCloudClient,
   TicketDirectory,
   type CodeHostClient,
@@ -58,6 +59,8 @@ const tools: ToolDeps | undefined = toolSecrets
   ? {
       secrets: toolSecrets,
       verify: async ({ kind, baseUrl, settings, email, secret }) => {
+        // Figma: the token's own account; designs are opened as the work links them.
+        if (kind === 'figma') return { account: await new FigmaClient(secret).me(), missing: [] };
         if (kind === 'git_host') {
           const code: CodeHostClient =
             settings.host === 'github'

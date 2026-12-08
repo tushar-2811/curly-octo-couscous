@@ -201,11 +201,15 @@ export async function answerCodeQuestion(
           updated_at: new Date(),
         })
         .onConflict((oc) =>
-          oc.columns(['message_id', 'kind', 'repo']).doUpdateSet({
-            status: 'running',
-            error: null,
-            updated_at: new Date(),
-          }),
+          oc
+            .columns(['message_id', 'kind', 'repo'])
+            // The unique index leaves out pull request revisions.
+            .where('pull_request_id', 'is', null)
+            .doUpdateSet({
+              status: 'running',
+              error: null,
+              updated_at: new Date(),
+            }),
         )
         .returning('id')
         .executeTakeFirstOrThrow();

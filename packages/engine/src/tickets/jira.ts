@@ -31,7 +31,13 @@ export interface AdfNode {
   content?: AdfNode[];
 }
 
-type Adf = { type?: string; text?: string; attrs?: Record<string, unknown>; content?: Adf[] };
+type Adf = {
+  type?: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  marks?: { type: string; attrs?: Record<string, unknown> }[];
+  content?: Adf[];
+};
 
 /** Atlassian Document Format to plain text: paragraphs, lists, mentions, links, code. */
 export function adfToText(node: unknown): string {
@@ -40,8 +46,12 @@ export function adfToText(node: unknown): string {
   const n = node as Adf;
   const inner = (sep = '') => (n.content ?? []).map((c) => adfToText(c)).join(sep);
   switch (n.type) {
-    case 'text':
-      return n.text ?? '';
+    case 'text': {
+      // Linked words keep their address ("Design" linking to Figma).
+      const href = (n.marks ?? []).find((m) => m.type === 'link')?.attrs?.href;
+      const text = n.text ?? '';
+      return typeof href === 'string' && href && href !== text ? `${text} (${href})` : text;
+    }
     case 'hardBreak':
       return '\n';
     case 'mention':
@@ -50,6 +60,7 @@ export function adfToText(node: unknown): string {
       return String(n.attrs?.text ?? n.attrs?.shortName ?? '');
     case 'inlineCard':
     case 'blockCard':
+    case 'embedCard':
       return String(n.attrs?.url ?? '');
     case 'date':
       return n.attrs?.timestamp

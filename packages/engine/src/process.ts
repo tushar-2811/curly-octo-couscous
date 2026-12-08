@@ -254,6 +254,34 @@ export async function processMessage(
   }
 
   let decision: Decision = decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
+  // The ticket for work asked for earlier in this conversation (it asked for one): start it.
+  const namedKeys = ticketKeysIn([message.subject, message.body].filter(Boolean).join('\n'));
+  const ticketFor =
+    namedKeys.length > 0 &&
+    !facts.from_self &&
+    message.sender_member_id &&
+    decision.action !== 'ignore' &&
+    decision.action !== 'decline'
+      ? await waitingTicketRequest(deps.db, orgId, employee.id, message).catch((err: unknown) => {
+          log.error({ err }, 'could not look for work waiting for a ticket');
+          return null;
+        })
+      : null;
+  if (ticketFor) {
+    log.info(
+      { request_id: ticketFor.id, keys: namedKeys },
+      'a ticket for work asked for earlier; starting it',
+    );
+    decision = {
+      action: 'reply',
+      reasons: [
+        `Names the ticket (${namedKeys.join(', ')}) for work ${ticketFor.requester} asked for earlier: starting it`,
+      ],
+      needs: [...new Set<Decision['needs'][number]>(['tickets', ...decision.needs])],
+      ackFirst: true,
+      actOnTickets: true,
+    };
+  }
   if (!deps.llm && (decision.action === 'reply' || decision.action === 'acknowledge')) {
     // Without a model nothing can be written; keep it rather than claim a reply.
     decision = {
@@ -389,6 +417,7 @@ export async function processMessage(
         keys: [
           ...(ticketOfMessage ? [ticketOfMessage] : []),
           ...(classification?.references.ticket_keys ?? []),
+          ...(ticketFor ? namedKeys : []),
         ],
         text: queryText,
         summary: classification?.summary ?? null,
@@ -468,6 +497,10 @@ export async function processMessage(
         ticketNotes.push(
           'You cannot change tickets yet (it is not switched on). Say what you would do instead.',
         );
+      } else if (ticketFor && (tickets.searched || tickets.tickets.length === 0)) {
+        ticketNotes.push(
+          `They named ${namedKeys.join(', ')} for the work ${ticketFor.requester} asked for, but you could not find that ticket or cannot see it. Say so and ask them to check the key. Do not start the work yet.`,
+        );
       } else if (tickets.searched || tickets.tickets.length === 0) {
         ticketNotes.push('No ticket was changed: none was named, so ask which ticket they mean.');
       } else {
@@ -488,11 +521,47 @@ export async function processMessage(
             tickets: tickets.tickets,
             via: channel.name,
             repoHints: classification?.references.repos ?? [],
+            ...(ticketFor
+              ? { earlierRequest: { sender: ticketFor.requester, text: ticketFor.request } }
+              : {}),
           },
         );
         ticketNotes.push(...actions.notes);
         workIds.push(...actions.workIds);
+        if (ticketFor && actions.workIds.length > 0) {
+          await withTenant(deps.db, orgId, (trx) =>
+            trx
+              .updateTable('conversations.ticket_requests')
+              .set({
+                status: 'started',
+                issue_key: tickets.tickets[0]?.key ?? namedKeys[0] ?? null,
+                started_by: messageId,
+                updated_at: new Date(),
+              })
+              .where('id', '=', ticketFor.id)
+              .execute(),
+          ).catch((err: unknown) => log.error({ err }, 'could not mark the request as started'));
+        }
       }
+    } else if (decision.askForTicket) {
+      // It works only from a ticket: ask for one, and remember the request until it comes.
+      await withTenant(deps.db, orgId, (trx) =>
+        trx
+          .insertInto('conversations.ticket_requests')
+          .values({
+            org_id: orgId,
+            employee_id: employee.id,
+            message_id: messageId,
+            conversation_key: message.conversation_key,
+            requester: (message.sender_name ?? message.sender_email ?? 'Someone').slice(0, 300),
+            request: [message.subject, message.body].filter(Boolean).join('\n').slice(0, 8000),
+          })
+          .onConflict((oc) => oc.column('message_id').doNothing())
+          .execute(),
+      ).catch((err: unknown) => log.error({ err }, 'could not remember the work request'));
+      ticketNotes.push(
+        'They asked you to do work but named no ticket. You work only from a Jira ticket: your branch is named after it (for example feature/PF-9870-yourname) and the work is tracked there. Ask them for the ticket key (for example PF-9870) and say you will start as soon as they share it here. Do not start or promise the work, do not say you noted it, and do not offer to create the ticket yourself.',
+      );
     }
     // Who the reply may @mention: the sender and the people the answer is about.
     const provider = reader?.provider ?? null;
@@ -712,4 +781,36 @@ async function insertReplies(
   return withTenant(deps.db, orgId, (trx) =>
     trx.insertInto('conversations.outbound_messages').values(rows).returningAll().execute(),
   );
+}
+
+/** Ticket keys written in a message (PF-9870, also inside a ticket link). */
+export function ticketKeysIn(text: string): string[] {
+  return [...new Set(text.toUpperCase().match(/\b[A-Z][A-Z0-9_]{1,9}-\d{1,7}\b/g) ?? [])].slice(
+    0,
+    5,
+  );
+}
+
+/** How long a work request waits for its ticket. */
+const TICKET_WAIT_DAYS = 3;
+
+/** The newest work request in this conversation still waiting for a ticket, if any. */
+async function waitingTicketRequest(
+  db: Kysely<Database>,
+  orgId: string,
+  employeeId: string,
+  message: { id: string; conversation_key: string },
+) {
+  return withTenant(db, orgId, (trx) =>
+    trx
+      .selectFrom('conversations.ticket_requests')
+      .select(['id', 'requester', 'request'])
+      .where('employee_id', '=', employeeId)
+      .where('conversation_key', '=', message.conversation_key)
+      .where('status', '=', 'waiting')
+      .where('message_id', '<>', message.id)
+      .where('created_at', '>', new Date(Date.now() - TICKET_WAIT_DAYS * 86_400_000))
+      .orderBy('created_at', 'desc')
+      .executeTakeFirst(),
+  ).then((r) => r ?? null);
 }

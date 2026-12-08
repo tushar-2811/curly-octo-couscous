@@ -137,6 +137,11 @@ export interface TicketActionRequest {
   via: string;
   /** Repository names the message mentions, for ticket work. */
   repoHints?: string[];
+  /**
+   * Work asked for earlier in the conversation without a ticket: this message names the
+   * ticket for it.
+   */
+  earlierRequest?: { sender: string; text: string };
 }
 
 export interface TicketActionOutcome {
@@ -273,6 +278,9 @@ function planPrompt(
     `Tickets:\n${tickets}`,
     `People who can be mentioned:\n${candidates.map((c) => `- ${c.name} (${c.role})`).join('\n') || '- none'}`,
     thread ? `Earlier in this conversation (oldest first):\n<thread>\n${thread}\n</thread>` : '',
+    request.earlierRequest
+      ? `Earlier, ${request.earlierRequest.sender} asked you to do this work, and you asked for its ticket:\n<earlier_request>\n${request.earlierRequest.text.slice(0, 3000)}\n</earlier_request>\nThe message below names that ticket: do the work on it (take it, move it to in progress, and work when you can write code).`
+      : '',
     `${who} wrote:\n<message>\n${[request.message.subject, request.message.body].filter(Boolean).join('\n').slice(0, 4000)}\n</message>`,
   ]
     .filter(Boolean)
@@ -630,6 +638,9 @@ async function perform(
             messageId: request.message.id,
             issueKey: issue.key,
             request: [
+              ...(request.earlierRequest
+                ? [`${request.earlierRequest.sender} (the request): ${request.earlierRequest.text}`]
+                : []),
               ...request.thread.map((t) => `${t.sender}: ${t.text}`),
               `${ctx.requester} (the request): ${[request.message.subject, request.message.body].filter(Boolean).join('\n')}`,
             ].join('\n'),

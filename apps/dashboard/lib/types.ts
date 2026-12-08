@@ -237,6 +237,8 @@ export interface TicketWork {
   question: string | null;
   /** The session this one carries on from (after an answer). */
   continues: string | null;
+  /** Set for a revision: changes for review comments on its pull request. */
+  pull_request_id: string | null;
   base_branch: string | null;
   work_branch: string | null;
   pr_url: string | null;

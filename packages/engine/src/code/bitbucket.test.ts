@@ -112,4 +112,65 @@ describe('Bitbucket client', () => {
       },
     });
   });
+
+  it('reads pull request comments and state, and replies there', async () => {
+    const posted: { url: string; body: string }[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input).replace('https://api.bitbucket.org/2.0', '');
+      if (init?.method === 'POST') {
+        posted.push({ url, body: String(init.body) });
+        return json({ id: 99 });
+      }
+      if (url.startsWith('/repositories/acme/web/pullrequests/3?'))
+        return json({ state: 'DECLINED' });
+      if (url.startsWith('/repositories/acme/web/pullrequests/4/comments'))
+        return json({
+          values: [
+            {
+              id: 12,
+              content: { raw: 'Rename this' },
+              user: { account_id: 'acc-raj', display_name: 'Raj' },
+              inline: { path: 'src/a.tsx', to: 7 },
+              created_on: '2026-12-07T10:05:00Z',
+            },
+            { id: 11, content: { raw: 'gone' }, deleted: true, created_on: '2026-12-07T10:04:00Z' },
+            {
+              id: 10,
+              content: { raw: 'draft' },
+              pending: true,
+              created_on: '2026-12-07T10:03:00Z',
+            },
+            {
+              id: 9,
+              content: { raw: 'Looks off' },
+              user: { display_name: 'Mia' },
+              created_on: '2026-12-07T10:01:00Z',
+            },
+            { id: 8, content: { raw: 'old' }, created_on: '2026-12-07T09:00:00Z' },
+          ],
+        });
+      return new Response('{}', { status: 404 });
+    };
+    const client = new BitbucketClient('nova@co.test', 'ATATT-token', { fetch: fetchImpl });
+    expect(await client.pullRequestState('acme', 'web', '3')).toBe('closed');
+    const comments = await client.pullRequestComments(
+      'acme',
+      'web',
+      '4',
+      new Date('2026-12-07T10:00:00Z'),
+    );
+    expect(comments.map((c) => [c.id, c.author, c.mention, c.path, c.line])).toEqual([
+      ['c9', 'Mia', '@Mia', null, null],
+      ['c12', 'Raj', '@{acc-raj}', 'src/a.tsx', 7],
+    ]);
+    await client.commentOnPullRequest('acme', 'web', '4', 'Done');
+    expect(posted).toEqual([
+      {
+        url: '/repositories/acme/web/pullrequests/4/comments',
+        body: '{"content":{"raw":"Done"}}',
+      },
+    ]);
+  });
 });

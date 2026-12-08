@@ -71,6 +71,12 @@ export const aiEnvSchema = z.object({
   /** Limits for each work container. */
   WORK_CPUS: z.coerce.number().min(0.5).max(16).default(2),
   WORK_MEMORY_MB: z.coerce.number().int().min(512).max(32768).default(4096),
+  /** How often open pull requests are checked for review comments. */
+  REVIEW_POLL_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
+  /** How long reviewers must be quiet before their comments are addressed. */
+  REVIEW_QUIET_MINUTES: z.coerce.number().min(0).max(120).default(2),
+  /** Most rounds of changes for review comments on one pull request. */
+  REVIEW_MAX_REVISIONS: z.coerce.number().int().min(0).max(20).default(5),
 });
 
 /**

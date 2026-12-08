@@ -88,7 +88,13 @@ export async function TicketWorkCard({ employeeId, name }: { employeeId: string;
                       on.
                     </p>
                   )}
-                  {w.continues && <p className="text-gray-600">Carrying on after an answer.</p>}
+                  {w.pull_request_id ? (
+                    <p className="text-gray-600">
+                      Changes for review comments on its pull request.
+                    </p>
+                  ) : (
+                    w.continues && <p className="text-gray-600">Carrying on after an answer.</p>
+                  )}
                   {w.status === 'failed' && w.error && (
                     <p role="alert" className="text-red-600">
                       Error: {w.error}

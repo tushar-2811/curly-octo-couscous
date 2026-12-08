@@ -584,9 +584,58 @@ export interface CodeSessionsTable {
   /** The session that carried on after the answer, and the one this carries on from. */
   continued_by: ColumnType<string | null, string | null | undefined, string | null>;
   continues: ColumnType<string | null, string | null | undefined, string | null>;
+  /** A revision: the pull request whose review comments this session addresses. */
+  pull_request_id: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
+
+/** A pull request an AI employee opened, watched for review comments while open. */
+export interface PullRequestsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  /** The session that opened it, and the message that asked for the work. */
+  session_id: string;
+  message_id: string;
+  host: string;
+  repo: string;
+  /** The number (GitHub) or id (Bitbucket) in its repository. */
+  number: string;
+  url: string;
+  issue_key: string | null;
+  branch: string;
+  base_branch: string;
+  state: Generated<PullRequestState>;
+  /** Comments up to here were read; ids of those already handled. */
+  seen_until: Generated<Date>;
+  seen_ids: ColumnType<string[], string | undefined, string>;
+  /** Revision sessions started for it. */
+  revisions: Generated<number>;
+  checked_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  error: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+/** Work asked for without a ticket: waiting for someone to name the ticket. */
+export interface TicketRequestsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  message_id: string;
+  conversation_key: string;
+  requester: string;
+  request: string;
+  status: Generated<'waiting' | 'started'>;
+  issue_key: ColumnType<string | null, string | null | undefined, string | null>;
+  started_by: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export type PullRequestState = 'open' | 'merged' | 'closed';
+export type PullRequestRow = Selectable<PullRequestsTable>;
 
 /** waiting: asked a question; resumed: answered, and continued in another session. */
 export type CodeSessionStatus = 'queued' | 'running' | 'waiting' | 'resumed' | 'done' | 'failed';
@@ -619,6 +668,8 @@ export interface Database {
   'workforce.employee_tools': EmployeeToolsTable;
   'workforce.repo_setups': RepoSetupsTable;
   'conversations.code_sessions': CodeSessionsTable;
+  'conversations.pull_requests': PullRequestsTable;
+  'conversations.ticket_requests': TicketRequestsTable;
   'conversations.ticket_actions': TicketActionsTable;
   'conversations.ticket_cursors': TicketCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;

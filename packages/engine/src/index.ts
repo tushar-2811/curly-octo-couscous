@@ -190,6 +190,8 @@ export {
   type CodeHostErrorCode,
   type NewPullRequest,
   type PullRequest,
+  type PullRequestComment,
+  type PullRequestState,
   type RepoAccess,
 } from './code/types';
 export { BitbucketClient, BITBUCKET_GIT_USER, BITBUCKET_SCOPES } from './code/bitbucket';
@@ -202,6 +204,7 @@ export {
   type CodeAgent,
   type CodeAnswer,
   type CodeQuestion,
+  type McpServerCommand,
   type WorkSetup,
   type WorkThread,
   type WorkTurn,
@@ -236,6 +239,27 @@ export {
   type WorkDeps,
   type WorkOutcome,
 } from './code/work';
+export {
+  checkPullRequest,
+  isOwnReply,
+  openPullRequests,
+  replySignature,
+  type ReviewCheck,
+  type ReviewDeps,
+} from './code/reviews';
+// Figma: the designs frontend AI employees build from.
+export {
+  FigmaClient,
+  FigmaError,
+  figmaLinks,
+  frameSpec,
+  type DesignFrame,
+  type DesignReader,
+  type FigmaAccount,
+  type FigmaLink,
+} from './design/figma';
+export { figmaAccountFor } from './design/for-work';
+export { callFigmaTool, FIGMA_TOOL, serveFigmaMcp } from './design/mcp-server';
 export type { WorkQueue } from './tickets/actions';
 export {
   detectStack,

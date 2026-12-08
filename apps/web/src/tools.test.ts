@@ -25,6 +25,10 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
   let accountOk = true;
   const verify: ToolDeps['verify'] = async ({ kind, settings, email, secret }) => {
     if (secret.startsWith('bad') || !accountOk) throw new TicketError('auth', 'refused', 401);
+    if (kind === 'figma') {
+      if (secret.startsWith('figd_bad')) throw new TicketError('auth', 'refused', 401);
+      return { account: { id: 'u1', name: 'Nova Designs', email: 'nova@figma.test' }, missing: [] };
+    }
     if (kind === 'git_host') {
       return {
         account:
@@ -69,6 +73,9 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
         ? { files: ['package.json'], packageJson: JSON.stringify({ dependencies: { next: '15' } }) }
         : { files: ['pubspec.yaml'], packageJson: null };
     },
+    pullRequestState: async () => 'open' as const,
+    pullRequestComments: async () => [],
+    commentOnPullRequest: async () => {},
   };
   const started: string[] = [];
   let app: FastifyInstance;
@@ -323,6 +330,30 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     expect(res.json().tool.account_name).toBe('nova-ai');
   });
 
+  it('connects Figma: on for the organization once, then its own token', async () => {
+    const before = await call(admin, 'POST', `/v1/employees/${employeeId}/tools/figma`, {
+      api_token: 'figd_1234567890abcdef',
+    });
+    expect(before.statusCode).toBe(409);
+    expect((await call(member, 'PUT', '/v1/integrations/figma', {})).statusCode).toBe(403);
+    const on = await call(admin, 'PUT', '/v1/integrations/figma', {});
+    expect(on.json().integration).toMatchObject({ kind: 'figma', site: 'www.figma.com' });
+    const refused = await call(admin, 'POST', `/v1/employees/${employeeId}/tools/figma`, {
+      api_token: 'figd_bad_1234567890',
+    });
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json().errors[0]).toMatchObject({ path: 'api_token' });
+    const res = await call(admin, 'POST', `/v1/employees/${employeeId}/tools/figma`, {
+      api_token: 'figd_1234567890abcdef',
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().tool).toMatchObject({
+      kind: 'figma',
+      account_name: 'Nova Designs',
+      answer_comments: false,
+    });
+  });
+
   it('lists the repositories its account can open, labelled, and sets up the chosen ones', async () => {
     // The GitHub account from the step before, in the Acme organization.
     const list = await call(admin, 'GET', `/v1/employees/${employeeId}/repos/available`);
@@ -500,8 +531,9 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
 
     const gone = await call(admin, 'DELETE', `/v1/employees/${employeeId}/tools/jira`);
     expect(gone.statusCode).toBe(204);
-    // Only GitHub is left.
+    // GitHub (and Figma, from before) are left.
     expect((await detail()).tools.connected.map((t: { kind: string }) => t.kind)).toEqual([
+      'figma',
       'git_host',
     ]);
     const left = await withTenant(db, orgId, (trx) =>

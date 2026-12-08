@@ -56,6 +56,38 @@ export interface CodeHostClient {
   listBranches(owner: string, repo: string, limit: number): Promise<string[]>;
   /** The names at the repository's root and its package.json and pubspec, without cloning. */
   rootFiles(owner: string, repo: string, branch: string): Promise<RootFiles>;
+  /** Whether a pull request is still open; null when it cannot be found. */
+  pullRequestState(owner: string, repo: string, id: string): Promise<PullRequestState | null>;
+  /**
+   * People's comments on a pull request made after `since`: general comments, comments on
+   * lines, and review summaries (bare approvals are left out). Oldest first.
+   */
+  pullRequestComments(
+    owner: string,
+    repo: string,
+    id: string,
+    since: Date,
+  ): Promise<PullRequestComment[]>;
+  /** Comment on a pull request (Markdown). */
+  commentOnPullRequest(owner: string, repo: string, id: string, body: string): Promise<void>;
+}
+
+export type PullRequestState = 'open' | 'merged' | 'closed';
+
+export interface PullRequestComment {
+  /** Unique within the pull request, across kinds of comment. */
+  id: string;
+  authorId: string;
+  author: string;
+  /** How to @mention the author in a comment on this host. */
+  mention: string;
+  body: string;
+  /** A comment on a line: the file and the line in the changed version. */
+  path: string | null;
+  line: number | null;
+  /** "changes_requested" for a review asking for changes. */
+  review: string | null;
+  createdAt: string;
 }
 
 export interface RepoInfo {

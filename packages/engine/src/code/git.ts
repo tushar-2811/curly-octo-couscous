@@ -106,6 +106,7 @@ const SECRET_LINES = [
   /\bsk-[A-Za-z0-9_-]{30,}/,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/,
   /\bAIza[0-9A-Za-z_-]{30,}/,
+  /\bfigd_[A-Za-z0-9_-]{20,}/,
 ];
 
 export const WORK_LIMITS = { files: 40, lines: 2000 };
@@ -197,6 +198,11 @@ export async function commitAndPush(
     branch: string;
     pushUrl: string;
     secrets: string[];
+    /**
+     * Replace the branch (default). A revision of an open pull request does not: someone may
+     * have pushed to it meanwhile, and their work is never overwritten.
+     */
+    force?: boolean;
   },
 ): Promise<string> {
   try {
@@ -220,7 +226,13 @@ export async function commitAndPush(
     await git(
       dir,
       home,
-      ['push', '--quiet', '--force', input.pushUrl, `HEAD:refs/heads/${input.branch}`],
+      [
+        'push',
+        '--quiet',
+        ...(input.force === false ? [] : ['--force']),
+        input.pushUrl,
+        `HEAD:refs/heads/${input.branch}`,
+      ],
       120_000,
     );
   } catch (err) {
@@ -256,6 +268,9 @@ export function pushHint(detail: string, host: string): string {
     return host === 'github'
       ? 'the GitHub token can read the repository but may not push to it: edit the token and set Repository permissions, Contents to "Read and write" (and Pull requests to "Read and write"); for a classic token, the repo scope'
       : 'the Bitbucket API token can read the repository but may not push to it: create one with the write:repository and write:pullrequest scopes, and give the account write access to the repository';
+  }
+  if (/\[rejected\]|non-fast-forward|fetch first/i.test(detail)) {
+    return 'someone pushed to the branch while I was working; I did not overwrite their commits';
   }
   if (/protected branch|pre-receive hook declined|GH006|GH013/i.test(detail)) {
     return 'the repository refused the branch (a branch protection or push rule)';

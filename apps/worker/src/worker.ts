@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { createDb } from '@aiw/db';
 import {
   chatSender,
+  codeHostFor,
   CodexAgent,
   DockerContainers,
   LocalSandbox,
@@ -18,7 +19,9 @@ import {
 import { findRoleTemplate } from '@aiw/workforce';
 import { SecretBox } from '@aiw/platform';
 import { GoogleRunner } from './google-runner';
+import { ReviewRunner } from './review-runner';
 import { TicketRunner } from './ticket-runner';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLogger, resolveLogFormat, startTelemetry, stopTelemetry } from '@aiw/logger';
 import { Client, Connection } from '@temporalio/client';
@@ -139,6 +142,16 @@ if (!chatSettings) {
   );
 }
 
+// The Figma MCP server Codex starts during ticket work, when the employee has Figma connected:
+// figma-mcp.js next to this file when built, or the TypeScript source through tsx in dev.
+const here = fileURLToPath(import.meta.url);
+const figmaServer = here.endsWith('.ts')
+  ? {
+      command: process.execPath,
+      args: ['--import', import.meta.resolve('tsx'), join(dirname(here), 'figma-mcp.ts')],
+    }
+  : { command: process.execPath, args: [join(dirname(here), 'figma-mcp.js')] };
+
 // Code questions: the employee's coding agent (Codex) in a temporary checkout.
 const code =
   config.CODE_AGENT === 'codex' && config.OPENAI_API_KEY && config.TOKEN_ENCRYPTION_KEY
@@ -150,6 +163,7 @@ const code =
         agent: new CodexAgent({
           apiKey: config.OPENAI_API_KEY,
           model: config.CODEX_MODEL || config.OPENAI_MODEL,
+          figmaServer,
         }),
         logger,
         perDay: config.CODE_SESSIONS_PER_DAY,
@@ -311,11 +325,34 @@ const ticketIntake = ticketDirectory
   : null;
 ticketIntake?.start();
 
+// Review comments on the pull requests AI employees opened (with ticket work on).
+const reviewWatcher =
+  work && config.REVIEW_MAX_REVISIONS > 0
+    ? new ReviewRunner({
+        db,
+        reviews: {
+          db,
+          secrets: work.secrets,
+          logger,
+          quietMs: config.REVIEW_QUIET_MINUTES * 60_000,
+          maxRevisions: config.REVIEW_MAX_REVISIONS,
+          codeHost: codeHostFor,
+        },
+        client,
+        taskQueue: config.TEMPORAL_TASK_QUEUE,
+        logger,
+        pollSeconds: config.REVIEW_POLL_SECONDS,
+      })
+    : null;
+if (work && !reviewWatcher) logger.warn('review comments are off (REVIEW_MAX_REVISIONS=0)');
+reviewWatcher?.start();
+
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     clearInterval(sweepTimer);
     void googleIntake?.stop();
     void ticketIntake?.stop();
+    void reviewWatcher?.stop();
     logger.info({ signal }, 'shutting down worker; finishing in-flight tasks');
     worker.shutdown();
   });

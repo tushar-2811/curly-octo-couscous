@@ -20,7 +20,8 @@ import type {
 import type { CodeAgent, WorkSetup, WorkTurn } from './agent';
 import type { ContainerRun, WorkContainers, WorkSession } from './container';
 import { LocalSandbox, type CheckoutRequest, type Sandbox } from './sandbox';
-import type { CodeHostClient, NewPullRequest } from './types';
+import { checkPullRequest, type ReviewDeps } from './reviews';
+import type { CodeHostClient, NewPullRequest, PullRequestComment, PullRequestState } from './types';
 import { queueTicketWork, resumeTicketWork, runTicketWork, type WorkDeps } from './work';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -79,6 +80,8 @@ class FakeContainers implements WorkContainers {
 class FakeAgent implements CodeAgent {
   readonly name = 'fake';
   prompts: string[] = [];
+  /** How each work thread was started. */
+  setups: WorkSetup[] = [];
   /** What each turn does in the checkout, and reports. */
   turn: (dir: string, n: number) => Partial<WorkTurn> = (dir) => {
     writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 2;\n');
@@ -88,6 +91,7 @@ class FakeAgent implements CodeAgent {
     throw new Error('not used');
   }
   startWork(setup: WorkSetup) {
+    this.setups.push(setup);
     return {
       run: async (prompt: string) => {
         this.prompts.push(prompt);
@@ -112,6 +116,7 @@ class FakeTracker implements TicketWriter {
   readonly site = 'x.atlassian.net';
   comments: { key: string; body: RichText }[] = [];
   moved: string[] = [];
+  description = 'Show a snapshot widget on the dashboard';
   allows = () => true;
   keysIn = () => [];
   search = async () => [];
@@ -135,7 +140,7 @@ class FakeTracker implements TicketWriter {
       labels: [],
       parent: null,
       sprint: null,
-      description: 'Show a snapshot widget on the dashboard',
+      description: this.description,
       comments: [],
     };
   }
@@ -171,11 +176,41 @@ class FakeHost implements CodeHostClient {
   listRepos = async () => [];
   listBranches = async () => [];
   rootFiles = async () => ({ files: [], packageJson: null });
+  nextPr = '7';
   async openPullRequest(_o: string, _r: string, pr: NewPullRequest) {
     this.opened.push(pr);
-    return { id: '7', url: 'https://bitbucket.org/htds/web/pull-requests/7' };
+    return { id: this.nextPr, url: `https://bitbucket.org/htds/web/pull-requests/${this.nextPr}` };
+  }
+  state: PullRequestState = 'open';
+  comments: PullRequestComment[] = [];
+  replies: string[] = [];
+  pullRequestState = async () => this.state;
+  async pullRequestComments(_o: string, _r: string, _id: string, since: Date) {
+    return this.comments.filter((c) => new Date(c.createdAt) > since);
+  }
+  async commentOnPullRequest(_o: string, _r: string, _id: string, body: string) {
+    this.replies.push(body);
+    this.comments.push(comment(`own${this.replies.length}`, body, new Date(), 'nova'));
   }
 }
+
+const comment = (
+  id: string,
+  body: string,
+  at: Date,
+  author = 'raj',
+  where: { path?: string; line?: number } = {},
+): PullRequestComment => ({
+  id,
+  authorId: author === 'nova' ? 'a' : `id-${author}`,
+  author,
+  mention: `@${author}`,
+  body,
+  path: where.path ?? null,
+  line: where.line ?? null,
+  review: null,
+  createdAt: at.toISOString(),
+});
 
 const text = (b: RichText) =>
   b.paragraphs
@@ -708,6 +743,173 @@ describe.skipIf(!url)('ticket work', () => {
         .where('repo', '=', 'web')
         .execute(),
     );
+  });
+
+  it('addresses review comments on its pull request, on the same branch, and replies there', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    host.nextPr = '50';
+    const { sessionId } = await queue('@Nova please do PF-1');
+    expect(await runTicketWork(deps(), { orgId: ctx.orgId, sessionId })).toMatchObject({
+      status: 'done',
+    });
+    const pr = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.pull_requests')
+        .selectAll()
+        .where('number', '=', '50')
+        .executeTakeFirstOrThrow(),
+    );
+    expect(pr).toMatchObject({ state: 'open', branch: 'feature/PF-1-nova', base_branch: 'stage' });
+    const opened = sh(bare, 'rev-parse', 'refs/heads/feature/PF-1-nova');
+
+    const reviews = (over: Partial<ReviewDeps> = {}): ReviewDeps => ({
+      db,
+      secrets,
+      logger: silent,
+      quietMs: 120_000,
+      maxRevisions: 3,
+      codeHost: () => host,
+      ...over,
+    });
+    const t0 = Date.now() + 1000;
+    const at = (s: number) => new Date(t0 + s * 1000);
+    host.comments = [
+      comment('l1', 'This should return 3', at(0), 'raj', { path: 'widget.ts', line: 1 }),
+      comment('c2', 'LGTM otherwise', at(5), 'mia'),
+      comment('c3', 'LGTM', at(6), 'mia'),
+    ];
+    const check = (s: number, over: Partial<ReviewDeps> = {}) =>
+      checkPullRequest(reviews(over), { orgId: ctx.orgId, pullRequestId: pr.id, now: at(s) });
+
+    // Reviewers may still be commenting: it waits for them to be quiet.
+    expect(await check(30)).toEqual({ action: 'none', why: 'reviewers still commenting' });
+    const queued = await check(300);
+    expect(queued).toMatchObject({ action: 'revise', comments: 2 });
+    if (queued.action !== 'revise') throw new Error('no revision');
+    // One revision at a time, and the same comments are never read twice.
+    host.comments.push(comment('c4', 'Also rename it please', at(310)));
+    expect(await check(600)).toEqual({ action: 'none', why: 'a revision is running' });
+
+    agent.turn = (dir) => {
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 3;\n');
+      return {
+        summary: '- `widget` now returns 3, as Raj asked',
+        done: true,
+        files: ['widget.ts'],
+      };
+    };
+    const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: queued.sessionId });
+    expect(out).toMatchObject({ status: 'done', prUrl: pr.url, notify: false });
+    expect(agent.prompts[1]).toContain('reviewers left comments');
+    expect(agent.prompts[1]).toContain('<comment author="raj" file="widget.ts" line="1">');
+    expect(agent.prompts[1]).not.toContain('\nLGTM\n');
+    // Pushed on top of the pull request's branch (not replacing it); no new pull request.
+    const head = sh(bare, 'rev-parse', 'refs/heads/feature/PF-1-nova');
+    expect(sh(bare, 'rev-parse', `${head}^`)).toBe(opened);
+    expect(sh(bare, 'log', '-1', '--format=%s', head)).toBe('PF-1: address review comments');
+    expect(sh(bare, 'show', `${head}:widget.ts`)).toBe('export const widget = () => 3;');
+    expect(host.opened).toHaveLength(1);
+    expect(host.replies[0]).toContain(
+      `I pushed ${head.slice(0, 7)} to address the review comments`,
+    );
+    expect(host.replies[0]).toContain('`widget` now returns 3');
+    expect(host.replies[0]).toMatch(/_Nova \(AI employee\)_$/);
+
+    // Its own reply is not a review comment; the comment made meanwhile is the next revision.
+    const next = await check(900);
+    expect(next).toMatchObject({ action: 'revise', comments: 1 });
+    if (next.action !== 'revise') throw new Error('no revision');
+    // Someone pushes to the branch while it works: their commit is never overwritten.
+    agent.turn = (dir) => {
+      const other = mkdtempSync(join(tmpdir(), 'aiw-wt-human-'));
+      sh(tmpdir(), 'clone', '--quiet', '--branch', 'feature/PF-1-nova', bare, other);
+      writeFileSync(join(other, 'notes.md'), 'by hand\n');
+      sh(other, 'add', '.');
+      sh(other, '-c', 'user.name=R', '-c', 'user.email=r@r', 'commit', '--quiet', '-m', 'by hand');
+      sh(other, 'push', '--quiet', 'origin', 'feature/PF-1-nova');
+      rmSync(other, { recursive: true, force: true });
+      writeFileSync(join(dir, 'widget.ts'), 'export const snapshot = () => 3;\n');
+      return { summary: '- Renamed it to `snapshot`', done: true, files: ['widget.ts'] };
+    };
+    const raced = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: next.sessionId });
+    expect(raced.status).toBe('failed');
+    expect(sh(bare, 'log', '-1', '--format=%s', 'refs/heads/feature/PF-1-nova')).toBe('by hand');
+    expect(host.replies.at(-1)).toContain('someone pushed to the branch while I was working');
+
+    // A limit of revisions per pull request: then it says so once and stops.
+    host.comments.push(comment('c5', 'One more thing: add a test', at(1200)));
+    expect(await check(1500, { maxRevisions: 2 })).toEqual({
+      action: 'none',
+      why: 'revision limit',
+    });
+    expect(host.replies.at(-1)).toContain('@raj I have made 2 rounds of changes');
+    expect(await check(1800, { maxRevisions: 2 })).toEqual({ action: 'none', why: 'nothing new' });
+
+    // Merged: no longer watched.
+    host.state = 'merged';
+    expect(await check(2000)).toEqual({ action: 'closed', state: 'merged' });
+    expect(await check(2100)).toEqual({ action: 'none', why: 'not open' });
+  });
+
+  it('gives the coding agent its own Figma account, and leaves the design to it', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    host.nextPr = '60';
+    // Without Figma connected: no Figma tool, and told to ask when a design is needed.
+    const before = await queue('@Nova please do PF-1');
+    await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: before.sessionId });
+    expect(agent.setups[0]!.figma).toBeUndefined();
+    expect(agent.prompts[0]).toContain('you have no Figma access');
+    expect(agent.prompts[0]).toContain('the product manager will answer');
+
+    // Nova's own Figma account.
+    await withTenant(db, ctx.orgId, async (trx) => {
+      const integration = await trx
+        .insertInto('workforce.integrations')
+        .values({
+          org_id: ctx.orgId,
+          kind: 'figma',
+          base_url: 'https://www.figma.com',
+          settings: '{}',
+          created_by: admin.id,
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      const ref = await storeSecret(trx, secrets, ctx.orgId, 'tool:figma', 'figd_token_123');
+      await trx
+        .insertInto('workforce.employee_tools')
+        .values({
+          org_id: ctx.orgId,
+          member_id: nova.id,
+          integration_id: integration.id,
+          kind: 'figma',
+          account_id: 'u1',
+          account_name: 'Nova Designs',
+          account_email: null,
+          credential_ref: ref,
+          last_verified_at: new Date(),
+          last_error: null,
+          created_by: admin.id,
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+        .execute();
+    });
+    agent = new FakeAgent();
+    const { sessionId } = await queue('@Nova please do PF-1 again');
+    expect((await runTicketWork(deps(), { orgId: ctx.orgId, sessionId })).status).toBe('done');
+    expect(agent.setups[0]!.figma).toEqual({ token: 'figd_token_123', account: 'Nova Designs' });
+    expect(agent.prompts[0]).toContain('you can read Figma with the figma_get_design tool');
+    expect(agent.prompts[0]).toContain('Decide yourself whether this work needs a design');
+    // The token is for the Figma server only: never in what the agent is told.
+    expect(agent.prompts[0]).not.toContain('figd_token_123');
   });
 
   it('stops at the daily limit', async () => {

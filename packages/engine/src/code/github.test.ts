@@ -161,4 +161,79 @@ describe('GitHub client', () => {
       message: expect.stringContaining('Contents and Pull requests'),
     });
   });
+
+  it('reads review comments on a pull request, and replies there', async () => {
+    const posted: { url: string; body: string }[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    const user = (login: string, id: number) => ({ login, id });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input).replace('https://api.github.com', '');
+      if (init?.method === 'POST') {
+        posted.push({ url, body: String(init.body) });
+        return json({ id: 1 });
+      }
+      if (url === '/repos/acme/web/pulls/9') return json({ state: 'closed', merged: true });
+      if (url === '/repos/acme/web/pulls/8') return json({ state: 'open', merged: false });
+      if (url.startsWith('/repos/acme/web/issues/8/comments'))
+        return json([
+          {
+            id: 1,
+            user: user('raj', 5),
+            body: 'Why a new file?',
+            created_at: '2026-12-07T10:02:00Z',
+          },
+          { id: 2, user: user('raj', 5), body: 'old', created_at: '2026-12-07T09:00:00Z' },
+        ]);
+      if (url.startsWith('/repos/acme/web/pulls/8/comments'))
+        return json([
+          {
+            id: 1,
+            user: user('mia', 6),
+            body: 'Use the shared hook',
+            path: 'src/a.tsx',
+            line: 12,
+            created_at: '2026-12-07T10:01:00Z',
+          },
+        ]);
+      if (url.startsWith('/repos/acme/web/pulls/8/reviews'))
+        return json([
+          {
+            id: 3,
+            user: user('mia', 6),
+            body: '',
+            state: 'APPROVED',
+            submitted_at: '2026-12-07T10:03:00Z',
+          },
+          {
+            id: 4,
+            user: user('mia', 6),
+            body: '',
+            state: 'CHANGES_REQUESTED',
+            submitted_at: '2026-12-07T10:04:00Z',
+          },
+          { id: 5, user: user('mia', 6), body: 'pending', state: 'PENDING' },
+        ]);
+      return new Response('{}', { status: 404 });
+    };
+    const client = new GitHubClient('ghp_ok', { fetch: fetchImpl });
+    expect(await client.pullRequestState('acme', 'web', '9')).toBe('merged');
+    expect(await client.pullRequestState('acme', 'web', '8')).toBe('open');
+    expect(await client.pullRequestState('acme', 'web', '404')).toBeNull();
+    const comments = await client.pullRequestComments(
+      'acme',
+      'web',
+      '8',
+      new Date('2026-12-07T10:00:00Z'),
+    );
+    // Oldest first, with ids unique across kinds; bare approvals and drafts left out.
+    expect(comments.map((c) => [c.id, c.author, c.path, c.line, c.review])).toEqual([
+      ['l1', 'mia', 'src/a.tsx', 12, null],
+      ['c1', 'raj', null, null, null],
+      ['r4', 'mia', null, null, 'changes_requested'],
+    ]);
+    expect(comments[0]!.mention).toBe('@mia');
+    await client.commentOnPullRequest('acme', 'web', '8', 'Done');
+    expect(posted).toEqual([{ url: '/repos/acme/web/issues/8/comments', body: '{"body":"Done"}' }]);
+  });
 });

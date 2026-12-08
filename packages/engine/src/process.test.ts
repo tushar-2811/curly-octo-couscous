@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LlmError, type StructuredLlm, type StructuredRequest } from './llm';
 import { listInbox, recordInbound, type InboundInput } from './messages';
 import { processMessage } from './process';
+import type { WorkQueue } from './tickets/actions';
 import type { Ticket, TicketReader } from './tickets/types';
 
 /** A fake ticket tracker named Jira. */
@@ -49,6 +50,8 @@ class FakeLlm implements StructuredLlm {
     };
   }
 }
+
+const none = { ticket_keys: [], repos: [], people: [], urls: [] };
 
 const answer = (over: Record<string, unknown> = {}) => ({
   intent: 'question',
@@ -335,6 +338,122 @@ describe.skipIf(!url)('processing messages', () => {
     // In a shared space it mentions the sender; Mia is the sender here, already mentioned.
     expect(reply.body).toBe('Done, I took PF-77 and told @Mia.');
     expect(reply.mentions).toEqual([{ name: 'Mia', email: `mia@${domain}`, handles: {} }]);
+  });
+
+  it('asks for a ticket when asked to work without one, and starts the work once it is named', async () => {
+    const ticket = (key: string): Ticket => ({
+      key,
+      url: `https://example.atlassian.net/browse/${key}`,
+      type: 'Story',
+      summary: 'Dark mode toggle',
+      status: 'To Do',
+      statusCategory: 'To Do',
+      assignee: null,
+      reporter: { id: 'acc-mia', name: 'Mia' },
+      commenters: [],
+      priority: null,
+      created: null,
+      updated: null,
+      due: null,
+      labels: [],
+      parent: null,
+      sprint: null,
+      description: '',
+      comments: [],
+    });
+    const tickets = tracker({
+      getTicket: async (key) => (key === 'PF-9870' ? ticket(key) : null),
+    });
+    const ticketWriter = {
+      ...tickets,
+      me: async () => ({ id: 'acc-nova', name: 'Nova', email: null }),
+      recentlyUpdated: async () => [],
+      listComments: async () => [],
+      findUser: async () => null,
+      transitions: async () => [],
+      transition: async () => {},
+      comment: async () => ({ id: 'c' }),
+      assign: async () => {},
+    };
+    const queued: Parameters<WorkQueue>[0][] = [];
+    const work: WorkQueue = async (r) => {
+      queued.push(r);
+      return { sessionId: '00000000-0000-7000-8000-000000000001' };
+    };
+    const deps = { db, llm, tickets, ticketWriter, work, logger: silent };
+    const thread = `spaces/dark-${run}`;
+    const requests = async () =>
+      inOrg((trx) =>
+        trx
+          .selectFrom('conversations.ticket_requests')
+          .selectAll()
+          .where('employee_id', '=', nova.id)
+          .where('request', 'like', '%dark mode%')
+          .execute(),
+      );
+
+    // 1. Work without a ticket: it asks for one instead of acknowledging.
+    const asked = await receive({
+      source: 'google_chat',
+      spaceName: thread,
+      body: 'Nova, please build a dark mode toggle on the settings page',
+      mentions: [`nova@${domain}`],
+    });
+    llm.next.push(answer({ intent: 'work_request', needs: [], references: none }));
+    llm.replies.push({
+      reply: 'Happy to. Which Jira ticket is this?',
+      answered: 'yes',
+      used_sources: [],
+    });
+    let before = llm.requests.length;
+    const first = await processMessage(deps, ctx.orgId, asked.message.id);
+    expect(first.decision.action).toBe('reply');
+    expect(first.decision.reasons[0]).toMatch(/without a ticket: asking for the ticket/);
+    expect(llm.requests[before + 1]!.input).toContain('You work only from a Jira ticket');
+    expect(queued).toHaveLength(0);
+    expect(await requests()).toMatchObject([{ status: 'waiting', requester: 'Mia' }]);
+
+    // 2. A ticket that cannot be found: it says so, and keeps waiting.
+    const wrong = await receive({ source: 'google_chat', spaceName: thread, body: 'PF-1234' });
+    llm.next.push(answer({ intent: 'fyi', needs: [], references: none }));
+    llm.replies.push({ reply: 'I cannot find PF-1234.', answered: 'yes', used_sources: [] });
+    before = llm.requests.length;
+    const missing = await processMessage(deps, ctx.orgId, wrong.message.id);
+    expect(missing.decision.reasons[0]).toMatch(/Names the ticket \(PF-1234\)/);
+    expect(llm.requests.at(-1)!.input).toContain('could not find that ticket');
+    expect(queued).toHaveLength(0);
+    expect((await requests())[0]!.status).toBe('waiting');
+
+    // 3. The ticket, in any case and without mentioning Nova: the work starts on it.
+    const named = await receive({
+      source: 'google_chat',
+      spaceName: thread,
+      body: 'sorry, it is pf-9870',
+    });
+    llm.next.push(answer({ intent: 'fyi', needs: [], references: none }), {
+      act: true,
+      confidence: 0.9,
+      reason: 'The ticket for the dark mode work',
+      actions: [
+        { kind: 'assign_to_me', key: 'PF-9870', comment: '', mention: [], to_status: '' },
+        { kind: 'work', key: 'PF-9870', comment: '', mention: [], to_status: '' },
+      ],
+    });
+    llm.replies.push({ reply: 'Starting on PF-9870 now.', answered: 'yes', used_sources: [] });
+    before = llm.requests.length;
+    const started = await processMessage(deps, ctx.orgId, named.message.id);
+    expect(started.decision.action).toBe('reply');
+    const plan = llm.requests.find((r, i) => i >= before && r.name === 'ticket_actions')!;
+    expect(plan.input).toContain('<earlier_request>');
+    expect(plan.input).toContain('dark mode toggle on the settings page');
+    expect(queued).toMatchObject([{ issueKey: 'PF-9870' }]);
+    expect(queued[0]!.request).toContain(
+      'Mia (the request): Nova, please build a dark mode toggle',
+    );
+    expect(started.workIds).toEqual(['00000000-0000-7000-8000-000000000001']);
+    expect(await requests()).toMatchObject([
+      { status: 'started', issue_key: 'PF-9870', started_by: named.message.id },
+    ]);
   });
 
   it('answers a Jira comment about its own ticket, @mentioning the commenter', async () => {

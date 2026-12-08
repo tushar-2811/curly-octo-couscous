@@ -4,6 +4,8 @@ import {
   type CodeHostClient,
   type NewPullRequest,
   type PullRequest,
+  type PullRequestComment,
+  type PullRequestState,
   type RepoAccess,
   type RepoInfo,
   type RootFiles,
@@ -139,6 +141,63 @@ export class GitHubClient implements CodeHostClient {
     return { files, packageJson };
   }
 
+  async pullRequestState(
+    owner: string,
+    repo: string,
+    id: string,
+  ): Promise<PullRequestState | null> {
+    if (!NAME.test(repo) || !/^\d+$/.test(id)) return null;
+    const pr = await this.get<{ state?: string; merged?: boolean; merged_at?: string | null }>(
+      `${repoPath(owner, repo)}/pulls/${id}`,
+    );
+    if (!pr) return null;
+    if (pr.merged || pr.merged_at) return 'merged';
+    return pr.state === 'open' ? 'open' : 'closed';
+  }
+
+  async pullRequestComments(
+    owner: string,
+    repo: string,
+    id: string,
+    since: Date,
+  ): Promise<PullRequestComment[]> {
+    if (!NAME.test(repo) || !/^\d+$/.test(id)) return [];
+    const base = repoPath(owner, repo);
+    const after = encodeURIComponent(since.toISOString());
+    const [general, inline, reviews] = await Promise.all([
+      this.get<GitHubComment[]>(`${base}/issues/${id}/comments?since=${after}&per_page=100`),
+      this.get<GitHubComment[]>(`${base}/pulls/${id}/comments?since=${after}&per_page=100`),
+      this.get<GitHubReview[]>(`${base}/pulls/${id}/reviews?per_page=100`),
+    ]);
+    const out: PullRequestComment[] = [];
+    for (const c of general ?? []) out.push(fromComment(`c${c.id}`, c, null, null));
+    for (const c of inline ?? [])
+      out.push(fromComment(`l${c.id}`, c, c.path ?? null, c.line ?? c.original_line ?? null));
+    for (const r of reviews ?? []) {
+      const at = r.submitted_at ?? '';
+      if (!at || new Date(at) <= since || r.state === 'PENDING') continue;
+      // A bare approval or a review whose words are all on lines (listed above) adds nothing.
+      if (!r.body?.trim() && r.state !== 'CHANGES_REQUESTED') continue;
+      out.push({
+        ...fromComment(`r${r.id}`, { ...r, body: r.body ?? '', created_at: at }, null, null),
+        review: r.state === 'CHANGES_REQUESTED' ? 'changes_requested' : r.state.toLowerCase(),
+      });
+    }
+    return out
+      .filter((c) => new Date(c.createdAt) > since)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async commentOnPullRequest(owner: string, repo: string, id: string, body: string) {
+    if (!NAME.test(repo) || !/^\d+$/.test(id)) {
+      throw new CodeHostError('bad_request', 'Not a GitHub pull request');
+    }
+    const r = await this.get(`${repoPath(owner, repo)}/issues/${id}/comments`, {
+      body: body.slice(0, 60_000),
+    });
+    if (r === null) throw new CodeHostError('not_found', `GitHub has no pull request ${id}`);
+  }
+
   /** Null on 404 (missing, or not visible to this account). With a body, a POST. */
   private async get<T = unknown>(path: string, body?: unknown): Promise<T | null> {
     let res: Response;
@@ -211,4 +270,45 @@ export class GitHubClient implements CodeHostClient {
 interface GitHubPr {
   number: number;
   html_url: string;
+}
+
+interface GitHubComment {
+  id: number;
+  user?: { id?: number; login?: string } | null;
+  body?: string | null;
+  created_at: string;
+  path?: string;
+  line?: number | null;
+  original_line?: number | null;
+}
+
+interface GitHubReview {
+  id: number;
+  user?: { id?: number; login?: string } | null;
+  body?: string | null;
+  state: string;
+  submitted_at?: string;
+}
+
+const repoPath = (owner: string, repo: string) =>
+  `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+
+function fromComment(
+  id: string,
+  c: Pick<GitHubComment, 'user' | 'body' | 'created_at'>,
+  path: string | null,
+  line: number | null,
+): PullRequestComment {
+  const login = c.user?.login ?? 'someone';
+  return {
+    id,
+    authorId: String(c.user?.id ?? ''),
+    author: login,
+    mention: `@${login}`,
+    body: c.body ?? '',
+    path,
+    line,
+    review: null,
+    createdAt: c.created_at,
+  };
 }

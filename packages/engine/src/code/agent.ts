@@ -43,6 +43,17 @@ export interface WorkSetup {
   workdir: string;
   /** A private folder outside the checkout for the agent's own state. */
   home: string;
+  /**
+   * The employee's Figma account: the agent gets a Figma tool (an MCP server started with
+   * this token, given to that process only) and reads designs when it decides it needs them.
+   */
+  figma?: { token: string; account: string };
+}
+
+/** How to start the Figma MCP server (the worker's own entry point). */
+export interface McpServerCommand {
+  command: string;
+  args: string[];
 }
 
 export interface WorkThread {
@@ -167,6 +178,8 @@ export class CodexAgent implements CodeAgent {
       reasoningEffort?: 'low' | 'medium' | 'high';
       /** Path to the codex binary, for tests. */
       codexPath?: string;
+      /** Starts the Figma MCP server; absent: no Figma tool, even with an account. */
+      figmaServer?: McpServerCommand;
     },
   ) {}
 
@@ -229,6 +242,7 @@ export class CodexAgent implements CodeAgent {
   }
 
   startWork(setup: WorkSetup): WorkThread {
+    const figma = setup.figma && this.options.figmaServer ? setup.figma : null;
     const codex = new Codex({
       apiKey: this.options.apiKey,
       ...(this.options.codexPath ? { codexPathOverride: this.options.codexPath } : {}),
@@ -237,7 +251,25 @@ export class CodexAgent implements CodeAgent {
         HOME: setup.home,
         CODEX_HOME: setup.home,
         LANG: 'en_US.UTF-8',
+        // Forwarded to the Figma server only (env_vars below); never to commands it runs.
+        ...(figma ? { FIGMA_TOKEN: figma.token, FIGMA_ACCOUNT: figma.account } : {}),
       },
+      ...(figma
+        ? {
+            config: {
+              mcp_servers: {
+                figma: {
+                  command: this.options.figmaServer!.command,
+                  args: this.options.figmaServer!.args,
+                  env_vars: ['FIGMA_TOKEN', 'FIGMA_ACCOUNT'],
+                  startup_timeout_sec: 30,
+                  tool_timeout_sec: 120,
+                },
+              },
+              shell_environment_policy: { exclude: ['FIGMA_TOKEN', 'FIGMA_ACCOUNT'] },
+            },
+          }
+        : {}),
     });
     // It may write in the checkout only (its sandbox keeps .git read-only), with no network:
     // installing and running the project happen in a container, by our code.

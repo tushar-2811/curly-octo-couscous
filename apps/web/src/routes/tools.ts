@@ -39,7 +39,14 @@ const kindParam = z.object({ kind: z.enum(AVAILABLE_TOOLS as unknown as [string,
 const toolParams = kindParam.extend({ id: z.uuid('Not a valid id') });
 
 /** For people: "Jira", "GitHub". */
-const TOOL_NAMES: Record<string, string> = { jira: 'Jira', git_host: 'Bitbucket or GitHub' };
+const TOOL_NAMES: Record<string, string> = {
+  jira: 'Jira',
+  git_host: 'Bitbucket or GitHub',
+  figma: 'Figma',
+};
+
+/** Figma has one address and nothing to choose for the organization. */
+const FIGMA_URL = 'https://www.figma.com';
 const HOST_NAMES: Record<string, string> = { bitbucket: 'Bitbucket', github: 'GitHub' };
 const toolName = (kind: string, host?: string) =>
   (host && HOST_NAMES[host]) || TOOL_NAMES[kind] || kind;
@@ -150,7 +157,12 @@ function toolProblem(kind: string, err: unknown, log: FastifyBaseLogger, host?: 
   }
   if (code === 'not_found' || code === 'bad_request') {
     return new AppError(422, 'tool_not_found', `${name} was not found at this address`, undefined, {
-      errors: [{ path: kind === 'jira' ? 'base_url' : 'owner', message: 'Check the address' }],
+      errors: [
+        {
+          path: kind === 'jira' ? 'base_url' : kind === 'figma' ? 'api_token' : 'owner',
+          message: kind === 'figma' ? 'Check the token' : 'Check the address',
+        },
+      ],
     });
   }
   return new AppError(
@@ -177,6 +189,9 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
     const { member, ctx } = await requireMember(request, deps.db);
     const { kind } = kindParam.parse(request.params);
     const row = await withTenant(deps.db, ctx.orgId, async (trx) => {
+      if (kind === 'figma') {
+        return saveIntegration(trx, ctx, member, { kind, baseUrl: FIGMA_URL, settings: {} });
+      }
       if (kind !== 'git_host') {
         const body = ticketTrackerBody.parse(request.body);
         const baseUrl = normalizeSiteUrl(body.base_url);
@@ -403,6 +418,7 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
           'answer',
           'question',
           'continues',
+          'pull_request_id',
           'duration_ms',
           'input_tokens',
           'output_tokens',
