@@ -1,3 +1,4 @@
+import { FIGMA_TOOL } from '../design/mcp-server';
 import { Codex, type Usage } from '@openai/codex-sdk';
 import { z } from 'zod';
 
@@ -273,6 +274,10 @@ export class CodexAgent implements CodeAgent {
                   env_vars: ['FIGMA_TOKEN', 'FIGMA_ACCOUNT'],
                   startup_timeout_sec: 30,
                   tool_timeout_sec: 120,
+                  // No one is there to approve a tool call (approval policy "never"), so
+                  // Codex would refuse it: our one read-only Figma tool is approved up front.
+                  default_tools_approval_mode: 'approve',
+                  enabled_tools: [FIGMA_TOOL],
                 },
               },
               shell_environment_policy: { exclude: ['FIGMA_TOKEN', 'FIGMA_ACCOUNT'] },

@@ -1056,6 +1056,42 @@ describe.skipIf(!url)('ticket work', () => {
     }
   });
 
+  it('refuses new work while Docker is down, and says so', async () => {
+    const down = new FakeContainers();
+    down.available = async () => null as unknown as string;
+    const { message } = await withTenant(db, ctx.orgId, (trx) =>
+      recordInbound(trx, {
+        orgId: ctx.orgId,
+        employeeId: nova.id,
+        source: 'google_chat',
+        externalId: `w-${run}-docker-down`,
+        threadKey: null,
+        spaceName: 'spaces/eng',
+        spaceType: 'space',
+        senderEmail: `mia@${domain}`,
+        senderName: 'Mia Wong',
+        subject: null,
+        body: 'do PF-3',
+        mentions: [],
+        to: [],
+        cc: [],
+        sentAt: new Date(),
+      }),
+    );
+    const r = await queueTicketWork(deps({ containers: down }), {
+      orgId: ctx.orgId,
+      employeeId: nova.id,
+      messageId: message.id,
+      issueKey: 'PF-3',
+      request: 'do PF-3',
+      repoHints: [],
+    });
+    expect(r).toEqual({
+      reason:
+        'the place where you run code (Docker on the worker machine) is not running; an admin needs to start it, then ask again',
+    });
+  });
+
   it('stops at the daily limit', async () => {
     const { message } = await withTenant(db, ctx.orgId, (trx) =>
       recordInbound(trx, {

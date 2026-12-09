@@ -357,7 +357,7 @@ describe.skipIf(!url)('jira actions', () => {
       thread: [{ sender: 'Raj Kumar', text: 'PF-1 is the snapshot widget' }],
       repoHints: ['web'],
     });
-    expect(llm.requests.at(-1)!.input).toContain('Can you write code: yes.');
+    expect(llm.requests.at(-1)!.input).not.toContain('Can you write code');
     expect(writer.calls.map((c) => c.op)).toEqual(['transition']);
     expect(queued).toHaveLength(1);
     expect(queued[0]).toMatchObject({
@@ -375,19 +375,52 @@ describe.skipIf(!url)('jira actions', () => {
     expect(queued).toHaveLength(1);
   });
 
-  it('says why when it cannot write code', async () => {
+  it('says why when it cannot write code, and leaves the ticket as it was', async () => {
     writer = new FakeWriter();
     const message = await ask('@Nova please fix PF-1');
     llm.next.push({
       act: true,
       confidence: 0.9,
       reason: 'Asked to fix it',
-      actions: [step({ kind: 'work' })],
+      actions: [
+        step({ kind: 'assign_to_me' }),
+        step({ kind: 'transition', to_status: 'In Progress' }),
+        step({ kind: 'comment', comment: 'I have started on this.', mention: ['Raj Kumar'] }),
+        step({ kind: 'work' }),
+      ],
     });
     const none = await runTicketActions(deps(), request(message));
-    expect(llm.requests.at(-1)!.input).toContain('Can you write code: no.');
+    expect(llm.requests.at(-1)!.instructions).toContain('Never comment that you have started');
     expect(none.workIds).toEqual([]);
+    // Nothing on the ticket says the work started: not taken, not moved, no comment.
+    expect(writer.calls).toEqual([]);
+    expect(none.outcomes.map((o) => [o.kind, o.status])).toEqual([
+      ['work', 'skipped'],
+      ['assign', 'skipped'],
+      ['transition', 'skipped'],
+      ['comment', 'skipped'],
+    ]);
     expect(none.notes.join(' ')).toContain('do PF-1 (write the code) (you cannot write code yet');
+    expect(none.notes.join(' ')).toContain('You did NOT start the code for PF-1');
+
+    // Docker down: the queue says so, and the reason reaches the reply.
+    const message3 = await ask('@Nova please fix PF-1 now');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to fix it',
+      actions: [step({ kind: 'work' })],
+    });
+    const down = await runTicketActions(
+      deps({
+        work: async () => ({
+          reason:
+            'the place where you run code (Docker on the worker machine) is not running; an admin needs to start it, then ask again',
+        }),
+      }),
+      request(message3),
+    );
+    expect(down.notes.join(' ')).toContain('Docker on the worker machine) is not running');
     const message2 = await ask('@Nova please fix PF-1 again');
     llm.next.push({
       act: true,

@@ -26,6 +26,14 @@ const TOOLS = [
       required: ['url'],
       additionalProperties: false,
     },
+    // It only reads, from Figma alone: the agent's runtime may call it without asking.
+    annotations: {
+      title: 'Read a Figma design',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
 ];
 

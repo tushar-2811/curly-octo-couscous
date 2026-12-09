@@ -202,7 +202,8 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
   const evidence = evidenceVersion
     ? { image: config.EVIDENCE_IMAGE, playwright: evidenceVersion }
     : null;
-  if (docker) {
+  // On even when Docker is down now: each piece of work checks it, and says so if it is down.
+  {
     work = {
       db,
       secrets: code.secrets,
@@ -236,10 +237,11 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
       },
       'ticket work enabled: code changes checked in Docker containers',
     );
-  } else {
-    logger.error(
-      'ticket work is off: Docker is not running on this machine (start Docker Desktop, or set WORK_SANDBOX=off)',
-    );
+    if (!docker) {
+      logger.error(
+        'Docker is not running on this machine: ticket work and repository checks are refused until it is (start Docker Desktop, or set WORK_SANDBOX=off)',
+      );
+    }
   }
 } else {
   logger.warn('ticket work is off (WORK_SANDBOX, code questions or ticket trackers are off)');

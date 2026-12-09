@@ -203,6 +203,8 @@ describe('Figma', () => {
     });
     expect(out.some((m) => m.id === undefined)).toBe(false);
     expect(byId(2).tools.map((t) => t.name)).toEqual([FIGMA_TOOL]);
+    // Read only: the agent's runtime may call it without anyone approving.
+    expect(JSON.stringify(byId(2).tools[0])).toContain('"readOnlyHint":true');
     const design = byId(3);
     expect(design.isError).toBeUndefined();
     expect(design.content[0]!.text).toContain('Frame 1: "Settings" in "App"');

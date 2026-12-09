@@ -90,7 +90,8 @@ export type QueueResult = { sessionId: string } | { reason: string };
 
 /** Queue ticket work for a message. Called by the ticket action plan. */
 export async function queueTicketWork(
-  deps: Pick<WorkDeps, 'db' | 'secrets' | 'agent' | 'perDay' | 'logger'>,
+  deps: Pick<WorkDeps, 'db' | 'secrets' | 'agent' | 'perDay' | 'logger'> &
+    Partial<Pick<WorkDeps, 'containers'>>,
   input: {
     orgId: string;
     employeeId: string;
@@ -102,6 +103,17 @@ export async function queueTicketWork(
   },
 ): Promise<QueueResult> {
   if (!deps.agent.startWork) return { reason: 'your coding agent cannot change code' };
+  // Checked for each piece of work (Docker may start or stop while the worker runs).
+  if (deps.containers && !(await deps.containers.available())) {
+    deps.logger.error(
+      { key: input.issueKey },
+      'ticket work refused: Docker is not running on the worker machine',
+    );
+    return {
+      reason:
+        'the place where you run code (Docker on the worker machine) is not running; an admin needs to start it, then ask again',
+    };
+  }
   const account = await codeAccountFor(deps, input.orgId, input.employeeId);
   if (!account) return { reason: 'no code host account is connected' };
   const choice = chooseRepo(account, input.repoHints, input.request);
@@ -1045,7 +1057,7 @@ export async function runTicketWork(
       code === 'timeout'
         ? 'it took too long'
         : code === 'unavailable'
-          ? 'the container sandbox is not running'
+          ? 'the place where I run code (Docker on the worker machine) stopped running'
           : code === 'push_failed'
             ? pushHint(err instanceof Error ? err.message : '', session.host)
             : code === 'clone_failed'

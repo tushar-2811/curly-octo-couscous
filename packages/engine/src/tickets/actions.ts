@@ -34,11 +34,12 @@ const MAX_TICKETS = 3;
 const MAX_COMMENT = 2000;
 
 const KINDS = ['comment', 'transition', 'assign_to_me', 'work'] as const;
+// The work is queued first: when it cannot start, nothing on the ticket claims otherwise.
 const ORDER: Record<(typeof KINDS)[number], number> = {
-  assign_to_me: 0,
-  transition: 1,
-  comment: 2,
-  work: 3,
+  work: 0,
+  assign_to_me: 1,
+  transition: 2,
+  comment: 3,
 };
 
 const planSchema = z.object({
@@ -96,10 +97,10 @@ const PLAN_INSTRUCTIONS = `You are an AI employee deciding what to change in the
 - comment: add a comment to a ticket;
 - transition: move a ticket to one of the statuses listed for it;
 - assign_to_me: assign a ticket to yourself;
-- work: do the ticket yourself: write the code and open a pull request (only when "Can you write code" says yes).
+- work: do the ticket yourself: write the code and open a pull request.
 
 Rules:
-- Only change what the message asks for or clearly implies. "Can you pick up PF-1?" or "can you do / fix / build / implement PF-1?" means assign_to_me, move it to the in-progress status, and work (when you can write code; when you cannot, comment that you have started instead). Planned work comments on the ticket itself when it ends, so do not also comment. "Update PF-1 that the API is ready" means one comment. A question that only asks about a ticket means no change: act = false.
+- Only change what the message asks for or clearly implies. "Can you pick up PF-1?" or "can you do / fix / build / implement PF-1?" means assign_to_me, move it to the in-progress status, and work. Never comment that you have started or are working on something: if the work cannot start, the ticket is left as it was and the person is told why. Planned work comments on the ticket itself when it ends, so do not also comment. "Update PF-1 that the API is ready" means one comment. A question that only asks about a ticket means no change: act = false.
 - Only use tickets and statuses from the lists. Never invent keys or statuses.
 - Every comment must @mention at least one relevant person: put their names in "mention" (from "People who can be mentioned"), for example the assignee, the reporter, the person who asked, their manager or a product manager. Do not write the names or @ signs in the comment text; they are added in front of it.
 - Comments are short, professional and factual: what changed or what is needed, and why. No greetings or sign-offs; your name is added.
@@ -260,7 +261,6 @@ function planPrompt(
   request: TicketActionRequest,
   transitions: Map<string, TicketTransition[]>,
   candidates: Candidate[],
-  canWork: boolean,
 ): string {
   const tickets = request.tickets
     .map((t) => {
@@ -274,7 +274,6 @@ function planPrompt(
   const who = request.message.sender_name ?? request.message.sender_email ?? 'Someone';
   return [
     `You are ${request.employee.name}.`,
-    `Can you write code: ${canWork ? 'yes' : 'no'}.`,
     `Tickets:\n${tickets}`,
     `People who can be mentioned:\n${candidates.map((c) => `- ${c.name} (${c.role})`).join('\n') || '- none'}`,
     thread ? `Earlier in this conversation (oldest first):\n<thread>\n${thread}\n</thread>` : '',
@@ -416,7 +415,7 @@ export async function runTicketActions(
     call = await deps.llm.generate({
       name: 'ticket_actions',
       instructions: PLAN_INSTRUCTIONS,
-      input: planPrompt({ ...request, tickets }, transitions, candidates, Boolean(deps.work)),
+      input: planPrompt({ ...request, tickets }, transitions, candidates),
       schema: PLAN_JSON_SCHEMA,
       maxOutputTokens: 2000,
       effort: 'low',
@@ -479,6 +478,8 @@ export async function runTicketActions(
 
   const outcomes: TicketActionOutcome[] = [];
   const requester = request.message.sender_name ?? request.message.sender_email ?? 'a colleague';
+  /** Tickets whose work could not start: taking or moving them would say it had. */
+  const refused = new Set<string>();
   for (const [seq, step] of steps.entries()) {
     const ticket = tickets.find((t) => t.key === step.key)!;
     const kind: TicketActionOutcome['kind'] = step.kind === 'assign_to_me' ? 'assign' : step.kind;
@@ -503,17 +504,26 @@ export async function runTicketActions(
     if (!rowId) continue;
     let outcome: TicketActionOutcome;
     try {
-      outcome = await perform(deps, {
-        step,
-        kind,
-        ticket,
-        transitions,
-        candidates,
-        requester,
-        via: request.via,
-        request,
-        dryRun,
-      });
+      if (refused.has(step.key)) {
+        outcome = {
+          kind,
+          key: step.key,
+          status: 'skipped',
+          summary: summaryOf(kind, step.key, step.to_status),
+          reason: 'the work on it could not start',
+        };
+      } else
+        outcome = await perform(deps, {
+          step,
+          kind,
+          ticket,
+          transitions,
+          candidates,
+          requester,
+          via: request.via,
+          request,
+          dryRun,
+        });
     } catch (err) {
       const code = err instanceof TicketError ? err.code : 'unknown';
       log.error({ err, code, key: step.key, kind }, 'ticket change failed');
@@ -525,6 +535,7 @@ export async function runTicketActions(
         reason: `${tracker} refused it (${code})`,
       };
     }
+    if (kind === 'work' && outcome.status !== 'done') refused.add(step.key);
     outcomes.push(outcome);
     await withTenant(deps.db, request.orgId, async (trx) => {
       await trx
@@ -731,5 +742,12 @@ function notesFor(tracker: string, outcomes: TicketActionOutcome[], dryRun: bool
     );
   }
   if (notDone.length > 0) notes.push(`${tracker} changes not made: ${notDone.join('; ')}.`);
+  for (const o of outcomes) {
+    if (o.kind === 'work' && o.status !== 'done' && o.reason && !dryRun) {
+      notes.push(
+        `You did NOT start the code for ${o.key}: ${o.reason}. Say so plainly and give that reason; do not say you started, are working on it or will update them.`,
+      );
+    }
+  }
   return notes;
 }
