@@ -26,7 +26,12 @@ interface Ready {
 }
 
 /** On the ticket: the pull request is open. */
-export function prReadyComment(r: Ready & { pictures: boolean }): string {
+export function prReadyComment(
+  r: Ready & {
+    /** The dev evidence posted on the ticket, if any. */
+    evidence: 'screenshots' | 'report' | null;
+  },
+): string {
   const head = pick(r.seed, [
     `Pull request's up for review: ${r.url}`,
     `I've opened a pull request for this: ${r.url}`,
@@ -35,7 +40,11 @@ export function prReadyComment(r: Ready & { pictures: boolean }): string {
   const tail = [
     checksLine(r.checks),
     r.moved ? `I've moved the ticket to ${r.moved}.` : '',
-    r.pictures ? 'Screenshots are in the dev evidence comment.' : '',
+    r.evidence === 'screenshots'
+      ? 'Screenshots are in the dev evidence comment.'
+      : r.evidence === 'report'
+        ? 'The tests and API changes are in the dev evidence comment.'
+        : '',
   ]
     .filter(Boolean)
     .join(' ');

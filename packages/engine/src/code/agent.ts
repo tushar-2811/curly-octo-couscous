@@ -73,8 +73,20 @@ export interface WorkTurn {
   files: string[];
   /** App pages (paths like "/settings") where the change can be seen; empty: no screen. */
   pages?: string[];
+  /** Endpoints it added or changed, with examples from the tests (backend work). */
+  api?: ApiChange[];
   model: string | null;
   usage: { input: number; output: number } | null;
+}
+
+/** An endpoint a change adds or changes, for the dev evidence. */
+export interface ApiChange {
+  /** "POST /orders" or "query orders". */
+  endpoint: string;
+  change: string;
+  /** Copied from a test; empty when no test shows one. */
+  example_request: string;
+  example_response: string;
 }
 
 export class CodeAgentError extends Error {
@@ -125,12 +137,23 @@ const workSchema = z.object({
   question: z.string().max(1000),
   files: z.array(z.string().max(500)).max(60),
   pages: z.array(z.string().max(300)).max(10).default([]),
+  api: z
+    .array(
+      z.object({
+        endpoint: z.string().trim().min(1).max(200),
+        change: z.string().trim().max(500),
+        example_request: z.string().max(3000),
+        example_response: z.string().max(3000),
+      }),
+    )
+    .max(12)
+    .default([]),
 });
 
 const WORK_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['summary', 'done', 'question', 'files', 'pages'],
+  required: ['summary', 'done', 'question', 'files', 'pages', 'api'],
   properties: {
     summary: {
       type: 'string',
@@ -149,6 +172,28 @@ const WORK_JSON_SCHEMA = {
       items: { type: 'string' },
       description:
         'For a change people can see in the app: up to 4 URL paths of the running app (like "/settings" or "/orders?tab=open"; no domain) where a reviewer sees it. [] when no screen changes.',
+    },
+    api: {
+      type: 'array',
+      description:
+        'Endpoints the change adds or changes, with an example from a test when one shows it. [] when none.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['endpoint', 'change', 'example_request', 'example_response'],
+        properties: {
+          endpoint: { type: 'string', description: '"POST /orders" or "query orders".' },
+          change: { type: 'string', description: 'What changed, in a few plain words.' },
+          example_request: {
+            type: 'string',
+            description: 'A request copied from a test, trimmed; "" when no test shows one.',
+          },
+          example_response: {
+            type: 'string',
+            description: 'The response that test expects, trimmed; "" when none.',
+          },
+        },
+      },
     },
   },
 } as const;
@@ -334,6 +379,7 @@ export class CodexAgent implements CodeAgent {
             question: '',
             files: [...new Set(changed)],
             pages: [],
+            api: [],
             model,
             usage: usageOf(turn.usage),
           };

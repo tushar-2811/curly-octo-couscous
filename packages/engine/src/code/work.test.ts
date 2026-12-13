@@ -674,6 +674,65 @@ describe.skipIf(!url)('ticket work', () => {
     }
   });
 
+  it('works as a backend engineer: backend rules, and a test report as the dev evidence', async () => {
+    const setRole = (role: string) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('workforce.ai_profiles')
+          .set({ role_key: role })
+          .where('member_id', '=', nova.id)
+          .execute(),
+      );
+    await setRole('backend_engineer');
+    try {
+      containers = new FakeContainers();
+      agent = new FakeAgent();
+      tracker = new FakeTracker();
+      host = new FakeHost();
+      agent.turn = (dir) => {
+        writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 2;\n');
+        writeFileSync(join(dir, 'widget.test.ts'), "test('widget', () => {});\n");
+        return {
+          summary: '- Orders now accept a note',
+          done: true,
+          files: ['widget.ts', 'widget.test.ts'],
+          api: [
+            {
+              endpoint: 'POST /orders',
+              change: 'accepts a note',
+              example_request: '{ "note": "leave at the door" }',
+              example_response: '{ "id": 1, "note": "leave at the door" }',
+            },
+          ],
+        };
+      };
+      const { sessionId } = await queue('@Nova can you do PF-1?');
+      const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
+      expect(out.status).toBe('done');
+      // Backend rules, not a frontend's.
+      expect(agent.prompts[0]).toContain('Tests are the proof for a backend change');
+      expect(agent.prompts[0]).toContain('In api, list each HTTP endpoint');
+      expect(agent.prompts[0]).not.toContain('Designs:');
+      expect(agent.prompts[0]).toContain('Keep APIs backward compatible');
+      // The report on the ticket: checks, the test file, the API change with its example.
+      expect(tracker.evidence).toHaveLength(1);
+      const { wiki, pictures } = tracker.evidence[0]!;
+      expect(pictures).toEqual([]);
+      expect(wiki).toMatch(/^h3\. dev evidence/);
+      expect(wiki).toContain('*Checks:* {{lint}}, {{test}} passed.');
+      expect(wiki).toContain('* {{widget.test.ts}} (+1 -0)');
+      expect(wiki).toContain('* {{POST /orders}}: accepts a note');
+      expect(wiki).toContain(
+        '{code:title=Request (from the tests)}\n{ "note": "leave at the door" }',
+      );
+      expect(text(tracker.comments.at(-1)!.body)).toContain(
+        'The tests and API changes are in the dev evidence comment.',
+      );
+    } finally {
+      await setRole('frontend_engineer');
+    }
+  });
+
   it('sends a migration that could lose data back to the agent, and pushes the additive one', async () => {
     containers = new FakeContainers();
     agent = new FakeAgent();

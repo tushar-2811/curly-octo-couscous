@@ -99,6 +99,13 @@ export async function hireEmployee(
   requireAdmin(actor);
   const template = findRoleTemplate(input.roleKey);
   if (!template) throw new WorkforceError('unknown_template', 'Choose a role', 'role_key');
+  if (!template.available) {
+    throw new WorkforceError(
+      'role_unavailable',
+      `${template.name} isn't available yet. Choose another role.`,
+      'role_key',
+    );
+  }
   await checkUnit(trx, input.orgUnitId);
   const email = input.email?.trim().toLowerCase() || null;
   if (email) await checkCompanyEmail(trx, ctx, email);

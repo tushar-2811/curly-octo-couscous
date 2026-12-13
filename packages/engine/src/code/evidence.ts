@@ -447,3 +447,92 @@ export function evidenceComment(input: {
   lines.push(`_${input.employee} (AI employee)_`);
   return lines.join('\n\n');
 }
+
+/** A test file, by its name or folder. */
+export function isTestPath(path: string): boolean {
+  return /(^|\/)(__tests__|tests?|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$/i.test(path);
+}
+
+/**
+ * The "dev evidence" comment for backend work, in Jira's wiki markup: the checks that passed
+ * (with the test databases), the tests the change added or changed, its migrations, and the
+ * API changes with examples from the tests. No pictures: the tests are the proof.
+ */
+export function reportComment(input: {
+  employee: string;
+  prUrl: string;
+  commit: string | null;
+  revision: boolean;
+  /** Names of the checks that passed after the change. */
+  passed: string[];
+  /** Test databases the checks had ("Postgres 16"). */
+  services: string[];
+  /** Files the change touched, with lines added and removed. */
+  files: { path: string; added: number; removed: number }[];
+  /** Migration files it added or changed. */
+  migrations: string[];
+  api: {
+    endpoint: string;
+    change: string;
+    example_request: string;
+    example_response: string;
+  }[];
+}): string {
+  const code = (s: string) => `{{${s.replace(/[{}]/g, '').replace(/\n/g, ' ')}}}`;
+  const plain = (s: string) =>
+    s
+      .replace(/[{}[\]|!]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const block = (title: string, s: string) =>
+    `{code:title=${title}}\n${s.replace(/\{code/gi, '{ code').slice(0, 1500)}\n{code}`;
+  const what = input.revision ? 'the review changes' : 'this change';
+  const where = `[pull request|${input.prUrl}]${input.commit ? `, commit ${code(input.commit.slice(0, 7))}` : ''}`;
+  const lines = ['h3. dev evidence', `Here's what backs up ${what} (${where}).`];
+
+  const db =
+    input.services.length > 0
+      ? `, with a throwaway ${input.services.join(' and ')} for the tests`
+      : '';
+  lines.push(
+    input.passed.length > 0
+      ? `*Checks:* ${input.passed.map(code).join(', ')} passed${db}.`
+      : "*Checks:* this repository has no checks set up, so there's nothing automatic to show.",
+  );
+
+  const tests = input.files.filter((f) => isTestPath(f.path));
+  lines.push(
+    tests.length > 0
+      ? `*Tests added or changed*\n${tests
+          .slice(0, 15)
+          .map((f) => `* ${code(f.path)} (+${f.added} -${f.removed})`)
+          .join('\n')}`
+      : '*Tests:* _no test files changed in this pull request._',
+  );
+
+  if (input.migrations.length > 0) {
+    lines.push(
+      `*Migrations* (additive only: the migration guard checked them)\n${input.migrations
+        .slice(0, 10)
+        .map((m) => `* ${code(m)}`)
+        .join('\n')}`,
+    );
+  }
+
+  if (input.api.length > 0) {
+    const items = input.api.slice(0, 8).map((a) => {
+      const head = `* ${code(a.endpoint)}${a.change ? `: ${plain(a.change)}` : ''}`;
+      const examples = [
+        a.example_request.trim() ? block('Request (from the tests)', a.example_request.trim()) : '',
+        a.example_response.trim()
+          ? block('Response (from the tests)', a.example_response.trim())
+          : '',
+      ].filter(Boolean);
+      return [head, ...examples].join('\n');
+    });
+    lines.push(`*API changes*\n${items.join('\n')}`);
+  }
+
+  lines.push(`_${input.employee} (AI employee)_`);
+  return lines.join('\n\n');
+}

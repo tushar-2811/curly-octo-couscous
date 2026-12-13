@@ -9,11 +9,74 @@ import {
   evidencePages,
   playwrightVersionOf,
   previewCommand,
+  reportComment,
   scriptRunner,
   SHOOT_SCRIPT,
 } from './evidence';
 
 describe('dev evidence', () => {
+  it('reports backend work: checks, tests, migrations and API changes, safely', () => {
+    const wiki = reportComment({
+      employee: 'Vinay',
+      prUrl: 'https://github.com/o/api/pull/9',
+      commit: 'abcdef1234',
+      revision: false,
+      passed: ['lint', 'test', 'migration guard'],
+      services: ['Postgres 16'],
+      files: [
+        { path: 'src/orders.ts', added: 20, removed: 2 },
+        { path: 'src/orders.test.ts', added: 40, removed: 0 },
+        { path: 'test/e2e/orders.e2e.ts', added: 12, removed: 1 },
+      ],
+      migrations: ['migrations/0002_note.sql'],
+      api: [
+        {
+          endpoint: 'POST /orders',
+          change: 'accepts a [note|http://x]',
+          example_request: '{code}{ "note": "hi" }',
+          example_response: '',
+        },
+      ],
+    });
+    expect(wiki).toContain(
+      "Here's what backs up this change ([pull request|https://github.com/o/api/pull/9], commit {{abcdef1}}).",
+    );
+    expect(wiki).toContain(
+      '*Checks:* {{lint}}, {{test}}, {{migration guard}} passed, with a throwaway Postgres 16 for the tests.',
+    );
+    expect(wiki).toContain(
+      '* {{src/orders.test.ts}} (+40 -0)\n* {{test/e2e/orders.e2e.ts}} (+12 -1)',
+    );
+    expect(wiki).not.toContain('{{src/orders.ts}}');
+    expect(wiki).toContain('* {{migrations/0002_note.sql}}');
+    // Text from the agent cannot break the markup or add links.
+    expect(wiki).toContain('* {{POST /orders}}: accepts a notehttp://x');
+    expect(wiki).toContain(
+      '{code:title=Request (from the tests)}\n{ code}{ "note": "hi" }\n{code}',
+    );
+    expect(wiki).not.toContain('Response (from the tests)');
+    expect(wiki).toMatch(/_Vinay \(AI employee\)_$/);
+  });
+
+  it('says so when a backend change has no tests or checks', () => {
+    const wiki = reportComment({
+      employee: 'Vinay',
+      prUrl: 'https://github.com/o/api/pull/9',
+      commit: null,
+      revision: true,
+      passed: [],
+      services: [],
+      files: [{ path: 'src/orders.ts', added: 1, removed: 1 }],
+      migrations: [],
+      api: [],
+    });
+    expect(wiki).toContain("Here's what backs up the review changes");
+    expect(wiki).toContain('no checks set up');
+    expect(wiki).toContain('_no test files changed in this pull request._');
+    expect(wiki).not.toContain('Migrations');
+    expect(wiki).not.toContain('API changes');
+  });
+
   afterEach(() => vi.unstubAllGlobals());
 
   it('has a browser script that Node can run', () => {

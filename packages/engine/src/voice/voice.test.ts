@@ -20,8 +20,9 @@ function everyMessage(): string[] {
       seed,
     };
     out.push(
-      engineering.prReadyComment({ ...ready, pictures: true }),
-      engineering.prReadyComment({ ...ready, checks: [], moved: null, pictures: false }),
+      engineering.prReadyComment({ ...ready, evidence: 'screenshots' }),
+      engineering.prReadyComment({ ...ready, evidence: 'report' }),
+      engineering.prReadyComment({ ...ready, checks: [], moved: null, evidence: null }),
       engineering.prReadyUpdate(ready),
       engineering.revisionReply({ commit: 'abcdef123', summary: '- Renamed it', checks: [], seed }),
       engineering.revisionReply({ commit: null, summary: '- Kept it as is', checks: [], seed }),

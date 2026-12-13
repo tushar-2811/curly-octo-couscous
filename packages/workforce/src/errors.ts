@@ -14,6 +14,7 @@ export type WorkforceErrorCode =
   | 'last_admin'
   | 'invalid_state'
   | 'unknown_template'
+  | 'role_unavailable'
   | 'email_domain'
   | 'invalid_value';
 

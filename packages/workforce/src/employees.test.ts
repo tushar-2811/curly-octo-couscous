@@ -158,7 +158,7 @@ describe.skipIf(!url)('hiring AI employees', () => {
       await expect(
         hireEmployee(trx, ctx, admin, {
           displayName: 'Copy',
-          roleKey: 'qa_engineer',
+          roleKey: 'backend_engineer',
           title: null,
           orgUnitId: null,
           managerId: null,
@@ -178,7 +178,7 @@ describe.skipIf(!url)('hiring AI employees', () => {
       await expect(
         hireEmployee(trx, ctx, person, {
           displayName: 'Nope',
-          roleKey: 'qa_engineer',
+          roleKey: 'backend_engineer',
           title: null,
           orgUnitId: null,
           managerId: null,
@@ -186,9 +186,21 @@ describe.skipIf(!url)('hiring AI employees', () => {
         }),
       ).rejects.toMatchObject({ code: 'forbidden' });
 
+      // A role that is not built yet cannot be hired.
+      await expect(
+        hireEmployee(trx, ctx, admin, {
+          displayName: 'Quinn',
+          roleKey: 'qa_engineer',
+          title: null,
+          orgUnitId: null,
+          managerId: null,
+          instructions: '',
+        }),
+      ).rejects.toMatchObject({ code: 'role_unavailable', field: 'role_key' });
+
       const qa = await hireEmployee(trx, ctx, admin, {
         displayName: 'Quinn',
-        roleKey: 'qa_engineer',
+        roleKey: 'backend_engineer',
         title: 'Test lead',
         orgUnitId: null,
         managerId: null,

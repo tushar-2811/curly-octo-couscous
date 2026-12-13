@@ -97,6 +97,8 @@ export interface RoleTemplate {
   name: string;
   summary: string;
   default_title: string;
+  /** False: shown as coming soon, cannot be hired yet. */
+  available: boolean;
   base_instructions: string;
   capabilities: string[];
   integrations: { key: string; required: boolean }[];

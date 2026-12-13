@@ -94,9 +94,13 @@ Questions are one short, specific question.
 
 ## Adding a role
 
-1. Add the role template in `workforce/src/role-templates.ts` with `voice: { family, focus }`.
+1. Add the role template in `workforce/src/role-templates.ts` with `voice: { family, focus }`,
+   its specialty, and `available: false` until it is built (the hire form shows it as coming
+   soon and the API refuses it).
 2. Reuse an existing family, or add one to `ROLE_FAMILIES` (for example `design`).
-3. If the role has its own moments (a QA engineer's test report), add them next to
+3. Give it a kit in `engine/src/code/kits.ts`: its own prompt rules for the coding agent, and
+   its dev evidence (`screenshots` for a frontend, `report` for a backend).
+4. If the role has its own moments (a QA engineer's test report), add them next to
    `voice/engineering.ts`, with the same shape and a test.
 
 ## Guarded by tests

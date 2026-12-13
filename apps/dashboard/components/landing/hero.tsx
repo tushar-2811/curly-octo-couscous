@@ -59,7 +59,7 @@ export function Hero({ signedIn }: { signedIn: boolean }) {
             |
           </span>
           <span className="hidden text-xs font-medium text-gray-600 sm:inline">
-            More roles on the way
+            New: Vinay, backend engineer
           </span>
         </div>
 

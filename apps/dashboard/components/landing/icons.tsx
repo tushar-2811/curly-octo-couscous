@@ -29,21 +29,9 @@ export function Logo({ dark = false }: { dark?: boolean }) {
               <stop offset="100%" stopColor="#34D399" />
             </linearGradient>
           </defs>
-          <path
-            d="M6.5 4.5v15"
-            stroke={dark ? '#000000' : '#FFFFFF'}
-            strokeWidth="2.3"
-            strokeLinecap="round"
-          />
-          <path
-            d="M17.5 4.5L9.5 12l8 7.5"
-            stroke="url(#brand-mark)"
-            strokeWidth="2.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <circle cx="17.5" cy="4.5" r="1.6" fill="#38BDF8" />
-          <circle cx="17.5" cy="19.5" r="1.6" fill="#34D399" />
+          {/* An "O": a ring, with a dot where it starts. */}
+          <circle cx="12" cy="12" r="7" stroke="url(#brand-mark)" strokeWidth="2.6" />
+          <circle cx="17" cy="7" r="1.9" fill={dark ? '#000000' : '#FFFFFF'} />
         </svg>
       </span>
       <span className={`text-lg font-bold tracking-tight ${dark ? 'text-white' : 'text-black'}`}>
