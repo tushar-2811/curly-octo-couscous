@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DockerContainers, findDocker } from './container';
+import { containerUser, DockerContainers, findDocker } from './container';
 
 /** Real containers: runs only where Docker is running (skipped otherwise). */
 const docker = findDocker();
@@ -18,6 +18,14 @@ try {
 } catch {
   running = false;
 }
+
+describe('the user project code runs as', () => {
+  it('is the worker’s own user on Linux, never root, and 1000 elsewhere', () => {
+    expect(containerUser('linux', { uid: 1001, gid: 127 })).toBe('1001:127');
+    expect(containerUser('linux', { uid: 0, gid: 0 })).toBe('1000:1000');
+    expect(containerUser('darwin', { uid: 501, gid: 20 })).toBe('1000:1000');
+  });
+});
 
 describe.skipIf(!running)('docker work containers', () => {
   const containers = new DockerContainers({ cpus: 1, memoryMb: 512 });
@@ -49,7 +57,7 @@ describe.skipIf(!running)('docker work containers', () => {
     const r = await run('node index.js && id -u && env');
     expect(r.ok).toBe(true);
     expect(r.output).toContain('hello from the project');
-    expect(r.output).toMatch(/^1000$/m);
+    expect(r.output).toMatch(new RegExp(`^${containerUser().split(':')[0]}$`, 'm'));
     expect(r.output).toContain('CI=true');
     expect(r.output).not.toContain('do-not-leak');
     expect(r.output).not.toMatch(/OPENAI|DATABASE_URL|TOKEN_ENCRYPTION/);

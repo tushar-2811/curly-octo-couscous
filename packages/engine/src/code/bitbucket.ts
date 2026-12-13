@@ -117,6 +117,19 @@ export class BitbucketClient implements CodeHostClient {
     return toPullRequest(created);
   }
 
+  async updatePullRequest(
+    workspace: string,
+    repo: string,
+    id: string,
+    pr: { title: string; description: string },
+  ): Promise<void> {
+    if (!/^\d+$/.test(id)) return;
+    await this.get(`${repoPath(workspace, repo)}/pullrequests/${id}`, {
+      method: 'PUT',
+      body: { title: pr.title.slice(0, 255), description: pr.description },
+    });
+  }
+
   async listRepos(workspace: string, limit: number): Promise<RepoInfo[]> {
     if (!SLUG.test(workspace)) return [];
     const out: RepoInfo[] = [];

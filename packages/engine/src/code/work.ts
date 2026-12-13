@@ -930,6 +930,24 @@ export async function runTicketWork(
           tried: summaries.join('\n'),
         });
       }
+      // Checks the change itself adds (a test script with its first tests, say): they run
+      // from now on and must pass. Not when the checks are set in the repository's settings.
+      if (!setup.overrides?.checks?.length) {
+        const now = await resolveBuild(checkout.dir, setup.overrides).catch((err: unknown) => {
+          log.warn({ err }, 'could not work out the checks after the change');
+          return null;
+        });
+        const added = (now?.checks ?? []).filter(
+          (c) => !build.checks.some((b) => b.name === c.name),
+        );
+        for (const c of added) {
+          build.checks.push(c);
+          required.add(c.name);
+        }
+        if (added.length > 0) {
+          log.info({ round: rounds, added: added.map((c) => c.command) }, 'the change adds checks');
+        }
+      }
       checks = await runChecks(required);
       // The migration guard: a migration that could lose data goes back like a failing check.
       const guard = await migrationRisks(checkout.dir, checkout.home, {
@@ -1164,23 +1182,35 @@ export async function runTicketWork(
       secrets: urls.secrets,
     });
     const host = prHost!;
+    const description = prDescription({
+      employee: employee.name,
+      requester,
+      ticket,
+      summary,
+      review,
+      checks,
+      broken,
+      build,
+      rounds,
+    });
+    const existing = await host.findPullRequest(account.owner, session.repo, branch);
+    if (existing) {
+      // The ticket's work done again (asked again with more detail): the branch now holds the
+      // new change, so the description says what it is now.
+      await host
+        .updatePullRequest?.(account.owner, session.repo, existing.id, { title, description })
+        .then(() => log.info({ pr: existing.url }, 'pull request description updated'))
+        .catch((err: unknown) =>
+          log.error({ err, pr: existing.url }, 'could not update the pull request description'),
+        );
+    }
     const pr =
-      (await host.findPullRequest(account.owner, session.repo, branch)) ??
+      existing ??
       (await host.openPullRequest(account.owner, session.repo, {
         title,
         source: branch,
         destination: base,
-        description: prDescription({
-          employee: employee.name,
-          requester,
-          ticket,
-          summary,
-          review,
-          checks,
-          broken,
-          build,
-          rounds,
-        }),
+        description,
       }));
     const duration = Math.round(performance.now() - started);
     await update({

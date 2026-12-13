@@ -1,0 +1,9 @@
+# Findings reviewed and known to be harmless. Each line is one finding's fingerprint
+# (commit:file:rule:line); anything new is still reported.
+# Made-up tokens in tests ("ghp_1234567890abcdef", "figd_1234567890abcdef", "ATATT-1234567890abcdef").
+253186d0c907a5712e91857feaedd14c698a2926:apps/web/src/tools.test.ts:generic-api-key:207
+8f3a1abbbaf2660324fff63bbdd6d060aa5b79b6:apps/web/src/tools.test.ts:generic-api-key:335
+8f3a1abbbaf2660324fff63bbdd6d060aa5b79b6:apps/web/src/tools.test.ts:generic-api-key:342
+8f3a1abbbaf2660324fff63bbdd6d060aa5b79b6:apps/web/src/tools.test.ts:generic-api-key:347
+f7fbadb2c5f782f7a2cf9908c8cc3f5b564fd83c:apps/web/src/tools.test.ts:generic-api-key:210
+f7fbadb2c5f782f7a2cf9908c8cc3f5b564fd83c:apps/web/src/tools.test.ts:generic-api-key:270

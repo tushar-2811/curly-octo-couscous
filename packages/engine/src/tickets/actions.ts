@@ -101,6 +101,9 @@ const PLAN_INSTRUCTIONS = `You are an AI employee deciding what to change in the
 
 Rules:
 - Only change what the message asks for or clearly implies. "Can you pick up PF-1?" or "can you do / fix / build / implement PF-1?" means assign_to_me, move it to the in-progress status, and work. Never comment that you have started or are working on something: if the work cannot start, the ticket is left as it was and the person is told why. Planned work comments on the ticket itself when it ends, so do not also comment. "Update PF-1 that the API is ready" means one comment. A question that only asks about a ticket means no change: act = false.
+- A ticket assigned to someone else does not stop you: when you are asked to do it, work on it. Take it (assign_to_me) unless they ask you to keep the assignee; then only move it and work.
+- Whether the work can start is checked after your plan (the repository, the code, the checks), and the person is told if it cannot. So never decide on your own that you cannot do it, and never comment that you cannot do something or why: plan the work.
+- A ticket that leaves details open is still work: plan it. You work out reasonable choices from the ticket and the code, and say what you chose in the pull request.
 - Only use tickets and statuses from the lists. Never invent keys or statuses.
 - Every comment must @mention at least one relevant person: put their names in "mention" (from "People who can be mentioned"), for example the assignee, the reporter, the person who asked, their manager or a product manager. Do not write the names or @ signs in the comment text; they are added in front of it.
 - Comments are short, professional and factual: what changed or what is needed, and why. No greetings or sign-offs; your name is added.
@@ -138,6 +141,8 @@ export interface TicketActionRequest {
   via: string;
   /** Repository names the message mentions, for ticket work. */
   repoHints?: string[];
+  /** The repositories the employee works in; filled in from its setup when absent. */
+  repos?: string[];
   /**
    * Work asked for earlier in the conversation without a ticket: this message names the
    * ticket for it.
@@ -272,8 +277,12 @@ function planPrompt(
     .join('\n');
   const thread = request.thread.map((t) => `- ${t.sender}: ${t.text}`).join('\n');
   const who = request.message.sender_name ?? request.message.sender_email ?? 'Someone';
+  const repos = request.repos ?? [];
   return [
     `You are ${request.employee.name}.`,
+    repos.length > 0
+      ? `You write code in these repositories (you have their code): ${repos.join(', ')}.`
+      : '',
     `Tickets:\n${tickets}`,
     `People who can be mentioned:\n${candidates.map((c) => `- ${c.name} (${c.role})`).join('\n') || '- none'}`,
     thread ? `Earlier in this conversation (oldest first):\n<thread>\n${thread}\n</thread>` : '',
@@ -405,8 +414,20 @@ export async function runTicketActions(
       }
     }),
   );
-  const candidates = await withTenant(deps.db, request.orgId, (trx) =>
-    candidatesFor(trx, { ...request, tickets }),
+  const [candidates, repos] = await withTenant(deps.db, request.orgId, (trx) =>
+    Promise.all([
+      candidatesFor(trx, { ...request, tickets }),
+      // Only when it can write code: the planner is told where.
+      deps.work
+        ? trx
+            .selectFrom('workforce.employee_repos')
+            .select('repo')
+            .where('member_id', '=', request.employee.id)
+            .orderBy('repo')
+            .execute()
+            .then((rows) => rows.map((r) => r.repo))
+        : Promise.resolve([] as string[]),
+    ]),
   );
 
   let plan: Plan;
@@ -415,7 +436,11 @@ export async function runTicketActions(
     call = await deps.llm.generate({
       name: 'ticket_actions',
       instructions: PLAN_INSTRUCTIONS,
-      input: planPrompt({ ...request, tickets }, transitions, candidates),
+      input: planPrompt(
+        { ...request, tickets, repos: request.repos ?? repos },
+        transitions,
+        candidates,
+      ),
       schema: PLAN_JSON_SCHEMA,
       maxOutputTokens: 2000,
       effort: 'low',
