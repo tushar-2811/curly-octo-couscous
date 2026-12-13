@@ -71,6 +71,13 @@ describe('working out the kind of project', () => {
     ).toBe('js_monorepo');
     expect(detectStack({ files: ['README.md'], packageJson: null }).key).toBe('unknown');
     expect(detectStack({ files: ['package.json'], packageJson: '{not json' }).key).toBe('node');
+    // A service on Node's own http module (TypeScript run with tsx): no framework to name.
+    expect(
+      detectStack({
+        files: ['package.json', 'src', 'tsconfig.json'],
+        packageJson: pkg({}, { devDependencies: { tsx: '4', typescript: '5' } }),
+      }),
+    ).toEqual({ key: 'node', label: 'Node.js project', family: 'backend' });
   });
 
   it('keeps an employee to its specialty', () => {
@@ -80,6 +87,9 @@ describe('working out the kind of project', () => {
         { key: 'node_backend', label: 'Node.js backend', family: 'backend' },
         backend,
       ),
+    ).toBeNull();
+    expect(
+      outsideSpecialty({ key: 'node', label: 'Node.js project', family: 'backend' }, backend),
     ).toBeNull();
     expect(outsideSpecialty({ key: 'go', label: 'Go', family: 'backend' }, backend)).toBe(
       "Go is outside this employee's specialty (Node.js backends)",

@@ -4,6 +4,7 @@ import { WorkforceError } from './errors';
 import { isUniqueViolation, requireAdmin } from './guards';
 import { transition } from './lifecycle';
 import { getOrganization } from './organizations';
+import { advanceOnboarding } from './tools';
 
 /**
  * Linking an AI employee's company Google account (Identity linking §4, flow B and D).
@@ -422,7 +423,8 @@ export async function disconnectIdentity(
 
 /**
  * The OnboardingWorkflow's first automatic step: a linked employee moves on to
- * connecting its tools. Safe to run twice.
+ * connecting its tools, and straight past it when they are already connected (an account
+ * linked again after its tools). Safe to run twice.
  */
 export async function continueOnboarding(
   trx: Tx,
@@ -430,9 +432,8 @@ export async function continueOnboarding(
   memberId: string,
 ): Promise<AiState> {
   const member = await loadAi(trx, memberId);
-  if (member.status !== 'identity_connected') return member.status as AiState;
-  const after = await transition(trx, ctx, member, 'integrations_pending', {
-    reason: 'identity_linked',
-  });
-  return after.status as AiState;
+  if (member.status === 'identity_connected') {
+    await transition(trx, ctx, member, 'integrations_pending', { reason: 'identity_linked' });
+  }
+  return advanceOnboarding(trx, ctx, memberId);
 }

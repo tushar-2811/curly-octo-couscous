@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { createDb, createMigrator, withTenant } from '@aiw/db';
+import { continueOnboarding } from '@aiw/workforce';
 import { TicketDirectory, TicketError, type TicketWriter } from '@aiw/engine';
 import { createLogger } from '@aiw/logger';
 import { SecretBox } from '@aiw/platform';
@@ -295,6 +296,19 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     });
     // The ticket tracker is unaffected by the code host.
     expect((await directory.forEmployee(orgId, employeeId))?.canAct).toBe(true);
+
+    // Its account linked again after the tools: onboarding goes straight past them.
+    await withTenant(db, orgId, (trx) =>
+      trx
+        .updateTable('workforce.members')
+        .set({ status: 'identity_connected' })
+        .where('id', '=', employeeId)
+        .execute(),
+    );
+    const system = { orgId, actorMemberId: null, requestId: null };
+    expect(await withTenant(db, orgId, (trx) => continueOnboarding(trx, system, employeeId))).toBe(
+      'permissions_configured',
+    );
   });
 
   it('can use GitHub instead, with a token alone', async () => {

@@ -125,7 +125,9 @@ export function detectStack(input: {
     return { key: 'mobile', label: 'Mobile app', family: 'mobile' };
   }
   if (pkg || files.has('package.json')) {
-    return { key: 'node', label: 'JavaScript project', family: 'other' };
+    // Node with no web framework and no known server package: most often a service written
+    // on Node's own http module, a worker or a script. The setup check on the branch decides.
+    return { key: 'node', label: 'Node.js project', family: 'backend' };
   }
   if (files.has('index.html'))
     return { key: 'static', label: 'Static website', family: 'web_frontend' };

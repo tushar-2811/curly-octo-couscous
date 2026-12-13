@@ -65,8 +65,12 @@ export const WEB_FRONTEND_STACKS = [
   'static',
 ];
 
-/** Node.js services and APIs: the backend engineer's first specialty (more languages later). */
-export const NODE_BACKEND_STACKS = ['node_backend'];
+/**
+ * Node.js services and APIs: the backend engineer's first specialty (more languages later).
+ * "node" is a Node project with no framework the stack check knows, e.g. a server on Node's
+ * own http module.
+ */
+export const NODE_BACKEND_STACKS = ['node_backend', 'node'];
 
 export const INTEGRATION_LABELS: Record<IntegrationKey, string> = {
   google_workspace: 'Google Workspace account',
