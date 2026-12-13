@@ -19,24 +19,27 @@ import {
  * guardrails keep them safe:
  * - only tickets named in the conversation (never ones found by a text search), only in
  *   allowed projects, only for requests from people in the organization;
- * - only three kinds of change: a comment, a status move the workflow offers, assigning the
- *   ticket to itself. Never deleting or editing what others wrote;
+ * - only four kinds of change: a comment, a status move the workflow offers, assigning the
+ *   ticket to itself, and doing the ticket (code/work.ts queues it, with its own guardrails).
+ *   Never deleting or editing what others wrote;
  * - the plan must be confident, or it asks instead; every comment @mentions the relevant
  *   people; a cap on changes per hour; each change recorded once, audited and confirmed in
  *   the reply. Test messages plan the same way but change nothing.
  */
 
-export const TICKET_ACTIONS_PROMPT_VERSION = 'ticket-actions-v1';
+export const TICKET_ACTIONS_PROMPT_VERSION = 'ticket-actions-v2';
 const CONFIDENCE_FLOOR = 0.7;
 const MAX_ACTIONS = 4;
 const MAX_TICKETS = 3;
 const MAX_COMMENT = 2000;
 
-const KINDS = ['comment', 'transition', 'assign_to_me'] as const;
+const KINDS = ['comment', 'transition', 'assign_to_me', 'work'] as const;
+// The work is queued first: when it cannot start, nothing on the ticket claims otherwise.
 const ORDER: Record<(typeof KINDS)[number], number> = {
-  assign_to_me: 0,
-  transition: 1,
-  comment: 2,
+  work: 0,
+  assign_to_me: 1,
+  transition: 2,
+  comment: 3,
 };
 
 const planSchema = z.object({
@@ -93,10 +96,11 @@ const PLAN_JSON_SCHEMA = {
 const PLAN_INSTRUCTIONS = `You are an AI employee deciding what to change in the ticket tracker for a colleague's message. You can only:
 - comment: add a comment to a ticket;
 - transition: move a ticket to one of the statuses listed for it;
-- assign_to_me: assign a ticket to yourself.
+- assign_to_me: assign a ticket to yourself;
+- work: do the ticket yourself: write the code and open a pull request.
 
 Rules:
-- Only change what the message asks for or clearly implies. "Can you pick up PF-1?" means assign_to_me, move it to the in-progress status, and comment that you have started. "Update PF-1 that the API is ready" means one comment. A question that only asks about a ticket means no change: act = false.
+- Only change what the message asks for or clearly implies. "Can you pick up PF-1?" or "can you do / fix / build / implement PF-1?" means assign_to_me, move it to the in-progress status, and work. Never comment that you have started or are working on something: if the work cannot start, the ticket is left as it was and the person is told why. Planned work comments on the ticket itself when it ends, so do not also comment. "Update PF-1 that the API is ready" means one comment. A question that only asks about a ticket means no change: act = false.
 - Only use tickets and statuses from the lists. Never invent keys or statuses.
 - Every comment must @mention at least one relevant person: put their names in "mention" (from "People who can be mentioned"), for example the assignee, the reporter, the person who asked, their manager or a product manager. Do not write the names or @ signs in the comment text; they are added in front of it.
 - Comments are short, professional and factual: what changed or what is needed, and why. No greetings or sign-offs; your name is added.
@@ -109,7 +113,19 @@ export interface TicketActionDeps {
   writer: TicketWriter;
   logger: Logger;
   perHour: number;
+  /** Doing tickets (writing the code): queues the work. Absent: it cannot write code. */
+  work?: WorkQueue | null;
 }
+
+/** Queues ticket work; the work itself runs later, on its own (code/work.ts). */
+export type WorkQueue = (input: {
+  orgId: string;
+  employeeId: string;
+  messageId: string;
+  issueKey: string;
+  request: string;
+  repoHints: string[];
+}) => Promise<{ sessionId: string } | { reason: string }>;
 
 export interface TicketActionRequest {
   orgId: string;
@@ -120,10 +136,17 @@ export interface TicketActionRequest {
   tickets: Ticket[];
   /** Where the request came from, for the comment's signature: "Google Chat". */
   via: string;
+  /** Repository names the message mentions, for ticket work. */
+  repoHints?: string[];
+  /**
+   * Work asked for earlier in the conversation without a ticket: this message names the
+   * ticket for it.
+   */
+  earlierRequest?: { sender: string; text: string };
 }
 
 export interface TicketActionOutcome {
-  kind: 'comment' | 'transition' | 'assign';
+  kind: 'comment' | 'transition' | 'assign' | 'work';
   key: string;
   status: 'done' | 'skipped' | 'failed';
   /** "commented on PF-1, mentioning Chirag Dubey" */
@@ -131,10 +154,14 @@ export interface TicketActionOutcome {
   /** Why it was not done (skipped or failed). Test messages skip without a reason. */
   reason?: string;
   url?: string;
+  /** Work: the queued session. */
+  sessionId?: string;
 }
 
 export interface TicketActionResult {
   outcomes: TicketActionOutcome[];
+  /** Ticket work queued by this message: each runs on its own. */
+  workIds: string[];
   /** For the reply model. */
   notes: string[];
   call: StructuredResult | null;
@@ -152,6 +179,9 @@ const lower = (s: string) => s.trim().toLowerCase();
 function summaryOf(kind: TicketActionOutcome['kind'], key: string, detail: string): string {
   if (kind === 'comment') return `commented on ${key}${detail ? `, mentioning ${detail}` : ''}`;
   if (kind === 'transition') return `moved ${key} to ${detail}`;
+  if (kind === 'work') {
+    return `started the work on ${key}${detail ? ` in ${detail}` : ''}: writing the code, then a pull request once the checks pass (you will post the link in this conversation)`;
+  }
   return `assigned ${key} to yourself`;
 }
 
@@ -247,6 +277,9 @@ function planPrompt(
     `Tickets:\n${tickets}`,
     `People who can be mentioned:\n${candidates.map((c) => `- ${c.name} (${c.role})`).join('\n') || '- none'}`,
     thread ? `Earlier in this conversation (oldest first):\n<thread>\n${thread}\n</thread>` : '',
+    request.earlierRequest
+      ? `Earlier, ${request.earlierRequest.sender} asked you to do this work, and you asked for its ticket:\n<earlier_request>\n${request.earlierRequest.text.slice(0, 3000)}\n</earlier_request>\nThe message below names that ticket: do the work on it (take it, move it to in progress, and work when you can write code).`
+      : '',
     `${who} wrote:\n<message>\n${[request.message.subject, request.message.body].filter(Boolean).join('\n').slice(0, 4000)}\n</message>`,
   ]
     .filter(Boolean)
@@ -298,7 +331,7 @@ export async function runTicketActions(
   const prior = await priorOutcomes(deps, request);
   if (prior.length > 0) {
     const outcomes: TicketActionOutcome[] = prior.map((r) => {
-      const result = (r.result ?? {}) as { summary?: string; reason?: string };
+      const result = (r.result ?? {}) as { summary?: string; reason?: string; session_id?: string };
       return {
         kind: r.kind,
         key: r.issue_key,
@@ -310,9 +343,15 @@ export async function runTicketActions(
           : result.reason
             ? { reason: result.reason }
             : {}),
+        ...(result.session_id ? { sessionId: result.session_id } : {}),
       };
     });
-    return { outcomes, notes: notesFor(tracker, outcomes, dryRun), call: null };
+    return {
+      outcomes,
+      workIds: workIdsOf(outcomes),
+      notes: notesFor(tracker, outcomes, dryRun),
+      call: null,
+    };
   }
 
   if (!request.message.sender_member_id) {
@@ -321,6 +360,7 @@ export async function runTicketActions(
       notes: [
         `${tracker} was not changed: only people in the organization can ask you to change tickets.`,
       ],
+      workIds: [],
       call: null,
     };
   }
@@ -329,6 +369,7 @@ export async function runTicketActions(
     return {
       outcomes: [],
       notes: [`${tracker} was not changed: no ticket you are allowed to change was named.`],
+      workIds: [],
       call: null,
     };
   }
@@ -348,6 +389,7 @@ export async function runTicketActions(
       notes: [
         `${tracker} was not changed: you reached your limit of ${deps.perHour} ticket changes an hour. Say so and ask them to try again later.`,
       ],
+      workIds: [],
       call: null,
     };
   }
@@ -390,6 +432,7 @@ export async function runTicketActions(
       notes: [
         `${tracker} was not changed: you could not work out the changes just now. Say so plainly.`,
       ],
+      workIds: [],
       call: null,
     };
   }
@@ -404,7 +447,7 @@ export async function runTicketActions(
     'ticket changes planned',
   );
   if (!plan.act || plan.actions.length === 0) {
-    return { outcomes: [], notes: [], call };
+    return { outcomes: [], workIds: [], notes: [], call };
   }
   if (plan.confidence < CONFIDENCE_FLOOR) {
     return {
@@ -412,6 +455,7 @@ export async function runTicketActions(
       notes: [
         `${tracker} was not changed: you were not sure what change was wanted (${plan.reason}). Ask one short question to confirm.`,
       ],
+      workIds: [],
       call,
     };
   }
@@ -420,6 +464,8 @@ export async function runTicketActions(
   const seen = new Set<string>();
   const steps = plan.actions
     .filter((a) => tickets.some((t) => t.key === a.key))
+    // One piece of ticket work per message.
+    .filter((a, i, all) => a.kind !== 'work' || all.findIndex((x) => x.kind === 'work') === i)
     .filter((a) => {
       const k = `${a.kind}:${a.key}`;
       if (seen.has(k)) return false;
@@ -432,9 +478,11 @@ export async function runTicketActions(
 
   const outcomes: TicketActionOutcome[] = [];
   const requester = request.message.sender_name ?? request.message.sender_email ?? 'a colleague';
+  /** Tickets whose work could not start: taking or moving them would say it had. */
+  const refused = new Set<string>();
   for (const [seq, step] of steps.entries()) {
     const ticket = tickets.find((t) => t.key === step.key)!;
-    const kind = step.kind === 'assign_to_me' ? 'assign' : step.kind;
+    const kind: TicketActionOutcome['kind'] = step.kind === 'assign_to_me' ? 'assign' : step.kind;
     const rowId = await withTenant(deps.db, request.orgId, async (trx) => {
       const row = await trx
         .insertInto('conversations.ticket_actions')
@@ -456,17 +504,26 @@ export async function runTicketActions(
     if (!rowId) continue;
     let outcome: TicketActionOutcome;
     try {
-      outcome = await perform(deps, {
-        step,
-        kind,
-        ticket,
-        transitions,
-        candidates,
-        requester,
-        via: request.via,
-        request,
-        dryRun,
-      });
+      if (refused.has(step.key)) {
+        outcome = {
+          kind,
+          key: step.key,
+          status: 'skipped',
+          summary: summaryOf(kind, step.key, step.to_status),
+          reason: 'the work on it could not start',
+        };
+      } else
+        outcome = await perform(deps, {
+          step,
+          kind,
+          ticket,
+          transitions,
+          candidates,
+          requester,
+          via: request.via,
+          request,
+          dryRun,
+        });
     } catch (err) {
       const code = err instanceof TicketError ? err.code : 'unknown';
       log.error({ err, code, key: step.key, kind }, 'ticket change failed');
@@ -478,6 +535,7 @@ export async function runTicketActions(
         reason: `${tracker} refused it (${code})`,
       };
     }
+    if (kind === 'work' && outcome.status !== 'done') refused.add(step.key);
     outcomes.push(outcome);
     await withTenant(deps.db, request.orgId, async (trx) => {
       await trx
@@ -488,6 +546,7 @@ export async function runTicketActions(
             summary: outcome.summary,
             ...(outcome.reason ? { reason: outcome.reason } : {}),
             ...(outcome.url ? { url: outcome.url } : {}),
+            ...(outcome.sessionId ? { session_id: outcome.sessionId } : {}),
           }),
           error: outcome.reason?.slice(0, 2000) ?? null,
           updated_at: new Date(),
@@ -499,7 +558,15 @@ export async function runTicketActions(
           trx,
           { orgId: request.orgId, actorMemberId: request.employee.id, requestId: null },
           {
-            action: `ticket.${kind === 'comment' ? 'commented' : kind === 'transition' ? 'moved' : 'assigned'}`,
+            action: `ticket.${
+              kind === 'comment'
+                ? 'commented'
+                : kind === 'transition'
+                  ? 'moved'
+                  : kind === 'work'
+                    ? 'work_started'
+                    : 'assigned'
+            }`,
             resourceType: 'member',
             resourceId: request.employee.id,
             details: {
@@ -514,8 +581,18 @@ export async function runTicketActions(
     });
     log.info({ key: step.key, kind, status: outcome.status, dry_run: dryRun }, outcome.summary);
   }
-  return { outcomes, notes: notesFor(tracker, outcomes, dryRun), call };
+  return {
+    outcomes,
+    workIds: workIdsOf(outcomes),
+    notes: notesFor(tracker, outcomes, dryRun),
+    call,
+  };
 }
+
+const workIdsOf = (outcomes: TicketActionOutcome[]) =>
+  outcomes
+    .filter((o) => o.kind === 'work' && o.status === 'done' && o.sessionId)
+    .map((o) => o.sessionId!);
 
 async function perform(
   deps: TicketActionDeps,
@@ -531,7 +608,7 @@ async function perform(
     dryRun: boolean;
   },
 ): Promise<TicketActionOutcome> {
-  const { step, kind, ticket: issue, dryRun } = ctx;
+  const { step, kind, ticket: issue, dryRun, request } = ctx;
   const done = (summary: string): TicketActionOutcome => ({
     kind,
     key: issue.key,
@@ -558,6 +635,30 @@ async function perform(
     if (!t) return skip(`its workflow has no such step from ${issue.status ?? 'its status'}`);
     if (!dryRun) await deps.writer.transition(issue.key, t.id);
     return done(summaryOf(kind, issue.key, t.to));
+  }
+
+  if (kind === 'work') {
+    if (!deps.work)
+      return skip('you cannot write code yet (no coding agent or code host is set up)');
+    const r =
+      request.message.source === 'simulated'
+        ? null
+        : await deps.work({
+            orgId: request.orgId,
+            employeeId: request.employee.id,
+            messageId: request.message.id,
+            issueKey: issue.key,
+            request: [
+              ...(request.earlierRequest
+                ? [`${request.earlierRequest.sender} (the request): ${request.earlierRequest.text}`]
+                : []),
+              ...request.thread.map((t) => `${t.sender}: ${t.text}`),
+              `${ctx.requester} (the request): ${[request.message.subject, request.message.body].filter(Boolean).join('\n')}`,
+            ].join('\n'),
+            repoHints: request.repoHints ?? [],
+          });
+    if (r && 'reason' in r) return skip(r.reason);
+    return { ...done(summaryOf(kind, issue.key, '')), ...(r ? { sessionId: r.sessionId } : {}) };
   }
 
   if (kind === 'assign') {
@@ -630,7 +731,8 @@ function notesFor(tracker: string, outcomes: TicketActionOutcome[], dryRun: bool
     t
       .replace(/^commented/, 'comment')
       .replace(/^moved/, 'move')
-      .replace(/^assigned/, 'assign');
+      .replace(/^assigned/, 'assign')
+      .replace(/^started the work on ([^\s:]+).*/, 'do $1 (write the code)');
   const notDone = outcomes.filter((o) => o.reason).map((o) => `${base(o.summary)} (${o.reason})`);
   const notes: string[] = [];
   if (done.length > 0) notes.push(`${tracker} changes you made just now: ${done.join('; ')}.`);
@@ -640,5 +742,12 @@ function notesFor(tracker: string, outcomes: TicketActionOutcome[], dryRun: bool
     );
   }
   if (notDone.length > 0) notes.push(`${tracker} changes not made: ${notDone.join('; ')}.`);
+  for (const o of outcomes) {
+    if (o.kind === 'work' && o.status !== 'done' && o.reason && !dryRun) {
+      notes.push(
+        `You did NOT start the code for ${o.key}: ${o.reason}. Say so plainly and give that reason; do not say you started, are working on it or will update them.`,
+      );
+    }
+  }
   return notes;
 }

@@ -26,3 +26,5 @@ export {
 } from './onboarding';
 export { messageWorkflow, type MessageInput, type MessageResult } from './message';
 export { factsWorkflow, type FactsInput } from './facts';
+export { ticketWorkWorkflow, type TicketWorkInput } from './work';
+export { repoSetupWorkflow, type RepoSetupInput } from './setup';

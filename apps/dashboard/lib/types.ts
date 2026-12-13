@@ -97,6 +97,10 @@ export interface RoleTemplate {
   name: string;
   summary: string;
   default_title: string;
+  /** False: shown as coming soon, cannot be hired yet. */
+  available: boolean;
+  /** Its dev evidence: screenshots need a preview and a test user; a report does not. */
+  evidence: 'screenshots' | 'report';
   base_instructions: string;
   capabilities: string[];
   integrations: { key: string; required: boolean }[];
@@ -172,6 +176,101 @@ export interface Integration {
   /** The branch read by default; null: each repository's main branch. */
   branch: string | null;
   updated_at: string;
+}
+
+export interface RepoBuild {
+  image?: string;
+  install?: string;
+  checks?: string[];
+  /** Serves the app for dev evidence screenshots. */
+  preview?: string;
+  /** The app's sign-in page for screenshots, e.g. "/login". */
+  previewLogin?: string;
+  /** Databases next to the checks; absent: worked out from the repository. */
+  services?: ServiceKind[];
+}
+
+/** A throwaway database the checks can get. */
+export type ServiceKind = 'postgres' | 'mysql' | 'redis' | 'mongo';
+
+export interface SetupFinding {
+  level: 'error' | 'warning' | 'info';
+  code: string;
+  message: string;
+  keys?: string[];
+}
+
+/** A repository an AI employee works in, and its setup check. */
+export interface RepoSetup {
+  id: string;
+  repo: string;
+  branch: string | null;
+  status: 'queued' | 'checking' | 'ready' | 'needs_setup' | 'unsupported' | 'failed';
+  stack: { key: string; label: string } | null;
+  overrides: RepoBuild;
+  build: {
+    image: string;
+    install: string | null;
+    checks: { name: string; command: string }[];
+    /** The test services the checks got, and where each was found. */
+    services?: { kind: ServiceKind; label: string; from: string | null }[];
+  } | null;
+  findings: SetupFinding[];
+  results: { name: string; command: string; ok: boolean; duration_ms: number; output?: string }[];
+  keys: {
+    name: string;
+    kind: 'env' | 'file';
+    use: 'install' | 'all' | 'preview';
+    updated_at: string;
+  }[];
+  error: string | null;
+  duration_ms: number | null;
+  checked_at: string | null;
+  updated_at: string;
+}
+
+/** Repositories the employee's code host account can open, for the picker. */
+export interface AvailableRepos {
+  host: string;
+  owner: string;
+  specialty: { label: string; stacks: string[] } | null;
+  truncated: boolean;
+  repos: {
+    name: string;
+    main_branch: string | null;
+    updated_at: string | null;
+    description: string | null;
+    stack: { key: string; label: string; family: string } | null;
+    outside_specialty: string | null;
+    selected: boolean;
+    branch: string | null;
+  }[];
+}
+
+/** One piece of ticket work: the code for a ticket, and its pull request. */
+export interface TicketWork {
+  id: string;
+  issue_key: string | null;
+  repo: string;
+  status: 'queued' | 'running' | 'waiting' | 'resumed' | 'done' | 'failed';
+  /** What it asked, while waiting for an answer. */
+  question: string | null;
+  /** The session this one carries on from (after an answer). */
+  continues: string | null;
+  /** Set for a revision: changes for review comments on its pull request. */
+  pull_request_id: string | null;
+  base_branch: string | null;
+  work_branch: string | null;
+  pr_url: string | null;
+  checks: { name: string; command: string; ok: boolean }[];
+  rounds: number;
+  error: string | null;
+  answer: string | null;
+  duration_ms: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
 /** An AI employee's own account on one of the organization's tools. */

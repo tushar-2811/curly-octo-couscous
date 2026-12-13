@@ -39,7 +39,7 @@ export {
 export { createModels, type ModelSettings } from './models';
 export { EngineError, processMessage, type EngineDeps, type ProcessResult } from './process';
 export {
-  ACK_TEXT,
+  ackText,
   ANSWER_JSON_SCHEMA,
   ANSWER_PROMPT_VERSION,
   answerPrompt,
@@ -188,6 +188,10 @@ export {
   type CodeHostAccount,
   type CodeHostClient,
   type CodeHostErrorCode,
+  type NewPullRequest,
+  type PullRequest,
+  type PullRequestComment,
+  type PullRequestState,
   type RepoAccess,
 } from './code/types';
 export { BitbucketClient, BITBUCKET_GIT_USER, BITBUCKET_SCOPES } from './code/bitbucket';
@@ -200,6 +204,10 @@ export {
   type CodeAgent,
   type CodeAnswer,
   type CodeQuestion,
+  type McpServerCommand,
+  type WorkSetup,
+  type WorkThread,
+  type WorkTurn,
 } from './code/agent';
 export { LocalSandbox, SandboxError, type Checkout, type Sandbox } from './code/sandbox';
 export {
@@ -210,3 +218,81 @@ export {
   type CodeAccount,
   type CodeDeps,
 } from './code/questions';
+export { resolveBuild, type ResolvedBuild } from './code/build';
+export {
+  ContainerError,
+  DockerContainers,
+  findDocker,
+  type ContainerResult,
+  type ContainerRun,
+  type RunningContainer,
+  type WorkContainers,
+  type WorkSession,
+} from './code/container';
+export { workBranchName, WORK_LIMITS } from './code/git';
+export {
+  codeHostFor,
+  queueTicketWork,
+  resumeTicketWork,
+  runTicketWork,
+  TICKET_WORK_PROMPT_VERSION,
+  type QueueResult,
+  type WorkDeps,
+  type WorkOutcome,
+} from './code/work';
+export {
+  checkPullRequest,
+  isOwnReply,
+  openPullRequests,
+  replySignature,
+  type ReviewCheck,
+  type ReviewDeps,
+} from './code/reviews';
+// Figma: the designs frontend AI employees build from.
+export {
+  FigmaClient,
+  FigmaError,
+  figmaLinks,
+  frameSpec,
+  type DesignFrame,
+  type DesignReader,
+  type FigmaAccount,
+  type FigmaLink,
+} from './design/figma';
+export { figmaAccountFor } from './design/for-work';
+export {
+  evidenceComment,
+  evidencePages,
+  playwrightVersionOf,
+  previewCommand,
+  takeScreenshots,
+  type EvidenceResult,
+  type EvidenceSettings,
+  type Screenshot,
+} from './code/evidence';
+export { callFigmaTool, FIGMA_TOOL, serveFigmaMcp } from './design/mcp-server';
+export type { WorkQueue } from './tickets/actions';
+export {
+  detectStack,
+  outsideSpecialty,
+  type Specialty,
+  type Stack,
+  type StackFamily,
+} from './code/stack';
+export {
+  checkRepoSetup,
+  installHint,
+  keysForStep,
+  repoSetupFor,
+  type SetupDeps,
+} from './code/setup';
+export type { RepoInfo, RootFiles } from './code/types';
+export {
+  engineering,
+  FILLER,
+  fillerIn,
+  HOUSE_VOICE,
+  personaBlock,
+  workGuidance,
+  type PersonaInput,
+} from './voice';

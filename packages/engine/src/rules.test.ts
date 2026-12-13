@@ -152,9 +152,21 @@ describe('decision rules', () => {
     expect(code.reasons[1]).toMatch(/coding agent/);
   });
 
-  it('acknowledges work, remembers FYIs, clarifies guesses', () => {
+  it('asks for the ticket for work, remembers FYIs, clarifies guesses', () => {
     const mention = facts({ explicitly_mentioned: true });
-    expect(decide(mention, cls({ intent: 'work_request' })).action).toBe('acknowledge');
+    expect(decide(mention, cls({ intent: 'work_request' }))).toMatchObject({
+      action: 'reply',
+      askForTicket: true,
+    });
+    const named = decide(
+      mention,
+      cls({
+        intent: 'work_request',
+        references: { ticket_keys: ['PF-1'], repos: [], people: [], urls: [] },
+      }),
+    );
+    expect(named).toMatchObject({ actOnTickets: true });
+    expect(named.askForTicket).toBeUndefined();
     expect(decide(mention, cls({ intent: 'fyi' })).action).toBe('remember');
     expect(decide(mention, cls({ intent: 'social' })).action).toBe('reply');
     expect(decide(mention, cls({ confidence: 0.3 })).reasons[0]).toMatch(/clarify/);

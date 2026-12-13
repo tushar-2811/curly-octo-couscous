@@ -4,7 +4,16 @@
  * backoff; after the last attempt the message stays "needs review" and the sweep may
  * start it again later (apps/worker/src/sweep.ts).
  */
-import { ActivityFailure, ApplicationFailure, log, proxyActivities } from '@temporalio/workflow';
+import {
+  ActivityFailure,
+  ApplicationFailure,
+  log,
+  ParentClosePolicy,
+  proxyActivities,
+  startChild,
+} from '@temporalio/workflow';
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/common';
+import { ticketWorkWorkflow, ticketWorkWorkflowId } from './work';
 import type { Activities, MessageOutcome } from '../activities';
 
 const { sendReplies } = proxyActivities<Activities>({
@@ -46,6 +55,19 @@ export async function messageWorkflow(input: MessageInput): Promise<MessageResul
     if (outcome.replies > 0) {
       const sent = await sendReplies(input);
       log.info('replies sent', { message_id: input.messageId, ...sent });
+    }
+    // Ticket work it queued runs on its own: this conversation is answered already.
+    for (const sessionId of outcome.workIds ?? []) {
+      try {
+        await startChild(ticketWorkWorkflow, {
+          workflowId: ticketWorkWorkflowId(sessionId),
+          args: [{ orgId: input.orgId, sessionId }],
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+        });
+        log.info('ticket work started', { message_id: input.messageId, session_id: sessionId });
+      } catch (err) {
+        if (!(err instanceof WorkflowExecutionAlreadyStartedError)) throw err;
+      }
     }
     return outcome;
   } catch (err) {

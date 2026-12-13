@@ -4,7 +4,13 @@ import { createLogger } from '@aiw/logger';
 import { SecretBox, storeSecret, type ActorContext } from '@aiw/platform';
 import { hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eventMessageNames, handleChatEvent, type ChatDeps } from './chat';
+import {
+  ensureChatSubscription,
+  eventMessageNames,
+  handleChatEvent,
+  NOT_JOINED,
+  type ChatDeps,
+} from './chat';
 import { sendQueuedReplies } from '../channels/delivery';
 import { chatSender } from './chat';
 import { GoogleApiError } from './errors';
@@ -65,8 +71,29 @@ class FakeGoogle {
       const m = this.messages.get(name);
       return m ? json(200, m) : json(404, { error: { message: 'not found' } });
     }
+    if (url.includes('chat.googleapis.com/v1/spaces/DM1/messages/')) {
+      const name = url.split('/v1/')[1]!;
+      const m = this.messages.get(name);
+      return m ? json(200, m) : json(404, { error: { message: 'not found' } });
+    }
+    // A new account's first direct message: Chat will not show the space itself...
+    if (url.endsWith('chat.googleapis.com/v1/spaces/DM1')) {
+      return json(403, { error: { status: 'PERMISSION_DENIED', message: 'Permission denied' } });
+    }
+    // ...but lists it.
+    if (url.includes('chat.googleapis.com/v1/spaces?')) {
+      return json(200, { spaces: [{ name: 'spaces/DM1', spaceType: 'DIRECT_MESSAGE' }] });
+    }
     if (url.endsWith('chat.googleapis.com/v1/spaces/S1')) {
       return json(200, { name: 'spaces/S1', displayName: 'Release', spaceType: 'SPACE' });
+    }
+    // The employee's chat subscription: live, far from expiring.
+    if (url.includes('workspaceevents.googleapis.com/v1/subscriptions/') && method === 'GET') {
+      return json(200, {
+        name: url.split('/v1/')[1],
+        state: 'ACTIVE',
+        expireTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+      });
     }
     if (url.includes('people.googleapis.com/v1/people/111')) {
       return json(200, {
@@ -272,6 +299,35 @@ describe.skipIf(!url)('google chat', () => {
     expect(stored).toEqual({ sender_email: 'raj@co.test', sender_name: 'Raj Kumar' });
   });
 
+  it('reads a direct message whose space Chat will not show, from the space list', async () => {
+    fake.messages.set('spaces/DM1/messages/1', {
+      name: 'spaces/DM1/messages/1',
+      text: 'hey Vinay',
+      createTime: '2026-12-13T18:55:37Z',
+      sender: { name: 'users/222', type: 'HUMAN', displayName: 'Raj', email: 'raj@co.test' },
+      space: { name: 'spaces/DM1' },
+    });
+    const r = await handleChatEvent(deps, event('spaces/DM1/messages/1'), async () => `999${run}`);
+    expect(r.messageIds).toHaveLength(1);
+    const stored = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.inbound_messages')
+        .select(['space_name', 'space_type', 'body'])
+        .where('id', '=', r.messageIds[0]!)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(stored).toEqual({ space_name: 'spaces/DM1', space_type: 'direct', body: 'hey Vinay' });
+    // The admin is told what fixes replying there.
+    const sub = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.chat_subscriptions')
+        .select('last_error')
+        .where('employee_id', '=', nova.id)
+        .executeTakeFirst(),
+    );
+    expect(sub?.last_error).toBe(NOT_JOINED);
+  });
+
   it('posts queued replies in the thread exactly once', async () => {
     const inbound = await withTenant(db, ctx.orgId, (trx) =>
       trx
@@ -302,6 +358,15 @@ describe.skipIf(!url)('google chat', () => {
     );
     const first = await sendQueuedReplies(senders(), ctx.orgId, inbound.id);
     expect(first).toEqual({ sent: 1, failed: 0 });
+    // A reply went through: the "chat not joined" note from the test before is cleared.
+    const sub = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.chat_subscriptions')
+        .select('last_error')
+        .where('employee_id', '=', nova.id)
+        .executeTakeFirst(),
+    );
+    expect(sub?.last_error).toBeNull();
     const post = fake.calls.find((c) => c.method === 'POST' && c.url.includes('/messages?'))!;
     expect(post.url).toContain('messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD');
     expect(post.body).toEqual({
@@ -313,6 +378,35 @@ describe.skipIf(!url)('google chat', () => {
       sent: 0,
       failed: 0,
     });
+  });
+
+  it('keeps the "chat not joined" note when the subscription is kept alive', async () => {
+    const setNote = (note: string | null) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('conversations.chat_subscriptions')
+          .set({ last_error: note })
+          .where('employee_id', '=', nova.id)
+          .execute(),
+      );
+    const note = async () =>
+      (
+        await withTenant(db, ctx.orgId, (trx) =>
+          trx
+            .selectFrom('conversations.chat_subscriptions')
+            .select('last_error')
+            .where('employee_id', '=', nova.id)
+            .executeTakeFirstOrThrow(),
+        )
+      ).last_error;
+    const auth = { orgId: ctx.orgId, employeeId: nova.id };
+    await setNote(NOT_JOINED);
+    expect((await ensureChatSubscription(deps, auth)).action).toBe('kept');
+    expect(await note()).toBe(NOT_JOINED);
+    // Its own problems are over once it works again.
+    await setNote('Google suspended the subscription');
+    await ensureChatSubscription(deps, auth);
+    expect(await note()).toBeNull();
   });
 
   it('marks the account for reconnecting when Google refuses the refresh token', async () => {

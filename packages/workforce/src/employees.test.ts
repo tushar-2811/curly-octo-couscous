@@ -4,6 +4,7 @@ import { createLogger } from '@aiw/logger';
 import type { ActorContext } from '@aiw/platform';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  CHAT_NOT_JOINED,
   getEmployee,
   hireEmployee,
   listEmployees,
@@ -19,6 +20,7 @@ import { createOrgUnit } from './org-units';
 import { registerOrganization } from './organizations';
 import { addPerson, updateMember } from './people';
 import { findRoleTemplate, ROLE_TEMPLATES } from './role-templates';
+import type { ChatOnboarding } from './employees';
 
 const url = process.env.TEST_DATABASE_URL;
 const silent = createLogger({
@@ -106,6 +108,27 @@ describe.skipIf(!url)('hiring AI employees', () => {
       });
       expect(checklist.onboarding).toBe(true);
 
+      // Google Chat accepting chats: asked for only after the Google account is linked.
+      const chat: ChatOnboarding = { configured: true, lastError: null, replied: false };
+      expect(
+        onboardingChecklist(row, findRoleTemplate(row.role_key), [], chat).checks.map((c) => c.key),
+      ).not.toContain('chat_opened');
+      const linked = { ...row, status: 'integrations_pending' as const };
+      const chatCheck = (c: typeof chat) =>
+        onboardingChecklist(linked, findRoleTemplate(row.role_key), [], c).checks.find(
+          (x) => x.key === 'chat_opened',
+        );
+      expect(chatCheck(chat)).toMatchObject({ status: 'pending', required: false });
+      expect(chatCheck({ ...chat, lastError: CHAT_NOT_JOINED })).toMatchObject({
+        status: 'failed',
+      });
+      // A chat it hasn't joined is waiting: failed, even if it replied in others before.
+      expect(chatCheck({ ...chat, lastError: CHAT_NOT_JOINED, replied: true })).toMatchObject({
+        status: 'failed',
+      });
+      expect(chatCheck({ ...chat, replied: true })).toMatchObject({ status: 'passed' });
+      expect(chatCheck({ ...chat, configured: false })).toBeUndefined();
+
       await expect(
         setCompanyEmail(trx, ctx, admin, hired.id, 'nova@gmail.com'),
       ).rejects.toMatchObject({
@@ -158,7 +181,7 @@ describe.skipIf(!url)('hiring AI employees', () => {
       await expect(
         hireEmployee(trx, ctx, admin, {
           displayName: 'Copy',
-          roleKey: 'qa_engineer',
+          roleKey: 'backend_engineer',
           title: null,
           orgUnitId: null,
           managerId: null,
@@ -178,7 +201,7 @@ describe.skipIf(!url)('hiring AI employees', () => {
       await expect(
         hireEmployee(trx, ctx, person, {
           displayName: 'Nope',
-          roleKey: 'qa_engineer',
+          roleKey: 'backend_engineer',
           title: null,
           orgUnitId: null,
           managerId: null,
@@ -186,9 +209,21 @@ describe.skipIf(!url)('hiring AI employees', () => {
         }),
       ).rejects.toMatchObject({ code: 'forbidden' });
 
+      // A role that is not built yet cannot be hired.
+      await expect(
+        hireEmployee(trx, ctx, admin, {
+          displayName: 'Quinn',
+          roleKey: 'qa_engineer',
+          title: null,
+          orgUnitId: null,
+          managerId: null,
+          instructions: '',
+        }),
+      ).rejects.toMatchObject({ code: 'role_unavailable', field: 'role_key' });
+
       const qa = await hireEmployee(trx, ctx, admin, {
         displayName: 'Quinn',
-        roleKey: 'qa_engineer',
+        roleKey: 'backend_engineer',
         title: 'Test lead',
         orgUnitId: null,
         managerId: null,

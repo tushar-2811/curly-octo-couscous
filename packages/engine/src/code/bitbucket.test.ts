@@ -70,4 +70,107 @@ describe('Bitbucket client', () => {
     expect(err).toBeInstanceOf(CodeHostError);
     expect(err).toMatchObject({ code: 'auth' });
   });
+
+  it('finds an open pull request from a branch, and opens one', async () => {
+    const sent: { method: string; url: string; body: unknown }[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      sent.push({
+        method: init?.method ?? 'GET',
+        url,
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      if (url.includes('/pullrequests?q=')) return new Response(JSON.stringify({ values: [] }));
+      return new Response(
+        JSON.stringify({
+          id: 7,
+          links: { html: { href: 'https://bitbucket.org/acme/web/pull-requests/7' } },
+        }),
+        { status: 201 },
+      );
+    };
+    const client = new BitbucketClient('nova@co.test', 'ATATT-token', { fetch: fetchImpl });
+    expect(await client.findPullRequest('acme', 'web', 'feature/PF-1-nova')).toBeNull();
+    expect(decodeURIComponent(sent[0]!.url)).toContain(
+      'source.branch.name="feature/PF-1-nova" AND state="OPEN"',
+    );
+    const pr = await client.openPullRequest('acme', 'web', {
+      title: 'PF-1: Snapshot widget',
+      description: 'What changed',
+      source: 'feature/PF-1-nova',
+      destination: 'stage',
+    });
+    expect(pr).toEqual({ id: '7', url: 'https://bitbucket.org/acme/web/pull-requests/7' });
+    expect(sent[1]).toMatchObject({
+      method: 'POST',
+      url: 'https://api.bitbucket.org/2.0/repositories/acme/web/pullrequests',
+      body: {
+        title: 'PF-1: Snapshot widget',
+        source: { branch: { name: 'feature/PF-1-nova' } },
+        destination: { branch: { name: 'stage' } },
+        close_source_branch: true,
+      },
+    });
+  });
+
+  it('reads pull request comments and state, and replies there', async () => {
+    const posted: { url: string; body: string }[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input).replace('https://api.bitbucket.org/2.0', '');
+      if (init?.method === 'POST') {
+        posted.push({ url, body: String(init.body) });
+        return json({ id: 99 });
+      }
+      if (url.startsWith('/repositories/acme/web/pullrequests/3?'))
+        return json({ state: 'DECLINED' });
+      if (url.startsWith('/repositories/acme/web/pullrequests/4/comments'))
+        return json({
+          values: [
+            {
+              id: 12,
+              content: { raw: 'Rename this' },
+              user: { account_id: 'acc-raj', display_name: 'Raj' },
+              inline: { path: 'src/a.tsx', to: 7 },
+              created_on: '2026-12-07T10:05:00Z',
+            },
+            { id: 11, content: { raw: 'gone' }, deleted: true, created_on: '2026-12-07T10:04:00Z' },
+            {
+              id: 10,
+              content: { raw: 'draft' },
+              pending: true,
+              created_on: '2026-12-07T10:03:00Z',
+            },
+            {
+              id: 9,
+              content: { raw: 'Looks off' },
+              user: { display_name: 'Mia' },
+              created_on: '2026-12-07T10:01:00Z',
+            },
+            { id: 8, content: { raw: 'old' }, created_on: '2026-12-07T09:00:00Z' },
+          ],
+        });
+      return new Response('{}', { status: 404 });
+    };
+    const client = new BitbucketClient('nova@co.test', 'ATATT-token', { fetch: fetchImpl });
+    expect(await client.pullRequestState('acme', 'web', '3')).toBe('closed');
+    const comments = await client.pullRequestComments(
+      'acme',
+      'web',
+      '4',
+      new Date('2026-12-07T10:00:00Z'),
+    );
+    expect(comments.map((c) => [c.id, c.author, c.mention, c.path, c.line])).toEqual([
+      ['c9', 'Mia', '@Mia', null, null],
+      ['c12', 'Raj', '@{acc-raj}', 'src/a.tsx', 7],
+    ]);
+    await client.commentOnPullRequest('acme', 'web', '4', 'Done');
+    expect(posted).toEqual([
+      {
+        url: '/repositories/acme/web/pullrequests/4/comments',
+        body: '{"content":{"raw":"Done"}}',
+      },
+    ]);
+  });
 });

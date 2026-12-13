@@ -90,34 +90,46 @@ export function HireForm({
           needs.
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          {templates.map((t) => {
-            const selected = t.key === values.role_key;
-            return (
-              <label
-                key={t.key}
-                className={cn(
-                  'relative flex cursor-pointer flex-col gap-1 rounded-md border p-4 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-black',
-                  selected ? 'border-2 border-black' : 'border-gray-300 hover:border-black',
-                  fe.role_key && !selected && 'border-red-600',
-                )}
-              >
-                <input
-                  type="radio"
-                  name="role_key"
-                  value={t.key}
-                  checked={selected}
-                  onChange={set('role_key')}
-                  disabled={pending}
-                  className="sr-only"
-                />
-                <span className="flex items-center justify-between font-medium">
-                  {t.name}
-                  {selected && <Check className="size-4" aria-hidden />}
-                </span>
-                <span className="text-gray-600">{t.summary}</span>
-              </label>
-            );
-          })}
+          {[...templates]
+            .sort((a, b) => Number(b.available) - Number(a.available))
+            .map((t) => {
+              const selected = t.key === values.role_key;
+              const soon = !t.available;
+              return (
+                <label
+                  key={t.key}
+                  className={cn(
+                    'relative flex flex-col gap-1 rounded-md border p-4 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-black',
+                    soon
+                      ? 'cursor-not-allowed border-dashed border-gray-300 bg-gray-100'
+                      : selected
+                        ? 'cursor-pointer border-2 border-black'
+                        : 'cursor-pointer border-gray-300 hover:border-black',
+                    fe.role_key && !selected && !soon && 'border-red-600',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="role_key"
+                    value={t.key}
+                    checked={selected}
+                    onChange={set('role_key')}
+                    disabled={pending || soon}
+                    className="sr-only"
+                  />
+                  <span className="flex items-center justify-between font-medium">
+                    {t.name}
+                    {selected && <Check className="size-4" aria-hidden />}
+                    {soon && (
+                      <span className="rounded-full border border-gray-300 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-gray-600">
+                        COMING SOON
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-gray-600">{t.summary}</span>
+                </label>
+              );
+            })}
         </div>
         {fe.role_key && (
           <p id="role_key-error" role="alert" className="mt-2 text-xs font-semibold text-red-600">

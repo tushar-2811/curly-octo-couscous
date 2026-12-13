@@ -46,7 +46,7 @@ export function handlesForIdentity(provider: string, providerUserId: string): st
 }
 
 const CHAT_STYLE =
-  'Short and natural for chat: one to four sentences, no headings, no greeting padding, no sign-off.';
+  'A chat message, the way you\'d type it to a teammate: one to four short sentences. No headings, no "Hi <name>," opener and no sign-off. A short list only when there are several items.';
 
 export const GOOGLE_CHAT: ChannelProfile = {
   source: 'google_chat',
@@ -63,7 +63,7 @@ export const GMAIL: ChannelProfile = {
   source: 'gmail',
   name: 'email',
   style:
-    'A short plain-text email body. Start with "Hi <first name>," on its own line, then two to six sentences (a short list is fine for several items). No subject line and no sign-off: the signature is added for you.',
+    'A short plain-text email, like one colleague writing to another. Start with "Hi <first name>," on its own line, then two to six sentences (a short list is fine for several items). No subject line and no sign-off: the signature is added for you.',
   // One complete reply; a separate "looking into it" email would be noise.
   ackBeforeSlowWork: false,
   signature: true,
@@ -86,7 +86,7 @@ export function ticketComments(tracker: { provider: string; name: string }): Cha
     source: tracker.provider,
     name: `${tracker.name} comment`,
     style:
-      'Short and factual, one to five sentences (a short list is fine), plain text, no greeting and no sign-off: your name is added. Answer about the ticket the comment is on.',
+      'A ticket comment: short and to the point, one to five sentences (a short list is fine), plain text, still in your own friendly voice. No greeting and no sign-off: your name is added. Stick to the ticket the comment is on.',
     ackBeforeSlowWork: false,
     signature: false,
     addressing: 'mentions',

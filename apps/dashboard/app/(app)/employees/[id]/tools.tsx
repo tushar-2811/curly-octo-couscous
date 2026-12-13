@@ -19,6 +19,7 @@ import type {
 } from '@/lib/types';
 import { useFormErrors } from '@/lib/use-form-errors';
 import { formatDateTime } from '@/lib/utils';
+import { Repositories } from './repositories';
 
 const LABELS: Record<string, string> = {
   jira: 'Jira',
@@ -72,6 +73,15 @@ export function Tools({
                   }
                   integration={tools.integrations.find((i) => i.kind === 'git_host') ?? null}
                   tool={tools.connected.find((t) => t.kind === 'git_host') ?? null}
+                  required={w.required}
+                  canEdit={isAdmin && tools.configured && !terminated}
+                  screenshots={template?.evidence !== 'report'}
+                />
+              ) : w.key === 'figma' ? (
+                <FigmaTool
+                  employee={employee}
+                  integration={tools.integrations.find((i) => i.kind === 'figma') ?? null}
+                  tool={tools.connected.find((t) => t.kind === 'figma') ?? null}
                   required={w.required}
                   canEdit={isAdmin && tools.configured && !terminated}
                 />
@@ -427,7 +437,7 @@ const HOSTS = {
     name: 'GitHub',
     site: 'github.com',
     owner: 'GitHub organization or user',
-    ownerHint: 'As in github.com/yourcompany.',
+    ownerHint: 'Who owns the repositories, as in github.com/yourcompany.',
   },
 } as const;
 type Host = keyof typeof HOSTS;
@@ -441,8 +451,11 @@ function GitTool({
   tool,
   required,
   canEdit,
+  screenshots,
 }: {
   employee: Employee;
+  /** Its dev evidence is screenshots: repositories show the preview and test user settings. */
+  screenshots: boolean;
   /** The email of its Atlassian account, from its Jira connection: Bitbucket uses the same. */
   atlassianEmail: string | null;
   integration: Integration | null;
@@ -471,11 +484,7 @@ function GitTool({
           </p>
           {integration ? (
             <p className="text-gray-600 [overflow-wrap:anywhere]">
-              {host.site}/{integration.owner} ·{' '}
-              {integration.repos.length > 0
-                ? `repositories ${integration.repos.join(', ')}`
-                : 'every repository its account can open'}
-              {` · reads ${integration.branch ?? 'the main branch'}`}
+              {host.site}/{integration.owner}
               {canEdit && !editing && (
                 <>
                   {' · '}
@@ -506,14 +515,24 @@ function GitTool({
       {integration && !editing && (
         <>
           {tool && !replacing ? (
-            <Connected
-              employee={employee}
-              tool={tool}
-              intake={null}
-              canEdit={canEdit}
-              hostName={host.name}
-              onReplace={() => setReplacing(true)}
-            />
+            <>
+              <Connected
+                employee={employee}
+                tool={tool}
+                intake={null}
+                canEdit={canEdit}
+                hostName={host.name}
+                onReplace={() => setReplacing(true)}
+              />
+              {tool.status === 'connected' && (
+                <Repositories
+                  employeeId={employee.id}
+                  name={employee.display_name}
+                  canEdit={canEdit}
+                  screenshots={screenshots}
+                />
+              )}
+            </>
           ) : canEdit ? (
             <GitConnectForm
               employee={employee}
@@ -531,7 +550,7 @@ function GitTool({
   );
 }
 
-/** Where the organization's code is, and which repositories AI employees may use. */
+/** Where the organization's code is: the host and the workspace or organization. */
 function ReposForm({
   integration,
   onDone,
@@ -543,8 +562,6 @@ function ReposForm({
   const form = useFormErrors();
   const [host, setHost] = useState<Host>(hostOf(integration));
   const [owner, setOwner] = useState(integration?.owner ?? '');
-  const [repos, setRepos] = useState(integration?.repos.join(', ') ?? '');
-  const [branch, setBranch] = useState(integration?.branch ?? '');
   const [pending, setPending] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -554,15 +571,7 @@ function ReposForm({
     try {
       await clientFetch('/v1/integrations/git_host', {
         method: 'PUT',
-        body: {
-          host,
-          owner,
-          branch,
-          repos: repos
-            .split(/[,\s]+/)
-            .map((r) => r.trim())
-            .filter(Boolean),
-        },
+        body: { host, owner },
       });
       onDone();
       router.refresh();
@@ -589,7 +598,7 @@ function ReposForm({
       )}
       <SelectField
         id="code-host"
-        label="Where your code is"
+        label="Version control platform"
         value={host}
         onChange={(e) => setHost(e.target.value as Host)}
         options={[
@@ -608,38 +617,17 @@ function ReposForm({
         }}
         error={form.fieldErrors.owner}
         placeholder="yourcompany"
-        hint={HOSTS[host].ownerHint}
+        hint={`${HOSTS[host].ownerHint} Repositories are chosen from a list once the employee’s account is connected.`}
         disabled={pending}
         autoComplete="off"
       />
-      <Field
-        id="code-repos"
-        label="Repositories AI employees may use"
-        value={repos}
-        onChange={(e) => {
-          setRepos(e.target.value);
-          form.touch('repos');
-        }}
-        error={form.fieldErrors.repos}
-        placeholder="web-app, api"
-        hint="Repository names, separated by commas. Leave empty to allow every repository their accounts can open."
-        disabled={pending}
-        autoComplete="off"
-      />
-      <Field
-        id="code-branch"
-        label="Branch to read"
-        value={branch}
-        onChange={(e) => {
-          setBranch(e.target.value);
-          form.touch('branch');
-        }}
-        error={form.fieldErrors.branch}
-        placeholder="stage"
-        hint="Leave empty for each repository’s main branch. When a question is about a ticket, its own branch (like feature/PF-123) is read if it exists."
-        disabled={pending}
-        autoComplete="off"
-      />
+      {integration &&
+        ((owner.trim() && owner.trim() !== integration.owner) || host !== hostOf(integration)) && (
+          <p role="alert" className="font-semibold text-red-600">
+            Warning: changing the platform or workspace disconnects the employees’ accounts on it
+            and removes the chosen repositories and their keys.
+          </p>
+        )}
       <div className="flex gap-2">
         <Button type="submit" size="sm" loading={pending}>
           {pending ? 'Saving' : 'Save'}
@@ -721,22 +709,47 @@ function GitConnectForm({
           </a>
         </p>
       ) : (
-        <p className="text-gray-600">
-          Sign in to GitHub as {employee.display_name}’s own account, create a fine-grained personal
-          access token for {integration.owner}
-          {repos} with read and write access to contents and pull requests, and paste it here. It is
-          checked with GitHub, then stored encrypted.{' '}
-          <a
-            href="https://github.com/settings/personal-access-tokens/new"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-gray-600"
-          >
-            Create a token
-            <ExternalLink className="size-3" aria-hidden />
-            <span className="sr-only">(opens GitHub)</span>
-          </a>
-        </p>
+        <div className="space-y-2 text-gray-600">
+          <p>
+            Sign in to GitHub as {employee.display_name}’s own account and create a personal access
+            token. It is checked with GitHub, then stored encrypted; its repositories in{' '}
+            {integration.owner} are listed next.
+          </p>
+          <ul className="list-disc space-y-1 pl-5">
+            <li>
+              <span className="font-medium text-black">Fine-grained (recommended):</span> resource
+              owner {integration.owner}; the repositories it may work in; permissions Contents and
+              Pull requests: read and write (Metadata: read is added for you).{' '}
+              <a
+                href="https://github.com/settings/personal-access-tokens/new"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-black"
+              >
+                Create a fine-grained token
+                <ExternalLink className="size-3" aria-hidden />
+                <span className="sr-only">(opens GitHub)</span>
+              </a>
+            </li>
+            <li>
+              <span className="font-medium text-black">Classic:</span> the repo scope.{' '}
+              <a
+                href="https://github.com/settings/tokens/new?scopes=repo&description=AI%20employee"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-black"
+              >
+                Create a classic token
+                <ExternalLink className="size-3" aria-hidden />
+                <span className="sr-only">(opens GitHub)</span>
+              </a>
+            </li>
+            <li>
+              If {integration.owner} uses single sign-on, authorize the token for it (Configure SSO,
+              next to the token).
+            </li>
+          </ul>
+        </div>
       )}
       {form.alert && (
         <FormAlert
@@ -765,6 +778,7 @@ function GitConnectForm({
         id="code-token"
         type="password"
         label={bitbucket ? 'API token' : 'Personal access token'}
+        placeholder={bitbucket ? 'ATATT…' : 'github_pat_… or ghp_…'}
         value={token}
         onChange={(e) => {
           setToken(e.target.value);
@@ -841,10 +855,16 @@ function Connected({
         </p>
       )}
       {error && <FormAlert title={error.title} detail={error.detail} requestId={error.requestId} />}
-      {!jira && (
+      {tool.kind === 'git_host' && (
         <p className="text-gray-600">
-          {employee.display_name} uses it to read code when answering questions, and later to open
-          pull requests for its tickets.
+          {employee.display_name} uses it to read code when answering questions, and to open pull
+          requests for its tickets.
+        </p>
+      )}
+      {tool.kind === 'figma' && (
+        <p className="text-gray-600">
+          {employee.display_name} opens the Figma designs linked in its tickets (or sent to it in a
+          conversation) and builds the UI from them. Share design files with this account.
         </p>
       )}
       <div className={jira ? 'space-y-2' : 'hidden'}>
@@ -943,6 +963,184 @@ function Connected({
         </p>
       )}
     </div>
+  );
+}
+
+/** Figma: switched on once for the organization, then the employee's own token. */
+function FigmaTool({
+  employee,
+  integration,
+  tool,
+  required,
+  canEdit,
+}: {
+  employee: Employee;
+  integration: Integration | null;
+  tool: EmployeeTool | null;
+  required: boolean;
+  canEdit: boolean;
+}) {
+  const router = useRouter();
+  const [replacing, setReplacing] = useState(false);
+  const [enabling, setEnabling] = useState(false);
+  const [error, setError] = useState<ClientApiError | null>(null);
+  const status = tool?.status ?? 'missing';
+
+  async function enable() {
+    setEnabling(true);
+    setError(null);
+    try {
+      await clientFetch('/v1/integrations/figma', { method: 'PUT', body: {} });
+      router.refresh();
+    } catch (err) {
+      if (!(err instanceof ClientApiError)) throw err;
+      setError(err);
+    } finally {
+      setEnabling(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-start gap-3">
+        {status === 'connected' ? (
+          <Check className="mt-0.5 size-4 shrink-0" aria-hidden />
+        ) : status === 'failed' ? (
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-600" aria-hidden />
+        ) : (
+          <Circle className="mt-0.5 size-4 shrink-0 text-gray-600" aria-hidden />
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">
+            Figma{!required && <span className="font-normal text-gray-600"> · optional</span>}
+          </p>
+          <p className="text-gray-600">
+            The designs {employee.display_name} builds from: Figma links in its tickets, or sent to
+            it in a conversation.
+          </p>
+        </div>
+      </div>
+      {error && <FormAlert title={error.title} detail={error.detail} requestId={error.requestId} />}
+      {!integration ? (
+        canEdit ? (
+          <Button size="sm" variant="secondary" loading={enabling} onClick={() => void enable()}>
+            {enabling ? 'Turning on' : 'Turn on Figma for the organization'}
+          </Button>
+        ) : (
+          <p className="text-gray-600">
+            An admin needs to turn on Figma for the organization first.
+          </p>
+        )
+      ) : tool && !replacing ? (
+        <Connected
+          employee={employee}
+          tool={tool}
+          intake={null}
+          canEdit={canEdit}
+          hostName="Figma"
+          onReplace={() => setReplacing(true)}
+        />
+      ) : canEdit ? (
+        <FigmaConnectForm
+          employee={employee}
+          replacing={Boolean(tool)}
+          onDone={() => setReplacing(false)}
+        />
+      ) : (
+        <p className="text-gray-600">Not connected yet. An admin connects it.</p>
+      )}
+    </div>
+  );
+}
+
+function FigmaConnectForm({
+  employee,
+  replacing,
+  onDone,
+}: {
+  employee: Employee;
+  replacing: boolean;
+  onDone: () => void;
+}) {
+  const router = useRouter();
+  const form = useFormErrors();
+  const [token, setToken] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPending(true);
+    form.clear();
+    try {
+      await clientFetch(`/v1/employees/${employee.id}/tools/figma`, {
+        method: 'POST',
+        body: { api_token: token.trim() },
+      });
+      setToken('');
+      onDone();
+      router.refresh();
+    } catch (err) {
+      form.fail(err);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={onSubmit}
+      noValidate
+      className="space-y-3 rounded-md border border-gray-300 p-4"
+      aria-label={`${employee.display_name}'s Figma account`}
+    >
+      <p className="text-gray-600">
+        Sign in to Figma as {employee.display_name}’s own account. In Settings, Security, create a
+        personal access token with the scopes current_user:read and file_content:read. Paste it
+        here; it is checked with Figma, then stored encrypted. Design files must be shared with this
+        account (view access is enough).{' '}
+        <a
+          href="https://help.figma.com/hc/en-us/articles/8085703771159-Manage-personal-access-tokens"
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-black"
+        >
+          How to create a token
+          <ExternalLink className="size-3" aria-hidden />
+          <span className="sr-only">(opens Figma help)</span>
+        </a>
+      </p>
+      {form.alert && (
+        <FormAlert
+          title={form.alert.title}
+          detail={form.alert.detail}
+          requestId={form.alert.requestId}
+        />
+      )}
+      <Field
+        id="figma-token"
+        type="password"
+        label="Personal access token"
+        placeholder="figd_…"
+        value={token}
+        onChange={(e) => {
+          setToken(e.target.value);
+          form.touch('api_token');
+        }}
+        error={form.fieldErrors.api_token}
+        disabled={pending}
+        autoComplete="new-password"
+      />
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" loading={pending}>
+          {pending ? 'Checking with Figma' : replacing ? 'Replace account' : 'Connect'}
+        </Button>
+        {replacing && (
+          <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onDone}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </form>
   );
 }
 

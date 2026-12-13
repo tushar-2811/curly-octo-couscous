@@ -362,7 +362,7 @@ function ChatLine({ chat, granted }: { chat: ChatStatus; granted: boolean }) {
   if (sub?.last_error) {
     return (
       <p role="alert" className="text-sm font-semibold text-red-600 [overflow-wrap:anywhere]">
-        Error: Google Chat isn’t connected: {sub.last_error}
+        Error: Google Chat: {sub.last_error}
       </p>
     );
   }

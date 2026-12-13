@@ -99,6 +99,13 @@ export async function hireEmployee(
   requireAdmin(actor);
   const template = findRoleTemplate(input.roleKey);
   if (!template) throw new WorkforceError('unknown_template', 'Choose a role', 'role_key');
+  if (!template.available) {
+    throw new WorkforceError(
+      'role_unavailable',
+      `${template.name} isn't available yet. Choose another role.`,
+      'role_key',
+    );
+  }
   await checkUnit(trx, input.orgUnitId);
   const email = input.email?.trim().toLowerCase() || null;
   if (email) await checkCompanyEmail(trx, ctx, email);
@@ -330,6 +337,56 @@ export interface OnboardingCheck {
 
 const PRE_IDENTITY: readonly string[] = ['draft', 'external_identity_pending'];
 
+/** Where a Google Workspace admin lets accounts join colleagues' chats on their own. */
+export const CHAT_AUTO_ACCEPT =
+  'Admin console → Apps → Google Workspace → Google Chat → Chat invitations';
+
+/**
+ * Noted on the chat subscription when someone started a chat with the employee that its
+ * Google account has not joined: Chat lets it read the messages, not reply. By default Google
+ * makes an account accept each new person's first chat; a Workspace admin setting makes it
+ * join chats from colleagues on its own.
+ */
+export const CHAT_NOT_JOINED = `someone started a chat with this employee that its Google account hasn't joined, so it can read the messages but not reply. Ask your Google Workspace admin to turn on accepting chat invitations automatically (${CHAT_AUTO_ACCEPT}). Until then, each new person's first chat has to be accepted signed in as the employee at chat.google.com.`;
+
+/** What the onboarding checklist knows about the employee's Google Chat. */
+export interface ChatOnboarding {
+  /** Chat is set up for the platform (its access is asked for at linking). */
+  configured: boolean;
+  /** The chat subscription's last problem, if any. */
+  lastError: string | null;
+  /** It has posted at least one reply in Chat. */
+  replied: boolean;
+}
+
+/**
+ * Google makes an account accept each new person's first chat unless the Workspace admin
+ * turns on accepting them automatically. Failed while a chat it hasn't joined is waiting,
+ * done once it replies in Chat; never holds onboarding up.
+ */
+function chatCheck(chat: ChatOnboarding): OnboardingCheck {
+  const base = {
+    key: 'chat_opened',
+    label: 'Google Chat accepts chats on its own',
+    required: false,
+  };
+  if (chat.lastError === CHAT_NOT_JOINED) {
+    return {
+      ...base,
+      status: 'failed',
+      detail: `Someone messaged it in a chat its account hasn't joined, so it can't reply. Ask your Google Workspace admin to turn on accepting chat invitations automatically (${CHAT_AUTO_ACCEPT}), or accept that chat signed in as it at chat.google.com.`,
+    };
+  }
+  if (chat.replied) {
+    return { ...base, status: 'passed', detail: 'It replies in Chat' };
+  }
+  return {
+    ...base,
+    status: 'pending',
+    detail: `Ask your Google Workspace admin to turn on accepting chat invitations automatically (${CHAT_AUTO_ACCEPT}); otherwise each new person's first chat has to be accepted signed in as it. Done when it first replies in Chat.`,
+  };
+}
+
 /**
  * Onboarding checklist for steps 1–4 (Architecture refinement §E), derived from the
  * employee's current data. Each tool the role needs is done once the employee's own
@@ -344,6 +401,7 @@ export function onboardingChecklist(
     EmployeeTool,
     'kind' | 'status' | 'account_name' | 'account_email' | 'last_error'
   >[] = [],
+  chat?: ChatOnboarding,
 ) {
   const state = employee.status as AiState;
   const identityDone = !PRE_IDENTITY.includes(state) && state !== 'terminated';
@@ -366,6 +424,7 @@ export function onboardingChecklist(
           ? `Waiting for ${employee.email} to be linked with Google sign-in`
           : 'Enter the Google account your company created for this employee',
     },
+    ...(identityDone && chat?.configured ? [chatCheck(chat)] : []),
     ...(template?.integrations ?? []).map((i): OnboardingCheck => {
       const tool = tools.find((t) => t.kind === i.key);
       if (!toolAvailable(i.key)) {

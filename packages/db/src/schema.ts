@@ -332,7 +332,7 @@ export interface OutboundMessagesTable {
   org_id: string;
   employee_id: string;
   in_reply_to: string;
-  kind: 'reply' | 'ack';
+  kind: 'reply' | 'ack' | 'update';
   body: string;
   status: Generated<OutboundStatus>;
   answered: 'yes' | 'partly' | 'no' | null;
@@ -381,7 +381,7 @@ export interface PeopleAccountsTable {
   updated_at: Timestamp;
 }
 
-export type TicketActionKind = 'comment' | 'transition' | 'assign';
+export type TicketActionKind = 'comment' | 'transition' | 'assign' | 'work';
 
 /** A ticket change the employee made (or decided not to), once per message and step. */
 export interface TicketActionsTable {
@@ -458,6 +458,94 @@ export interface IntegrationSettings {
   branch?: string;
 }
 
+/** How ticket work installs and checks a repository, in a container (set by an admin). */
+export interface RepoBuild {
+  /** The container image, e.g. "node:20". */
+  image?: string;
+  /** Run once, with network, e.g. "npm ci". */
+  install?: string;
+  /** Run after each change, without network, e.g. ["npm run lint", "npm test"]. */
+  checks?: string[];
+  /** Serves the app for dev evidence screenshots, e.g. "npm run dev". Default: dev or start. */
+  preview?: string;
+  /** The app's sign-in page, e.g. "/login": screenshots sign in there as the test user. */
+  previewLogin?: string;
+  /** Databases started next to the checks; absent: worked out from the repository. */
+  services?: ServiceKind[];
+}
+
+/** A database the checks can get, thrown away after the work. */
+export type ServiceKind = 'postgres' | 'mysql' | 'redis' | 'mongo';
+
+/** A key a project needs; the value is in platform.secrets. */
+export interface RepoSecret {
+  /** An environment variable name ("API_URL") or a file path in the repository (".npmrc"). */
+  name: string;
+  kind: 'env' | 'file';
+  /**
+   * "install": only while installing dependencies; "all": also for the checks; "preview":
+   * only to sign in as the test user for screenshots (given to the browser, never the app).
+   */
+  use: 'install' | 'all' | 'preview';
+  ref: string;
+  updated_at: string;
+}
+
+export interface SetupFinding {
+  level: 'error' | 'warning' | 'info';
+  /** "install_failed", "env_example", "private_registry"… */
+  code: string;
+  message: string;
+  /** Keys it suggests adding, e.g. names from .env.example. */
+  keys?: string[];
+}
+
+export type RepoSetupStatus =
+  'queued' | 'checking' | 'ready' | 'needs_setup' | 'unsupported' | 'failed';
+
+/** The repositories an AI employee works in (each has a shared setup in repo_setups). */
+export interface EmployeeReposTable {
+  org_id: string;
+  member_id: string;
+  repo: string;
+  created_at: Generated<Date>;
+}
+
+export interface RepoSetupsTable {
+  id: Generated<string>;
+  org_id: string;
+  integration_id: string;
+  repo: string;
+  /** The branch to work from; null: the repository's main branch. */
+  branch: string | null;
+  /** The employee whose code host account runs the check. */
+  checked_by: string | null;
+  status: Generated<RepoSetupStatus>;
+  stack_key: string | null;
+  stack_label: string | null;
+  overrides: ColumnType<RepoBuild, string | undefined, string>;
+  /** What the last check used: image, install, checks. */
+  build: ColumnType<
+    {
+      image: string;
+      install: string | null;
+      checks: { name: string; command: string }[];
+      /** The test services the checks got, and where each was found. */
+      services?: { kind: ServiceKind; label: string; from: string | null }[];
+    } | null,
+    string | null | undefined,
+    string | null
+  >;
+  findings: ColumnType<SetupFinding[], string | undefined, string>;
+  results: ColumnType<WorkCheck[], string | undefined, string>;
+  secrets: ColumnType<RepoSecret[], string | undefined, string>;
+  duration_ms: number | null;
+  error: string | null;
+  checked_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export type EmployeeToolStatus = 'connected' | 'failed' | 'disconnected';
 
 /** An AI employee's own account on one of the organization's tools. */
@@ -496,7 +584,7 @@ export interface CodeSessionsTable {
   branch: ColumnType<string | null, string | null | undefined, string | null>;
   agent: string;
   model: string | null;
-  status: Generated<'running' | 'done' | 'failed'>;
+  status: Generated<CodeSessionStatus>;
   answer: string | null;
   files: ColumnType<{ path: string; why: string }[], string | undefined, string>;
   confident: boolean | null;
@@ -504,8 +592,87 @@ export interface CodeSessionsTable {
   output_tokens: number | null;
   duration_ms: number | null;
   error: string | null;
+  /** Ticket work: the ticket, the branch it started from and its own branch. */
+  issue_key: ColumnType<string | null, string | null | undefined, string | null>;
+  base_branch: ColumnType<string | null, string | null | undefined, string | null>;
+  work_branch: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Ticket work: what was asked, in the requester's words. */
+  request: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Ticket work: the checks run in the last round and how each ended. */
+  checks: ColumnType<WorkCheck[], string | undefined, string>;
+  /** Ticket work: how many times the agent changed the code. */
+  rounds: Generated<number>;
+  pr_url: ColumnType<string | null, string | null | undefined, string | null>;
+  started_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  finished_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  /** Ticket work: what it asked, while waiting for an answer. */
+  question: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The session that carried on after the answer, and the one this carries on from. */
+  continued_by: ColumnType<string | null, string | null | undefined, string | null>;
+  continues: ColumnType<string | null, string | null | undefined, string | null>;
+  /** A revision: the pull request whose review comments this session addresses. */
+  pull_request_id: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+/** A pull request an AI employee opened, watched for review comments while open. */
+export interface PullRequestsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  /** The session that opened it, and the message that asked for the work. */
+  session_id: string;
+  message_id: string;
+  host: string;
+  repo: string;
+  /** The number (GitHub) or id (Bitbucket) in its repository. */
+  number: string;
+  url: string;
+  issue_key: string | null;
+  branch: string;
+  base_branch: string;
+  state: Generated<PullRequestState>;
+  /** Comments up to here were read; ids of those already handled. */
+  seen_until: Generated<Date>;
+  seen_ids: ColumnType<string[], string | undefined, string>;
+  /** Revision sessions started for it. */
+  revisions: Generated<number>;
+  checked_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  error: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+/** Work asked for without a ticket: waiting for someone to name the ticket. */
+export interface TicketRequestsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  message_id: string;
+  conversation_key: string;
+  requester: string;
+  request: string;
+  status: Generated<'waiting' | 'started'>;
+  issue_key: ColumnType<string | null, string | null | undefined, string | null>;
+  started_by: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export type PullRequestState = 'open' | 'merged' | 'closed';
+export type PullRequestRow = Selectable<PullRequestsTable>;
+
+/** waiting: asked a question; resumed: answered, and continued in another session. */
+export type CodeSessionStatus = 'queued' | 'running' | 'waiting' | 'resumed' | 'done' | 'failed';
+
+export interface WorkCheck {
+  name: string;
+  command: string;
+  ok: boolean;
+  /** The end of its output, when it failed. */
+  output?: string;
+  duration_ms: number;
 }
 
 export interface Database {
@@ -525,7 +692,11 @@ export interface Database {
   'conversations.people_accounts': PeopleAccountsTable;
   'workforce.integrations': IntegrationsTable;
   'workforce.employee_tools': EmployeeToolsTable;
+  'workforce.repo_setups': RepoSetupsTable;
+  'workforce.employee_repos': EmployeeReposTable;
   'conversations.code_sessions': CodeSessionsTable;
+  'conversations.pull_requests': PullRequestsTable;
+  'conversations.ticket_requests': TicketRequestsTable;
   'conversations.ticket_actions': TicketActionsTable;
   'conversations.ticket_cursors': TicketCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;
@@ -557,3 +728,4 @@ export type TicketAction = Selectable<TicketActionsTable>;
 export type Integration = Selectable<IntegrationsTable>;
 export type EmployeeTool = Selectable<EmployeeToolsTable>;
 export type CodeSession = Selectable<CodeSessionsTable>;
+export type RepoSetup = Selectable<RepoSetupsTable>;

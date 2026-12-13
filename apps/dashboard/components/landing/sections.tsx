@@ -1,0 +1,289 @@
+import {
+  ArrowRight,
+  BadgeCheck,
+  Box,
+  Code2,
+  KeyRound,
+  Megaphone,
+  ScrollText,
+  Server,
+  ShieldCheck,
+  TestTube2,
+  UserRound,
+  Palette,
+} from 'lucide-react';
+import Link from 'next/link';
+import { LiveDot } from './header';
+import { BRAND, Logo } from './icons';
+import { Reveal } from './reveal';
+
+const GUARDRAILS = [
+  {
+    Icon: Box,
+    title: 'Codes in a sandbox',
+    text: 'Every task runs in a fresh, throwaway copy of your repository with the internet switched off.',
+  },
+  {
+    Icon: KeyRound,
+    title: 'Your keys stay out',
+    text: 'Secrets reach only the step that needs them. The AI never sees them, and they are scrubbed from logs.',
+  },
+  {
+    Icon: UserRound,
+    title: 'Its own accounts',
+    text: 'It works under its own Jira, Git and Google accounts, with only the access you grant. Revoke it any time.',
+  },
+  {
+    Icon: BadgeCheck,
+    title: 'Checked before you see it',
+    text: 'Your lint, type checks, tests and build must pass before a pull request is opened.',
+  },
+  {
+    Icon: ScrollText,
+    title: 'Every action logged',
+    text: 'Each message, change and decision is in the audit log, with who asked and why.',
+  },
+  {
+    Icon: Megaphone,
+    title: 'Honest when it can’t',
+    text: 'If it can’t start or finish, it says so on the ticket instead of pretending. Merged pull requests are left alone.',
+  },
+];
+
+export function Guardrails() {
+  return (
+    <section id="guardrails" className="scroll-mt-16 border-b border-gray-300 bg-[#fafafa] py-24">
+      <div className="mx-auto max-w-5xl px-4 sm:px-6">
+        <Reveal className="mx-auto mb-14 max-w-2xl text-center">
+          <span className="font-mono text-xs font-semibold tracking-widest text-gray-600 uppercase">
+            Guardrails
+          </span>
+          <h2 className="mt-3 text-3xl font-bold tracking-tight text-balance sm:text-4xl">
+            Works on its own. Safe by design.
+          </h2>
+          <p className="mt-3 text-sm leading-relaxed text-gray-600 sm:text-base">
+            No approval queues to babysit. The limits are built in, so it can move fast without
+            putting your code or your keys at risk.
+          </p>
+        </Reveal>
+        <div className="grid gap-px overflow-hidden rounded-2xl border border-gray-300 bg-gray-300 sm:grid-cols-2 lg:grid-cols-3">
+          {GUARDRAILS.map((g, i) => (
+            <Reveal key={g.title} delay={i * 60} className="bg-white">
+              <div className="group h-full p-6 transition-colors hover:bg-[#fafafa]">
+                <span className="mb-4 flex size-9 items-center justify-center rounded-lg border border-gray-300 bg-white transition-colors group-hover:border-black group-hover:bg-black group-hover:text-white">
+                  <g.Icon className="size-4" aria-hidden />
+                </span>
+                <h3 className="text-sm font-semibold">{g.title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-gray-600">{g.text}</p>
+              </div>
+            </Reveal>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const NEXT_ROLES = [
+  {
+    Icon: TestTube2,
+    title: 'QA engineer',
+    text: 'Tests each pull request in a real browser.',
+    badge: 'PLANNED',
+  },
+  {
+    Icon: Palette,
+    title: 'Product designer',
+    text: 'Turns tickets into Figma frames.',
+    badge: 'PLANNED',
+  },
+];
+
+export function Roles({ signedIn }: { signedIn: boolean }) {
+  return (
+    <section id="roles" className="scroll-mt-16 border-b border-gray-300 bg-white py-24">
+      <div className="mx-auto max-w-5xl px-4 sm:px-6">
+        <Reveal className="mx-auto mb-14 max-w-2xl text-center">
+          <span className="font-mono text-xs font-semibold tracking-widest text-gray-600 uppercase">
+            Roles
+          </span>
+          <h2 className="mt-3 text-3xl font-bold tracking-tight text-balance sm:text-4xl">
+            Two hires today. A whole team soon.
+          </h2>
+        </Reveal>
+
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+          <Reveal>
+            <div className="bg-night-grid flex h-full flex-col justify-between rounded-2xl border border-black bg-black p-7 text-white sm:p-8">
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="flex size-10 items-center justify-center rounded-xl border border-white/15 bg-white/10">
+                    <Code2 className="size-5" aria-hidden />
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 font-mono text-[10px] font-semibold text-black">
+                    <LiveDot /> AVAILABLE NOW
+                  </span>
+                </div>
+                <h3 className="mt-6 text-2xl font-bold tracking-tight">Nova · Frontend engineer</h3>
+                <p className="mt-2 max-w-md text-sm leading-relaxed text-white/70">
+                  Builds and fixes pages in React, Next.js, Vue, Angular, Svelte and more. Reads
+                  Figma, opens pull requests on GitHub or Bitbucket, answers reviews, and posts
+                  screenshots as proof.
+                </p>
+                <ul className="mt-5 grid gap-2 text-sm sm:grid-cols-2">
+                  {[
+                    'Jira tickets, start to finish',
+                    'Answers code questions in chat',
+                    'Follows your lint and tests',
+                    'Screenshots on every ticket',
+                  ].map((t) => (
+                    <li key={t} className="flex items-center gap-2 text-white/85">
+                      <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+                      {t}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <Link
+                href={signedIn ? '/employees' : '/sign-in'}
+                className="group mt-8 inline-flex w-fit items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-gray-100"
+              >
+                {signedIn ? 'Open your AI employees' : 'Hire Nova'}
+                <ArrowRight
+                  className="size-4 transition-transform group-hover:translate-x-0.5"
+                  aria-hidden
+                />
+              </Link>
+            </div>
+          </Reveal>
+
+          <div className="grid gap-4">
+            <Reveal delay={80}>
+              <div className="flex h-full flex-col gap-4 rounded-2xl border border-black bg-white p-6">
+                <div className="flex items-start gap-4">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-black text-white">
+                    <Server className="size-4" aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-base font-semibold">Vinay · Backend engineer</h3>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-black px-2 py-0.5 font-mono text-[9px] font-semibold text-white">
+                        <LiveDot size="size-1.5" /> AVAILABLE NOW
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm text-gray-600">
+                      Node.js APIs, data and services. Writes the tests, keeps migrations safe and
+                      posts the test results on the ticket.
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  href={signedIn ? '/employees' : '/sign-in'}
+                  className="group inline-flex w-fit items-center gap-1.5 text-sm font-semibold text-black"
+                >
+                  {signedIn ? 'Open your AI employees' : 'Hire Vinay'}
+                  <ArrowRight
+                    className="size-4 transition-transform group-hover:translate-x-0.5"
+                    aria-hidden
+                  />
+                </Link>
+              </div>
+            </Reveal>
+            {NEXT_ROLES.map((r, i) => (
+              <Reveal key={r.title} delay={140 + i * 60}>
+                <div className="flex h-full items-start gap-4 rounded-2xl border border-gray-300 bg-white p-5 transition-colors hover:border-gray-600">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-gray-100">
+                    <r.Icon className="size-4" aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold">{r.title}</h3>
+                      <span className="rounded-full border border-gray-300 px-2 py-0.5 font-mono text-[9px] font-semibold text-gray-600">
+                        {r.badge}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm text-gray-600">{r.text}</p>
+                  </div>
+                </div>
+              </Reveal>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function ClosingCta({ signedIn }: { signedIn: boolean }) {
+  return (
+    <section className="border-b border-gray-300 bg-[#fafafa] py-24">
+      <div className="mx-auto max-w-5xl px-4 sm:px-6">
+        <Reveal>
+          <div className="bg-night-grid rounded-3xl border border-black bg-black p-10 text-center text-white sm:p-16">
+            <h2 className="mx-auto max-w-2xl text-3xl font-bold tracking-tight text-balance sm:text-5xl">
+              Ready to hire your first AI employee?
+            </h2>
+            <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-white/60 sm:text-base">
+              Connect Jira and your repository, give Nova its accounts, and assign the first ticket.
+              It takes minutes, not a hiring cycle.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                href={signedIn ? '/overview' : '/sign-in'}
+                className="group inline-flex items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-semibold text-black transition-colors hover:bg-gray-100"
+              >
+                {signedIn ? 'Open dashboard' : 'Get started'}
+                <ArrowRight
+                  className="size-4 transition-transform group-hover:translate-x-0.5"
+                  aria-hidden
+                />
+              </Link>
+              <a
+                href="#how-it-works"
+                className="inline-flex items-center gap-2 rounded-full border border-white/20 px-6 py-3 text-sm font-semibold text-white transition-colors hover:border-white/50"
+              >
+                Watch Nova work
+              </a>
+            </div>
+          </div>
+        </Reveal>
+      </div>
+    </section>
+  );
+}
+
+export function Footer() {
+  return (
+    <footer className="bg-white py-12">
+      <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-6 px-4 sm:flex-row sm:px-6">
+        <div className="flex items-center gap-3">
+          <Logo />
+          <span className="text-xs text-gray-600">AI employees for your team</span>
+        </div>
+        <nav
+          aria-label="Footer"
+          className="flex flex-wrap items-center gap-6 text-xs font-medium text-gray-600"
+        >
+          <a href="#tools" className="hover:text-black">
+            Your tools
+          </a>
+          <a href="#how-it-works" className="hover:text-black">
+            How it works
+          </a>
+          <a href="#guardrails" className="hover:text-black">
+            Guardrails
+          </a>
+          <a href="#roles" className="hover:text-black">
+            Roles
+          </a>
+          <Link href="/sign-in" className="hover:text-black">
+            Sign in
+          </Link>
+        </nav>
+        <div className="text-xs text-gray-600">
+          © {new Date().getFullYear()} {BRAND}
+        </div>
+      </div>
+    </footer>
+  );
+}

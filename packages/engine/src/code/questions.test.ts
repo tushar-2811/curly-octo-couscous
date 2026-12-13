@@ -43,6 +43,8 @@ describe('choosing the repository and clone addresses', () => {
         repos: [],
         branch: null,
         token: 'ATATT/x+y',
+        email: null,
+        branches: {},
       },
       'web',
     );
@@ -224,6 +226,10 @@ describe.skipIf(!url)('code questions', () => {
           created_at: new Date(),
           updated_at: new Date(),
         })
+        .execute();
+      await trx
+        .insertInto('workforce.employee_repos')
+        .values({ org_id: ctx.orgId, member_id: nova.id, repo: 'web' })
         .execute();
     });
     const msg = await message('where is the delete-account check?');

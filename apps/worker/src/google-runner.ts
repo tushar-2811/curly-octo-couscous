@@ -182,6 +182,16 @@ export class GoogleRunner {
             }
             done.push(p.ackId);
           } catch (err) {
+            if (permanent(err)) {
+              // Google says no for good (no access, gone, a bad request): trying again only
+              // repeats it every few seconds. Acknowledged, and logged as an error.
+              done.push(p.ackId);
+              this.deps.logger.error(
+                { err, event_id: p.message.messageId, code: codeOf(err) },
+                'google event dropped: Google refused it for good',
+              );
+              continue;
+            }
             // Not acknowledged: Pub/Sub delivers it again shortly.
             this.deps.logger.error(
               { err, event_id: p.message.messageId, code: codeOf(err) },
@@ -217,4 +227,15 @@ export class GoogleRunner {
   private sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms));
   }
+}
+
+/**
+ * A Google error that will not change by trying again. A rejected token is not one: linking
+ * the account again fixes it, and the event should still be there then.
+ */
+export function permanent(err: unknown): boolean {
+  return (
+    err instanceof GoogleApiError &&
+    (err.code === 'forbidden' || err.code === 'not_found' || err.code === 'bad_request')
+  );
 }

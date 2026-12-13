@@ -142,7 +142,7 @@ describe.skipIf(!url)('AI employees API', () => {
     expect((await call(viewer, 'GET', '/v1/employees')).statusCode).toBe(200);
     const denied = await call(viewer, 'POST', '/v1/employees', {
       display_name: 'X',
-      role_key: 'qa_engineer',
+      role_key: 'backend_engineer',
     });
     expect(denied.statusCode).toBe(403);
   });

@@ -2,7 +2,10 @@ import { existsSync } from 'node:fs';
 import { createDb } from '@aiw/db';
 import {
   chatSender,
+  codeHostFor,
   CodexAgent,
+  playwrightVersionOf,
+  DockerContainers,
   LocalSandbox,
   createModels,
   emailSender,
@@ -11,10 +14,15 @@ import {
   TicketDirectory,
   ticketCommentSender,
   type ChannelSender,
+  type SetupDeps,
+  type WorkDeps,
 } from '@aiw/engine';
+import { findRoleTemplate } from '@aiw/workforce';
 import { SecretBox } from '@aiw/platform';
 import { GoogleRunner } from './google-runner';
+import { ReviewRunner } from './review-runner';
 import { TicketRunner } from './ticket-runner';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLogger, resolveLogFormat, startTelemetry, stopTelemetry } from '@aiw/logger';
 import { Client, Connection } from '@temporalio/client';
@@ -135,6 +143,16 @@ if (!chatSettings) {
   );
 }
 
+// The Figma MCP server Codex starts during ticket work, when the employee has Figma connected:
+// figma-mcp.js next to this file when built, or the TypeScript source through tsx in dev.
+const here = fileURLToPath(import.meta.url);
+const figmaServer = here.endsWith('.ts')
+  ? {
+      command: process.execPath,
+      args: ['--import', import.meta.resolve('tsx'), join(dirname(here), 'figma-mcp.ts')],
+    }
+  : { command: process.execPath, args: [join(dirname(here), 'figma-mcp.js')] };
+
 // Code questions: the employee's coding agent (Codex) in a temporary checkout.
 const code =
   config.CODE_AGENT === 'codex' && config.OPENAI_API_KEY && config.TOKEN_ENCRYPTION_KEY
@@ -146,6 +164,7 @@ const code =
         agent: new CodexAgent({
           apiKey: config.OPENAI_API_KEY,
           model: config.CODEX_MODEL || config.OPENAI_MODEL,
+          figmaServer,
         }),
         logger,
         perDay: config.CODE_SESSIONS_PER_DAY,
@@ -164,6 +183,69 @@ if (code) {
   );
 } else {
   logger.warn('code questions are off (CODE_AGENT, OPENAI_API_KEY or TOKEN_ENCRYPTION_KEY)');
+}
+
+// Ticket work: the coding agent changes the code; the project's install and checks run in
+// Docker containers; the employee opens the pull request.
+let work: WorkDeps | null = null;
+let setup: SetupDeps | null = null;
+if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
+  const containers = new DockerContainers({
+    ...(config.DOCKER_PATH ? { docker: config.DOCKER_PATH } : {}),
+    cpus: config.WORK_CPUS,
+    memoryMb: config.WORK_MEMORY_MB,
+  });
+  const docker = await containers.available();
+  // Dev evidence: screenshots of web frontend changes, on the ticket.
+  const evidenceVersion =
+    config.EVIDENCE_IMAGE === 'off' ? null : playwrightVersionOf(config.EVIDENCE_IMAGE);
+  const evidence = evidenceVersion
+    ? { image: config.EVIDENCE_IMAGE, playwright: evidenceVersion }
+    : null;
+  // On even when Docker is down now: each piece of work checks it, and says so if it is down.
+  {
+    work = {
+      db,
+      secrets: code.secrets,
+      sandbox: code.sandbox,
+      containers,
+      agent: code.agent,
+      tickets: ticketDirectory,
+      logger,
+      perDay: config.WORK_PER_DAY,
+      timeoutMs: config.WORK_SESSION_MINUTES * 60_000,
+      stepTimeoutMs: config.WORK_STEP_MINUTES * 60_000,
+      maxRounds: config.WORK_MAX_ROUNDS,
+      evidence,
+    };
+    setup = {
+      db,
+      secrets: code.secrets,
+      sandbox: code.sandbox,
+      containers,
+      logger,
+      specialtyOf: (roleKey) => findRoleTemplate(roleKey)?.specialty ?? null,
+      stepTimeoutMs: config.WORK_STEP_MINUTES * 60_000,
+      evidence,
+    };
+    logger.info(
+      {
+        docker,
+        per_day: config.WORK_PER_DAY,
+        session_min: config.WORK_SESSION_MINUTES,
+        rounds: config.WORK_MAX_ROUNDS,
+        evidence: evidence?.image ?? 'off',
+      },
+      'ticket work enabled: code changes checked in Docker containers',
+    );
+    if (!docker) {
+      logger.error(
+        'Docker is not running on this machine: ticket work and repository checks are refused until it is (start Docker Desktop, or set WORK_SANDBOX=off)',
+      );
+    }
+  }
+} else {
+  logger.warn('ticket work is off (WORK_SANDBOX, code questions or ticket trackers are off)');
 }
 
 // A sender for each channel that is set up: the engine delivers through these.
@@ -194,6 +276,8 @@ const worker = await Worker.create({
     ticketActionsPerHour: config.TICKET_ACTIONS_PER_HOUR,
     ticketDirectory,
     code,
+    work,
+    setup,
     senders,
   }),
   interceptors: { activity: [() => ({ inbound: new ActivityLoggingInterceptor(logger) })] },
@@ -253,11 +337,34 @@ const ticketIntake = ticketDirectory
   : null;
 ticketIntake?.start();
 
+// Review comments on the pull requests AI employees opened (with ticket work on).
+const reviewWatcher =
+  work && config.REVIEW_MAX_REVISIONS > 0
+    ? new ReviewRunner({
+        db,
+        reviews: {
+          db,
+          secrets: work.secrets,
+          logger,
+          quietMs: config.REVIEW_QUIET_MINUTES * 60_000,
+          maxRevisions: config.REVIEW_MAX_REVISIONS,
+          codeHost: codeHostFor,
+        },
+        client,
+        taskQueue: config.TEMPORAL_TASK_QUEUE,
+        logger,
+        pollSeconds: config.REVIEW_POLL_SECONDS,
+      })
+    : null;
+if (work && !reviewWatcher) logger.warn('review comments are off (REVIEW_MAX_REVISIONS=0)');
+reviewWatcher?.start();
+
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     clearInterval(sweepTimer);
     void googleIntake?.stop();
     void ticketIntake?.stop();
+    void reviewWatcher?.stop();
     logger.info({ signal }, 'shutting down worker; finishing in-flight tasks');
     worker.shutdown();
   });

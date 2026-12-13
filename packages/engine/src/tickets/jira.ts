@@ -31,7 +31,13 @@ export interface AdfNode {
   content?: AdfNode[];
 }
 
-type Adf = { type?: string; text?: string; attrs?: Record<string, unknown>; content?: Adf[] };
+type Adf = {
+  type?: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  marks?: { type: string; attrs?: Record<string, unknown> }[];
+  content?: Adf[];
+};
 
 /** Atlassian Document Format to plain text: paragraphs, lists, mentions, links, code. */
 export function adfToText(node: unknown): string {
@@ -40,8 +46,12 @@ export function adfToText(node: unknown): string {
   const n = node as Adf;
   const inner = (sep = '') => (n.content ?? []).map((c) => adfToText(c)).join(sep);
   switch (n.type) {
-    case 'text':
-      return n.text ?? '';
+    case 'text': {
+      // Linked words keep their address ("Design" linking to Figma).
+      const href = (n.marks ?? []).find((m) => m.type === 'link')?.attrs?.href;
+      const text = n.text ?? '';
+      return typeof href === 'string' && href && href !== text ? `${text} (${href})` : text;
+    }
     case 'hardBreak':
       return '\n';
     case 'mention':
@@ -50,6 +60,7 @@ export function adfToText(node: unknown): string {
       return String(n.attrs?.text ?? n.attrs?.shortName ?? '');
     case 'inlineCard':
     case 'blockCard':
+    case 'embedCard':
       return String(n.attrs?.url ?? '');
     case 'date':
       return n.attrs?.timestamp
@@ -318,6 +329,73 @@ export class JiraCloudClient implements TicketWriter {
       `/rest/api/3/issue/${encodeURIComponent(key)}/comment`,
       {
         body: richTextToAdf(body),
+        ...(tag ? { properties: [{ key: OWN_COMMENT_PROPERTY, value: tag }] } : {}),
+      },
+    );
+    return { id: out.id };
+  }
+
+  /**
+   * Upload the pictures as attachments, then a comment in wiki markup (API v2), where
+   * !name.png! shows an attachment inline: Atlassian documents (v3) cannot point at one.
+   */
+  async commentWithPictures(
+    key: string,
+    wiki: string,
+    pictures: { name: string; data: Buffer }[],
+    tag?: Record<string, unknown>,
+  ): Promise<{ id: string }> {
+    this.mustAllow(key);
+    if (pictures.length > 0) {
+      const form = new FormData();
+      for (const p of pictures) {
+        form.append('file', new Blob([new Uint8Array(p.data)], { type: 'image/png' }), p.name);
+      }
+      let response: Response;
+      try {
+        response = await fetch(
+          `${this.options.baseUrl.replace(/\/$/, '')}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`,
+          {
+            method: 'POST',
+            // Jira refuses uploads without this header (its guard against cross-site forms).
+            headers: {
+              authorization: this.auth,
+              accept: 'application/json',
+              'x-atlassian-token': 'no-check',
+            },
+            body: form,
+            signal: AbortSignal.timeout(Math.max(this.timeoutMs, 60_000)),
+          },
+        );
+      } catch (err) {
+        if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+          throw new TicketError('timeout', 'Jira did not take the attachments in time');
+        }
+        throw new TicketError('unavailable', 'Could not reach Jira');
+      }
+      if (!response.ok) {
+        const detail = (await response.text().catch(() => '')).slice(0, 300);
+        const s = response.status;
+        if (s === 401) throw new TicketError('auth', 'Jira rejected the API token or email', s);
+        if (s === 403) {
+          throw new TicketError('forbidden', `Jira refused the attachments: ${detail}`, s);
+        }
+        if (s === 404) throw new TicketError('not_found', 'The ticket was not found', s);
+        if (s === 413) {
+          throw new TicketError('bad_request', 'The pictures are larger than Jira allows', s);
+        }
+        throw new TicketError(
+          s >= 500 ? 'unavailable' : 'bad_request',
+          `Jira rejected the attachments: ${detail}`,
+          s,
+        );
+      }
+    }
+    const out = await this.write<{ id: string }>(
+      'POST',
+      `/rest/api/2/issue/${encodeURIComponent(key)}/comment`,
+      {
+        body: wiki,
         ...(tag ? { properties: [{ key: OWN_COMMENT_PROPERTY, value: tag }] } : {}),
       },
     );

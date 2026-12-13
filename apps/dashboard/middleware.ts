@@ -15,6 +15,6 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except sign-in, the API proxy, Next internals and static files.
-  matcher: ['/((?!sign-in|api/|_next/|favicon.ico|.*\\..*).*)'],
+  // Everything except the landing page (/), sign-in, the API proxy, Next internals and static files.
+  matcher: ['/((?!sign-in|api/|_next/|favicon.ico|.*\\..*).+)'],
 };

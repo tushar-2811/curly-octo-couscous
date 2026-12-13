@@ -1,4 +1,6 @@
 import type {
+  CodeAccount,
+  CodeHostClient,
   Embedder,
   StructuredLlm,
   TicketDirectory,
@@ -19,6 +21,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from './errors';
 import type { GoogleOAuth } from './google-oauth';
 import type { OnboardingSignals } from './onboarding';
+import type { RepoChecks } from './repo-checks';
 import { SESSION_COOKIE, type SessionClaims, type SessionCodec } from './session';
 
 declare module 'fastify' {
@@ -46,6 +49,8 @@ export interface ToolDeps {
     /** Allowed projects or repositories the account cannot open. */
     missing: string[];
   }>;
+  /** The code host client for an employee's account (tests pass a fake). */
+  codeHost?: (account: CodeAccount) => CodeHostClient;
 }
 
 export interface AuthDeps {
@@ -62,6 +67,8 @@ export interface AuthDeps {
   onboarding?: OnboardingSignals;
   /** Connecting tools (Jira) for the organization and its AI employees. */
   tools?: ToolDeps;
+  /** Starts repository setup checks in the worker. Absent: setups wait until checked. */
+  repoChecks?: RepoChecks;
   /** Message handling (Phase 2). `llm` is null until OPENAI_API_KEY is set. */
   engine?: {
     llm: StructuredLlm | null;

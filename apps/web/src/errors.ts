@@ -35,6 +35,7 @@ const WORKFORCE_STATUS: Record<WorkforceError['code'], number> = {
   last_admin: 409,
   invalid_state: 409,
   unknown_template: 422,
+  role_unavailable: 422,
   email_domain: 422,
   invalid_value: 422,
 };

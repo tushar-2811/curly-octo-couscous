@@ -1,8 +1,7 @@
 /**
  * Code hosts (Bitbucket, GitHub): where an organization's repositories live. An AI employee
- * uses its own account on one. For now the engine checks an account while it is connected
- * during onboarding; code questions and ticket work are done by a coding agent working in a
- * checkout made with this account (later steps).
+ * uses its own account on one: it is checked while it is connected during onboarding, code
+ * questions and ticket work clone with it, and ticket work opens pull requests with it.
  */
 
 export type CodeHostErrorCode =
@@ -47,4 +46,72 @@ export interface CodeHostClient {
   ownerExists(owner: string): Promise<boolean>;
   /** What the account may do in each repository of the owner. */
   repoAccess(owner: string, repos: string[]): Promise<RepoAccess[]>;
+  /** The open pull request from a branch, if there is one. */
+  findPullRequest(owner: string, repo: string, source: string): Promise<PullRequest | null>;
+  /** Open a pull request from `source` into `destination`. */
+  openPullRequest(owner: string, repo: string, pr: NewPullRequest): Promise<PullRequest>;
+  /** Repositories of the owner this account can open, most recently changed first. */
+  listRepos(owner: string, limit: number): Promise<RepoInfo[]>;
+  /** A repository's branches, most recently changed first. */
+  listBranches(owner: string, repo: string, limit: number): Promise<string[]>;
+  /** The names at the repository's root and its package.json and pubspec, without cloning. */
+  rootFiles(owner: string, repo: string, branch: string): Promise<RootFiles>;
+  /** Whether a pull request is still open; null when it cannot be found. */
+  pullRequestState(owner: string, repo: string, id: string): Promise<PullRequestState | null>;
+  /**
+   * People's comments on a pull request made after `since`: general comments, comments on
+   * lines, and review summaries (bare approvals are left out). Oldest first.
+   */
+  pullRequestComments(
+    owner: string,
+    repo: string,
+    id: string,
+    since: Date,
+  ): Promise<PullRequestComment[]>;
+  /** Comment on a pull request (Markdown). */
+  commentOnPullRequest(owner: string, repo: string, id: string, body: string): Promise<void>;
+}
+
+export type PullRequestState = 'open' | 'merged' | 'closed';
+
+export interface PullRequestComment {
+  /** Unique within the pull request, across kinds of comment. */
+  id: string;
+  authorId: string;
+  author: string;
+  /** How to @mention the author in a comment on this host. */
+  mention: string;
+  body: string;
+  /** A comment on a line: the file and the line in the changed version. */
+  path: string | null;
+  line: number | null;
+  /** "changes_requested" for a review asking for changes. */
+  review: string | null;
+  createdAt: string;
+}
+
+export interface RepoInfo {
+  /** The slug or name used in URLs: "pf-frontend". */
+  name: string;
+  mainBranch: string | null;
+  updatedAt: string | null;
+  description: string | null;
+}
+
+export interface RootFiles {
+  files: string[];
+  packageJson: string | null;
+}
+
+export interface NewPullRequest {
+  title: string;
+  /** Markdown. */
+  description: string;
+  source: string;
+  destination: string;
+}
+
+export interface PullRequest {
+  id: string;
+  url: string;
 }

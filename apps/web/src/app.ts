@@ -16,6 +16,7 @@ import { registerInboxRoutes } from './routes/inbox';
 import { registerMemoryRoutes } from './routes/memory';
 import { registerStructureRoutes } from './routes/structure';
 import { registerToolRoutes } from './routes/tools';
+import { registerRepoRoutes } from './routes/repos';
 
 export interface BuildAppOptions {
   logger: Logger;
@@ -76,6 +77,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     registerInboxRoutes(app, options.auth);
     registerMemoryRoutes(app, options.auth);
     registerToolRoutes(app, options.auth);
+    registerRepoRoutes(app, options.auth);
   }
 
   return app;

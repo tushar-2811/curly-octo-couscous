@@ -22,7 +22,7 @@ export function SetupForm() {
         method: 'POST',
         body: { name: form.get('name'), domain: form.get('domain') },
       });
-      router.replace('/');
+      router.replace('/overview');
       router.refresh();
     } catch (err) {
       setError(err instanceof ClientApiError ? err : null);

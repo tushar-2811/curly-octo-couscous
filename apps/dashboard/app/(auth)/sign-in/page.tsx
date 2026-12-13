@@ -13,7 +13,9 @@ export const dynamic = 'force-dynamic';
 /** Only allow same-site relative paths as the post-sign-in destination. */
 function safeNext(value: string | string[] | undefined): string {
   const next = Array.isArray(value) ? value[0] : value;
-  return next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+  return next && next !== '/' && next.startsWith('/') && !next.startsWith('//')
+    ? next
+    : '/overview';
 }
 
 export default async function SignInPage({

@@ -55,4 +55,12 @@ export const ERROR_LABELS: Record<string, string> = {
   refused: 'The model refused to classify this message',
   incomplete: 'The model stopped before finishing',
   invalid_output: 'The model returned JSON that did not match the schema',
+  // Sending the reply (channel_code).
+  google_chat_forbidden:
+    "Google Chat didn't let it reply: its account hasn't joined this chat. Accept the chat signed in as the employee at chat.google.com, or have your Workspace admin turn on accepting chat invitations automatically (for new chats).",
+  google_chat_not_found: 'Google Chat could not find this chat any more',
+  google_chat_bad_request: 'Google Chat rejected the reply',
+  google_chat_reauth_required: 'Its Google account needs linking again',
+  gmail_forbidden: "Gmail didn't let it send the reply",
+  gmail_reauth_required: 'Its Google account needs linking again',
 };

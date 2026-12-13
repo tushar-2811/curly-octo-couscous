@@ -14,7 +14,7 @@ import { findRoleTemplate, type IntegrationKey } from './role-templates';
  */
 
 /** Tools that can be connected today. The others show as coming in a later update. */
-export const AVAILABLE_TOOLS: readonly IntegrationKey[] = ['jira', 'git_host'];
+export const AVAILABLE_TOOLS: readonly IntegrationKey[] = ['jira', 'git_host', 'figma'];
 
 export function toolAvailable(kind: string): boolean {
   return (AVAILABLE_TOOLS as readonly string[]).includes(kind);

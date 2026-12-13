@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { BRAND } from '@/components/landing/icons';
 
 /** Sign-in and first-run setup: centered, no navigation. */
 export default function AuthLayout({ children }: { children: ReactNode }) {
@@ -10,9 +11,9 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
             className="flex size-6 items-center justify-center rounded bg-black text-xs text-white"
             aria-hidden
           >
-            AI
+            O
           </span>
-          Workforce
+          {BRAND}
         </div>
         {children}
       </div>

@@ -11,19 +11,21 @@ import type { Logger } from '@aiw/logger';
 import { recordChange } from '@aiw/platform';
 import { PROMPT_VERSION, type Classification } from './classification';
 import {
-  ACK_TEXT,
+  ackText,
   ANSWER_PROMPT_VERSION,
   draftReply,
   fallbackReply,
   replyTask,
   type Evidence,
 } from './answer';
+import { fillerIn } from './voice/house';
+import { personaBlock } from './voice/persona';
 import { classifyMessage } from './classifier';
 import type { Embedder } from './embeddings';
 import { loadConversation } from './context';
 import { channelFor, handlesForIdentity } from './channels/registry';
 import { orgChartEvidence } from './org-chart';
-import { runTicketActions } from './tickets/actions';
+import { runTicketActions, type WorkQueue } from './tickets/actions';
 import { ticketEvidence } from './tickets/evidence';
 import type { TicketDirectory } from './tickets/directory';
 import { answerCodeQuestion, type CodeDeps } from './code/questions';
@@ -53,6 +55,17 @@ export interface EngineDeps {
   ticketDirectory?: TicketDirectory | null;
   /** Code questions: the employee's coding agent in a sandboxed checkout. Null when off. */
   code?: CodeDeps | null;
+  /** Ticket work (writing the code for a ticket): queues it. Null when off. */
+  work?: WorkQueue | null;
+  /** Ticket work waiting for an answer: this message may be it (code/work.ts). */
+  resumeWork?:
+    | ((input: {
+        orgId: string;
+        employeeId: string;
+        message: InboundMessage;
+        ticketKey: string | null;
+      }) => Promise<{ sessionId: string; issueKey: string; question: string } | null>)
+    | null;
   /** Send a queued reply right away (Chat). Used for "Looking into it…" before slow work. */
   deliverNow?: (reply: OutboundMessage) => Promise<OutboundMessage>;
   logger: Logger;
@@ -71,6 +84,8 @@ export interface ProcessResult {
   replies: OutboundMessage[];
   /** True when the message had already been decided and nothing ran again. */
   alreadyDecided: boolean;
+  /** Ticket work this message queued, still waiting to run. */
+  workIds: string[];
 }
 
 export class EngineError extends Error {
@@ -116,12 +131,20 @@ export async function processMessage(
         .where('in_reply_to', '=', messageId)
         .orderBy('id')
         .execute();
-      return { done: true as const, message, decision, replies };
+      // Work it queued that never started (the last attempt stopped early): start it now.
+      const queued = await trx
+        .selectFrom('conversations.code_sessions')
+        .select('id')
+        .where('message_id', '=', messageId)
+        .where('kind', '=', 'change')
+        .where('status', '=', 'queued')
+        .execute();
+      return { done: true as const, message, decision, replies, workIds: queued.map((q) => q.id) };
     }
     const employee = await trx
       .selectFrom('workforce.members as m')
       .innerJoin('workforce.ai_profiles as p', 'p.member_id', 'm.id')
-      .select(['m.id', 'm.display_name', 'm.email', 'm.title', 'p.role_key'])
+      .select(['m.id', 'm.display_name', 'm.email', 'm.title', 'p.role_key', 'p.instructions'])
       .where('m.id', '=', message.employee_id)
       .where('m.type', '=', 'ai')
       .executeTakeFirst();
@@ -159,6 +182,7 @@ export async function processMessage(
       memory: null,
       replies: loaded.replies,
       alreadyDecided: true,
+      workIds: loaded.workIds,
     };
   }
 
@@ -194,8 +218,28 @@ export async function processMessage(
     },
   );
 
+  // Another AI employee it already answered lately: no reply, so two of them can't keep
+  // replying to each other. A fixed rule, never left to the model.
+  const aiLoop =
+    !facts.from_self && message.sender_member_id
+      ? await recentAiReplies(deps.db, orgId, employee.id, message.sender_member_id).catch(
+          (err: unknown) => {
+            log.error({ err }, 'could not check replies to another AI employee');
+            return null;
+          },
+        )
+      : null;
+  const aiCapped = aiLoop !== null && aiLoop.replies >= AI_REPLY_LIMIT;
+  if (aiCapped) {
+    log.warn(
+      { sender_member_id: message.sender_member_id, replies: aiLoop.replies },
+      'from another AI employee it already answered lately: no reply',
+    );
+  }
+
   // Skip the model when the rules already decide without it.
-  const skipModel = facts.from_self || (!facts.sender_is_member && !facts.sender_in_domain);
+  const skipModel =
+    facts.from_self || (!facts.sender_is_member && !facts.sender_in_domain) || aiCapped;
   let classification: Classification | null = null;
   let corrections: string[] = [];
   let call: StructuredResult | null = null;
@@ -231,7 +275,44 @@ export async function processMessage(
     }
   }
 
-  let decision: Decision = decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
+  let decision: Decision = aiCapped
+    ? {
+        action: 'remember',
+        reasons: [
+          `From another AI employee (${aiLoop!.name}) it already answered in the last hour: kept for memory, no reply, so the two can't keep replying to each other`,
+        ],
+        needs: [],
+        ackFirst: false,
+      }
+    : decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
+  // The ticket for work asked for earlier in this conversation (it asked for one): start it.
+  const namedKeys = ticketKeysIn([message.subject, message.body].filter(Boolean).join('\n'));
+  const ticketFor =
+    namedKeys.length > 0 &&
+    !facts.from_self &&
+    message.sender_member_id &&
+    decision.action !== 'ignore' &&
+    decision.action !== 'decline'
+      ? await waitingTicketRequest(deps.db, orgId, employee.id, message).catch((err: unknown) => {
+          log.error({ err }, 'could not look for work waiting for a ticket');
+          return null;
+        })
+      : null;
+  if (ticketFor) {
+    log.info(
+      { request_id: ticketFor.id, keys: namedKeys },
+      'a ticket for work asked for earlier; starting it',
+    );
+    decision = {
+      action: 'reply',
+      reasons: [
+        `Names the ticket (${namedKeys.join(', ')}) for work ${ticketFor.requester} asked for earlier: starting it`,
+      ],
+      needs: [...new Set<Decision['needs'][number]>(['tickets', ...decision.needs])],
+      ackFirst: true,
+      actOnTickets: true,
+    };
+  }
   if (!deps.llm && (decision.action === 'reply' || decision.action === 'acknowledge')) {
     // Without a model nothing can be written; keep it rather than claim a reply.
     decision = {
@@ -306,6 +387,7 @@ export async function processMessage(
   ]);
 
   let replies: OutboundMessage[] = [];
+  const workIds: string[] = [];
   if (wantsReply && deps.llm) {
     const outStatus: 'draft' | 'queued' = channel.test ? 'draft' : 'queued';
     const base = { org_id: orgId, employee_id: employee.id, in_reply_to: messageId };
@@ -317,7 +399,7 @@ export async function processMessage(
             {
               ...base,
               kind: 'ack',
-              body: ACK_TEXT,
+              body: ackText(messageId),
               status: outStatus,
               answered: null,
               sources: '[]',
@@ -366,6 +448,7 @@ export async function processMessage(
         keys: [
           ...(ticketOfMessage ? [ticketOfMessage] : []),
           ...(classification?.references.ticket_keys ?? []),
+          ...(ticketFor ? namedKeys : []),
         ],
         text: queryText,
         summary: classification?.summary ?? null,
@@ -417,10 +500,37 @@ export async function processMessage(
     }
     // A request to change tickets: do it now, within the guardrails, then confirm in the reply.
     const ticketNotes: string[] = [];
-    if (decision.actOnTickets) {
+    // An answer to a question its ticket work asked (here or on the ticket): carry on with it.
+    const resumed =
+      deps.resumeWork &&
+      message.sender_member_id &&
+      !facts.from_self &&
+      classification?.intent !== 'social'
+        ? await deps
+            .resumeWork({
+              orgId,
+              employeeId: employee.id,
+              message: saved.updated,
+              ticketKey: ticketOfMessage,
+            })
+            .catch((err: unknown) => {
+              log.error({ err }, 'could not check for ticket work waiting for an answer');
+              return null;
+            })
+        : null;
+    if (resumed) {
+      workIds.push(resumed.sessionId);
+      ticketNotes.push(
+        `This message answers the question you asked while working on ${resumed.issueKey} ("${resumed.question.slice(0, 300)}"). You are carrying on with the work now, with their answer, and will post the pull request here when it is ready. Thank them and say exactly that, in one or two sentences.`,
+      );
+    } else if (decision.actOnTickets) {
       if (!actor) {
         ticketNotes.push(
           'You cannot change tickets yet (it is not switched on). Say what you would do instead.',
+        );
+      } else if (ticketFor && (tickets.searched || tickets.tickets.length === 0)) {
+        ticketNotes.push(
+          `They named ${namedKeys.join(', ')} for the work ${ticketFor.requester} asked for, but you could not find that ticket or cannot see it. Say so and ask them to check the key. Do not start the work yet.`,
         );
       } else if (tickets.searched || tickets.tickets.length === 0) {
         ticketNotes.push('No ticket was changed: none was named, so ask which ticket they mean.');
@@ -432,6 +542,7 @@ export async function processMessage(
             writer: actor,
             logger: log,
             perHour: deps.ticketActionsPerHour ?? 20,
+            work: deps.work ?? null,
           },
           {
             orgId,
@@ -440,10 +551,48 @@ export async function processMessage(
             thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
             tickets: tickets.tickets,
             via: channel.name,
+            repoHints: classification?.references.repos ?? [],
+            ...(ticketFor
+              ? { earlierRequest: { sender: ticketFor.requester, text: ticketFor.request } }
+              : {}),
           },
         );
         ticketNotes.push(...actions.notes);
+        workIds.push(...actions.workIds);
+        if (ticketFor && actions.workIds.length > 0) {
+          await withTenant(deps.db, orgId, (trx) =>
+            trx
+              .updateTable('conversations.ticket_requests')
+              .set({
+                status: 'started',
+                issue_key: tickets.tickets[0]?.key ?? namedKeys[0] ?? null,
+                started_by: messageId,
+                updated_at: new Date(),
+              })
+              .where('id', '=', ticketFor.id)
+              .execute(),
+          ).catch((err: unknown) => log.error({ err }, 'could not mark the request as started'));
+        }
       }
+    } else if (decision.askForTicket) {
+      // It works only from a ticket: ask for one, and remember the request until it comes.
+      await withTenant(deps.db, orgId, (trx) =>
+        trx
+          .insertInto('conversations.ticket_requests')
+          .values({
+            org_id: orgId,
+            employee_id: employee.id,
+            message_id: messageId,
+            conversation_key: message.conversation_key,
+            requester: (message.sender_name ?? message.sender_email ?? 'Someone').slice(0, 300),
+            request: [message.subject, message.body].filter(Boolean).join('\n').slice(0, 8000),
+          })
+          .onConflict((oc) => oc.column('message_id').doNothing())
+          .execute(),
+      ).catch((err: unknown) => log.error({ err }, 'could not remember the work request'));
+      ticketNotes.push(
+        'They asked you to do work but named no ticket. You work only from a Jira ticket: your branch is named after it (for example feature/PF-9870-yourname) and the work is tracked there. Ask them for the ticket key (for example PF-9870) and say you will start as soon as they share it here. Do not start or promise the work, do not say you noted it, and do not offer to create the ticket yourself.',
+      );
     }
     // Who the reply may @mention: the sender and the people the answer is about.
     const provider = reader?.provider ?? null;
@@ -501,7 +650,14 @@ export async function processMessage(
     let row: Parameters<typeof insertReplies>[2][number];
     try {
       const draft = await draftReply(deps.llm, {
-        employee: { name: employee.display_name, role: employee.title ?? employee.role_key },
+        employee: {
+          name: employee.display_name,
+          role: employee.title ?? employee.role_key,
+          persona: personaBlock({
+            roleKey: employee.role_key,
+            instructions: employee.instructions,
+          }),
+        },
         channel: { name: channel.name, style: channel.style },
         mentionable: mentionable.map((p) => p.name),
         senderName: message.sender_name ?? message.sender_email ?? 'Someone',
@@ -554,6 +710,10 @@ export async function processMessage(
         output_tokens: draft.call.outputTokens,
         error_code: null,
       };
+      // Sounding like a bot is logged, not blocked: the reply still goes out.
+      const filler = fillerIn(draft.reply);
+      if (filler.length > 0)
+        log.warn({ filler, task }, 'the reply has phrases outside the house voice');
       log.info(
         {
           task,
@@ -618,6 +778,7 @@ export async function processMessage(
     memory,
     replies,
     alreadyDecided: false,
+    workIds,
   };
 }
 
@@ -662,4 +823,72 @@ async function insertReplies(
   return withTenant(deps.db, orgId, (trx) =>
     trx.insertInto('conversations.outbound_messages').values(rows).returningAll().execute(),
   );
+}
+
+/** Ticket keys written in a message (PF-9870, also inside a ticket link). */
+export function ticketKeysIn(text: string): string[] {
+  return [...new Set(text.toUpperCase().match(/\b[A-Z][A-Z0-9_]{1,9}-\d{1,7}\b/g) ?? [])].slice(
+    0,
+    5,
+  );
+}
+
+/** How long a work request waits for its ticket. */
+const TICKET_WAIT_DAYS = 3;
+
+/** Replies to the same other AI employee per window; after that it only remembers. */
+export const AI_REPLY_LIMIT = 1;
+const AI_REPLY_WINDOW_MS = 60 * 60_000;
+
+/**
+ * When the sender is another AI employee: its name and how many replies this employee sent
+ * (or queued) to its messages in the last hour. Null when the sender is a person.
+ */
+async function recentAiReplies(
+  db: Kysely<Database>,
+  orgId: string,
+  employeeId: string,
+  senderId: string,
+): Promise<{ name: string; replies: number } | null> {
+  return withTenant(db, orgId, async (trx) => {
+    const sender = await trx
+      .selectFrom('workforce.members')
+      .select(['type', 'display_name'])
+      .where('id', '=', senderId)
+      .executeTakeFirst();
+    if (sender?.type !== 'ai') return null;
+    const row = await trx
+      .selectFrom('conversations.outbound_messages as o')
+      .innerJoin('conversations.inbound_messages as i', 'i.id', 'o.in_reply_to')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('o.employee_id', '=', employeeId)
+      .where('o.kind', '=', 'reply')
+      // Drafted counts too: a reply it means to send.
+      .where('o.status', 'in', ['draft', 'queued', 'sent'])
+      .where('i.sender_member_id', '=', senderId)
+      .where('o.created_at', '>', new Date(Date.now() - AI_REPLY_WINDOW_MS))
+      .executeTakeFirstOrThrow();
+    return { name: sender.display_name, replies: Number(row.n) };
+  });
+}
+
+/** The newest work request in this conversation still waiting for a ticket, if any. */
+async function waitingTicketRequest(
+  db: Kysely<Database>,
+  orgId: string,
+  employeeId: string,
+  message: { id: string; conversation_key: string },
+) {
+  return withTenant(db, orgId, (trx) =>
+    trx
+      .selectFrom('conversations.ticket_requests')
+      .select(['id', 'requester', 'request'])
+      .where('employee_id', '=', employeeId)
+      .where('conversation_key', '=', message.conversation_key)
+      .where('status', '=', 'waiting')
+      .where('message_id', '<>', message.id)
+      .where('created_at', '>', new Date(Date.now() - TICKET_WAIT_DAYS * 86_400_000))
+      .orderBy('created_at', 'desc')
+      .executeTakeFirst(),
+  ).then((r) => r ?? null);
 }

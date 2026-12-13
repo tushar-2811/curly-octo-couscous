@@ -4,6 +4,7 @@ import {
   BitbucketClient,
   createModels,
   GitHubClient,
+  FigmaClient,
   JiraCloudClient,
   TicketDirectory,
   type CodeHostClient,
@@ -16,6 +17,7 @@ import { loadWebConfig } from './config';
 import { HttpGoogleOAuth } from './google-oauth';
 import { TemporalMessageDispatcher } from './messages';
 import { TemporalOnboardingSignals } from './onboarding';
+import { TemporalRepoChecks } from './repo-checks';
 import { SessionCodec } from './session';
 
 const config = loadWebConfig();
@@ -57,6 +59,8 @@ const tools: ToolDeps | undefined = toolSecrets
   ? {
       secrets: toolSecrets,
       verify: async ({ kind, baseUrl, settings, email, secret }) => {
+        // Figma: the token's own account; designs are opened as the work links them.
+        if (kind === 'figma') return { account: await new FigmaClient(secret).me(), missing: [] };
         if (kind === 'git_host') {
           const code: CodeHostClient =
             settings.host === 'github'
@@ -129,6 +133,14 @@ const app = await buildApp({
       ticketDirectory,
     },
     ...(tools ? { tools } : {}),
+    repoChecks: new TemporalRepoChecks(
+      {
+        address: config.TEMPORAL_ADDRESS,
+        namespace: config.TEMPORAL_NAMESPACE,
+        taskQueue: config.TEMPORAL_TASK_QUEUE,
+      },
+      logger,
+    ),
     onboarding: new TemporalOnboardingSignals(
       {
         address: config.TEMPORAL_ADDRESS,

@@ -16,10 +16,11 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { clientFetch } from '@/lib/client-api';
+import { BRAND } from '@/components/landing/icons';
 import { cn } from '@/lib/utils';
 
 const NAV = [
-  { href: '/', label: 'Overview', icon: LayoutDashboard },
+  { href: '/overview', label: 'Overview', icon: LayoutDashboard },
   { href: '/organization', label: 'Organization', icon: Building2 },
   { href: '/people', label: 'People', icon: Users },
   { href: '/employees', label: 'AI employees', icon: Bot },
@@ -29,7 +30,7 @@ const NAV = [
 ] as const;
 
 function isActive(pathname: string, href: string): boolean {
-  return href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
+  return pathname === href || pathname.startsWith(`${href}/`);
 }
 
 export function AppShell({
@@ -122,14 +123,14 @@ export function AppShell({
 
 function Brand() {
   return (
-    <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
+    <Link href="/overview" className="flex items-center gap-2 font-semibold tracking-tight">
       <span
         className="flex size-6 items-center justify-center rounded bg-black text-xs text-white"
         aria-hidden
       >
-        AI
+        O
       </span>
-      Workforce
+      {BRAND}
     </Link>
   );
 }

@@ -57,6 +57,8 @@ export function roleTemplateDto(t: RoleTemplate) {
     name: t.name,
     summary: t.summary,
     default_title: t.defaultTitle,
+    available: t.available,
+    evidence: t.evidence,
     base_instructions: t.baseInstructions,
     capabilities: t.capabilities,
     integrations: t.integrations,

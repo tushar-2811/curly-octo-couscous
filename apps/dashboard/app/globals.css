@@ -25,6 +25,11 @@
   html {
     color-scheme: light;
   }
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
   body {
     @apply bg-white text-black antialiased;
   }
@@ -55,6 +60,118 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-shimmer,
   .animate-spin {
+    animation: none;
+  }
+}
+
+/* ── Landing page ───────────────────────────────────────────────────────────── */
+
+@keyframes beam {
+  0% {
+    stroke-dashoffset: 240;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes rise {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes progress {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes progress-y {
+  0% {
+    transform: scaleY(0);
+  }
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+@utility animate-progress-y {
+  transform-origin: top;
+  animation: progress-y linear forwards;
+}
+
+@utility animate-beam {
+  stroke-dasharray: 22 218;
+  animation: beam 3.6s linear infinite;
+}
+
+@utility animate-beam-late {
+  stroke-dasharray: 22 218;
+  animation: beam 3.6s linear 1.8s infinite;
+}
+
+@utility animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee 48s linear infinite;
+}
+
+@utility animate-rise {
+  animation: rise 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@utility animate-progress {
+  transform-origin: left;
+  animation: progress linear forwards;
+}
+
+@utility bg-hairline-grid {
+  background-image:
+    linear-gradient(to right, rgb(0 0 0 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(0 0 0 / 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+@utility bg-night-grid {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.05) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+@utility edge-fade {
+  mask-image: linear-gradient(to right, transparent, black 10%, black 90%, transparent);
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-beam,
+  .animate-beam-late,
+  .animate-marquee,
+  .animate-rise,
+  .animate-progress,
+  .animate-progress-y {
     animation: none;
   }
 }
