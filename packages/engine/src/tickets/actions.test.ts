@@ -341,6 +341,12 @@ describe.skipIf(!url)('jira actions', () => {
       queued.push(input);
       return { sessionId: `00000000-0000-7000-8000-00000000000${queued.length}` };
     };
+    await inOrg((trx) =>
+      trx
+        .insertInto('workforce.employee_repos')
+        .values(['web', 'api'].map((repo) => ({ org_id: ctx.orgId, member_id: nova.id, repo })))
+        .execute(),
+    );
     const message = await ask('@Nova can you do PF-1 in the web repo?');
     llm.next.push({
       act: true,
@@ -358,6 +364,13 @@ describe.skipIf(!url)('jira actions', () => {
       repoHints: ['web'],
     });
     expect(llm.requests.at(-1)!.input).not.toContain('Can you write code');
+    // It is told where it writes code, and that someone else's ticket doesn't stop it.
+    expect(llm.requests.at(-1)!.input).toContain(
+      'You write code in these repositories (you have their code): api, web.',
+    );
+    expect(llm.requests.at(-1)!.instructions).toContain(
+      'A ticket assigned to someone else does not stop you',
+    );
     expect(writer.calls.map((c) => c.op)).toEqual(['transition']);
     expect(queued).toHaveLength(1);
     expect(queued[0]).toMatchObject({
@@ -390,6 +403,8 @@ describe.skipIf(!url)('jira actions', () => {
       ],
     });
     const none = await runTicketActions(deps(), request(message));
+    // It can't write code: no repositories are named to it.
+    expect(llm.requests.at(-1)!.input).not.toContain('You write code in');
     expect(llm.requests.at(-1)!.instructions).toContain('Never comment that you have started');
     expect(none.workIds).toEqual([]);
     // Nothing on the ticket says the work started: not taken, not moved, no comment.

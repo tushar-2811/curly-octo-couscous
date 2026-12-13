@@ -81,6 +81,20 @@ export class GitHubClient implements CodeHostClient {
     return { id: String(created.number), url: created.html_url };
   }
 
+  async updatePullRequest(
+    owner: string,
+    repo: string,
+    id: string,
+    pr: { title: string; description: string },
+  ): Promise<void> {
+    if (!/^\d+$/.test(id)) return;
+    await this.get(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${id}`,
+      { title: pr.title.slice(0, 255), body: pr.description },
+      'PATCH',
+    );
+  }
+
   /**
    * The owner's repositories this token can open, private ones included (a fine-grained token
    * only lists the repositories it was given), most recently pushed first.
@@ -198,12 +212,16 @@ export class GitHubClient implements CodeHostClient {
     if (r === null) throw new CodeHostError('not_found', `GitHub has no pull request ${id}`);
   }
 
-  /** Null on 404 (missing, or not visible to this account). With a body, a POST. */
-  private async get<T = unknown>(path: string, body?: unknown): Promise<T | null> {
+  /** Null on 404 (missing, or not visible to this account). With a body, a POST (or PATCH). */
+  private async get<T = unknown>(
+    path: string,
+    body?: unknown,
+    method: 'POST' | 'PATCH' = 'POST',
+  ): Promise<T | null> {
     let res: Response;
     try {
       res = await (this.options.fetch ?? fetch)(`${API}${path}`, {
-        method: body === undefined ? 'GET' : 'POST',
+        method: body === undefined ? 'GET' : method,
         headers: {
           authorization: `Bearer ${this.token}`,
           accept: 'application/vnd.github+json',

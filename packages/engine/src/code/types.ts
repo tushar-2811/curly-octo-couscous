@@ -50,6 +50,13 @@ export interface CodeHostClient {
   findPullRequest(owner: string, repo: string, source: string): Promise<PullRequest | null>;
   /** Open a pull request from `source` into `destination`. */
   openPullRequest(owner: string, repo: string, pr: NewPullRequest): Promise<PullRequest>;
+  /** Replace an open pull request's title and description (work done again on its ticket). */
+  updatePullRequest?(
+    owner: string,
+    repo: string,
+    id: string,
+    pr: { title: string; description: string },
+  ): Promise<void>;
   /** Repositories of the owner this account can open, most recently changed first. */
   listRepos(owner: string, limit: number): Promise<RepoInfo[]>;
   /** A repository's branches, most recently changed first. */

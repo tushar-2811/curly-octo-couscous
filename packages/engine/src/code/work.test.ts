@@ -574,6 +574,43 @@ describe.skipIf(!url)('ticket work', () => {
     );
   });
 
+  it('runs the checks a change adds, and updates its open pull request when the work is redone', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    // The change adds a typecheck script; it fails the first time.
+    agent.turn = (dir, n) => {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      pkg.scripts.typecheck = 'tsc --noEmit';
+      writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
+      writeFileSync(join(dir, 'widget.ts'), `export const widget = () => ${n};\n`);
+      return { summary: '- Added the snapshot widget', done: true, files: ['widget.ts'] };
+    };
+    let typechecks = 0;
+    containers.outcome = (r) => r.command !== 'npm run typecheck' || ++typechecks > 1;
+    // The ticket already has an open pull request on its branch (asked again).
+    const updated: { id: string; title: string; description: string }[] = [];
+    host.findPullRequest = async () =>
+      ({ id: '5', url: 'https://bitbucket.org/htds/web/pull-requests/5' }) as never;
+    (host as CodeHostClient).updatePullRequest = async (_o, _r, id, pr) => {
+      updated.push({ id, ...pr });
+    };
+    const { sessionId } = await queue('@Nova please fix PF-1');
+    const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
+    expect(out).toMatchObject({
+      status: 'done',
+      prUrl: 'https://bitbucket.org/htds/web/pull-requests/5',
+    });
+    // Not there before the change, so it ran after each round and had to pass.
+    expect(containers.runs.filter((r) => r.command === 'npm run typecheck')).toHaveLength(2);
+    expect(agent.prompts).toHaveLength(2);
+    expect(host.opened).toEqual([]);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]!.id).toBe('5');
+    expect(updated[0]!.description).toContain('typecheck');
+  });
+
   it('asks instead of guessing, and gives up after failing checks without pushing', async () => {
     containers = new FakeContainers();
     tracker = new FakeTracker();
