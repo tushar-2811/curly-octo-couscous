@@ -226,6 +226,7 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
       logger,
       specialtyOf: (roleKey) => findRoleTemplate(roleKey)?.specialty ?? null,
       stepTimeoutMs: config.WORK_STEP_MINUTES * 60_000,
+      evidence,
     };
     logger.info(
       {

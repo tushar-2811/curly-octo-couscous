@@ -46,7 +46,15 @@ describe('the summary people read', () => {
         comments: [],
       },
       request: 'do it',
-      build: { image: 'node:20', install: 'npm ci', checks: [], source: 'detected', notes: [] },
+      build: {
+        image: 'node:20',
+        install: 'npm ci',
+        checks: [],
+        source: 'detected',
+        notes: [],
+        services: [],
+        serviceVars: {},
+      },
     });
     expect(prompt).toContain('describe only the code change');
   });

@@ -180,7 +180,14 @@ export interface RepoBuild {
   checks?: string[];
   /** Serves the app for dev evidence screenshots. */
   preview?: string;
+  /** The app's sign-in page for screenshots, e.g. "/login". */
+  previewLogin?: string;
+  /** Databases next to the checks; absent: worked out from the repository. */
+  services?: ServiceKind[];
 }
+
+/** A throwaway database the checks can get. */
+export type ServiceKind = 'postgres' | 'mysql' | 'redis' | 'mongo';
 
 export interface SetupFinding {
   level: 'error' | 'warning' | 'info';
@@ -201,10 +208,17 @@ export interface RepoSetup {
     image: string;
     install: string | null;
     checks: { name: string; command: string }[];
+    /** The test services the checks got, and where each was found. */
+    services?: { kind: ServiceKind; label: string; from: string | null }[];
   } | null;
   findings: SetupFinding[];
   results: { name: string; command: string; ok: boolean; duration_ms: number; output?: string }[];
-  keys: { name: string; kind: 'env' | 'file'; use: 'install' | 'all'; updated_at: string }[];
+  keys: {
+    name: string;
+    kind: 'env' | 'file';
+    use: 'install' | 'all' | 'preview';
+    updated_at: string;
+  }[];
   error: string | null;
   duration_ms: number | null;
   checked_at: string | null;

@@ -39,7 +39,7 @@ export {
 export { createModels, type ModelSettings } from './models';
 export { EngineError, processMessage, type EngineDeps, type ProcessResult } from './process';
 export {
-  ACK_TEXT,
+  ackText,
   ANSWER_JSON_SCHEMA,
   ANSWER_PROMPT_VERSION,
   answerPrompt,
@@ -287,3 +287,12 @@ export {
   type SetupDeps,
 } from './code/setup';
 export type { RepoInfo, RootFiles } from './code/types';
+export {
+  engineering,
+  FILLER,
+  fillerIn,
+  HOUSE_VOICE,
+  personaBlock,
+  workGuidance,
+  type PersonaInput,
+} from './voice';

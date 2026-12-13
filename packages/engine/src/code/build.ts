@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { RepoBuild } from '@aiw/db';
+import type { RepoBuild, ServiceKind } from '@aiw/db';
+import { resolveServices, SERVICES } from './services';
 
 /**
  * How ticket work installs and checks a repository. An admin may set it per repository on the
@@ -16,6 +17,10 @@ export interface ResolvedBuild {
   /** Where each part came from, for the logs and the pull request. */
   source: 'settings' | 'detected' | 'mixed';
   notes: string[];
+  /** Databases started next to the checks (services.ts), and where each was found. */
+  services: { kind: ServiceKind; label: string; from: string | null }[];
+  /** More variable names from .env.example that point at a service. */
+  serviceVars: Record<string, ServiceKind>;
 }
 
 const DEFAULT_NODE = 20;
@@ -127,11 +132,18 @@ export async function resolveBuild(
 
   const fromSettings = Boolean(settings?.image || settings?.install || settings?.checks?.length);
   const allSettings = Boolean(settings?.image && settings?.install && settings?.checks?.length);
+  const services = await resolveServices(dir, settings);
   return {
     image,
     install,
     checks,
     source: allSettings ? 'settings' : fromSettings ? 'mixed' : 'detected',
     notes,
+    services: services.kinds.map((kind) => ({
+      kind,
+      label: SERVICES[kind].label,
+      from: services.from[kind] ?? null,
+    })),
+    serviceVars: services.extraVars,
   };
 }

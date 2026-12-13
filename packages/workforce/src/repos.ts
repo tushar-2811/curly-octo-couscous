@@ -1,4 +1,4 @@
-import type { Member, RepoBuild, RepoSecret, RepoSetup, Tx } from '@aiw/db';
+import type { Member, RepoBuild, RepoSecret, RepoSetup, ServiceKind, Tx } from '@aiw/db';
 import {
   deleteSecret,
   recordChange,
@@ -142,6 +142,9 @@ export async function updateSetup(
     install?: string;
     checks?: string[];
     preview?: string;
+    previewLogin?: string;
+    /** Test services for the checks; null: worked out from the repository again. */
+    services?: ServiceKind[] | null;
   },
 ): Promise<RepoSetup> {
   requireAdmin(actor);
@@ -188,6 +191,27 @@ export async function updateSetup(
     if (preview) overrides.preview = preview;
     else delete overrides.preview;
   }
+  if (input.previewLogin !== undefined) {
+    const path = input.previewLogin.trim();
+    if (
+      path &&
+      (!/^\/[A-Za-z0-9\-._~%!$&'()*+,;=:@/?#]*$/.test(path) ||
+        path.length > 200 ||
+        path.startsWith('//'))
+    ) {
+      throw new WorkforceError(
+        'invalid_value',
+        'Enter the sign-in page as a path in the app, like /login',
+        'previewLogin',
+      );
+    }
+    if (path) overrides.previewLogin = path;
+    else delete overrides.previewLogin;
+  }
+  if (input.services !== undefined) {
+    if (input.services === null) delete overrides.services;
+    else overrides.services = [...new Set(input.services)];
+  }
   const branch =
     input.branch === undefined
       ? setup.branch
@@ -222,6 +246,27 @@ export async function recheckSetup(trx: Tx, actor: Member, id: string): Promise<
     .where('id', '=', id)
     .returningAll()
     .executeTakeFirstOrThrow();
+}
+
+/** The test user for screenshots: these keys only sign in, in the screenshot browser. */
+export const PREVIEW_USER_KEYS = ['PREVIEW_USERNAME', 'PREVIEW_PASSWORD'];
+
+/** How a key is used: the test user's keys are always "preview", and only they are. */
+function keyUse(name: string, kind: 'env' | 'file', use: RepoSecret['use']): RepoSecret['use'] {
+  if (PREVIEW_USER_KEYS.includes(name)) {
+    if (kind !== 'env') {
+      throw new WorkforceError('invalid_value', `${name} must be a setting, not a file`, 'name');
+    }
+    return 'preview';
+  }
+  if (use === 'preview') {
+    throw new WorkforceError(
+      'invalid_value',
+      `Only ${PREVIEW_USER_KEYS.join(' and ')} are used to sign in for screenshots`,
+      'use',
+    );
+  }
+  return use;
 }
 
 /** Check a key before it is stored: its name, and the value's shape. */
@@ -281,11 +326,12 @@ export async function setRepoKey(
   actor: Member,
   box: SecretBox,
   id: string,
-  input: { kind: 'env' | 'file'; name: string; value: string; use: 'install' | 'all' },
+  input: { kind: 'env' | 'file'; name: string; value: string; use: RepoSecret['use'] },
 ): Promise<RepoSetup> {
   requireAdmin(actor);
   const setup = await getSetup(trx, id);
   const key = normalizeRepoKey(input);
+  const use = keyUse(key.name, input.kind, input.use);
   if (setup.secrets.length >= MAX_KEYS && !setup.secrets.some((s) => s.name === key.name)) {
     throw new WorkforceError('invalid_value', `At most ${MAX_KEYS} keys per repository`, 'name');
   }
@@ -294,7 +340,7 @@ export async function setRepoKey(
   if (old) await deleteSecret(trx, old.ref);
   const secrets: RepoSecret[] = [
     ...setup.secrets.filter((s) => s.name !== key.name),
-    { name: key.name, kind: input.kind, use: input.use, ref, updated_at: new Date().toISOString() },
+    { name: key.name, kind: input.kind, use, ref, updated_at: new Date().toISOString() },
   ];
   const row = await trx
     .updateTable('workforce.repo_setups')
@@ -306,7 +352,7 @@ export async function setRepoKey(
     action: old ? 'repo.key_replaced' : 'repo.key_added',
     resourceType: 'repo_setup',
     resourceId: id,
-    details: { repo: setup.repo, key: key.name, kind: input.kind, use: input.use },
+    details: { repo: setup.repo, key: key.name, kind: input.kind, use },
   });
   return row;
 }
@@ -425,7 +471,7 @@ export async function setRepoKeys(
     }
     secrets = [
       ...secrets.filter((s) => s.name !== e.name),
-      { name: e.name, kind: 'env', use: input.use, ref, updated_at: now },
+      { name: e.name, kind: 'env', use: keyUse(e.name, 'env', input.use), ref, updated_at: now },
     ];
   }
   const row = await trx

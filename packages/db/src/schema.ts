@@ -468,15 +468,25 @@ export interface RepoBuild {
   checks?: string[];
   /** Serves the app for dev evidence screenshots, e.g. "npm run dev". Default: dev or start. */
   preview?: string;
+  /** The app's sign-in page, e.g. "/login": screenshots sign in there as the test user. */
+  previewLogin?: string;
+  /** Databases started next to the checks; absent: worked out from the repository. */
+  services?: ServiceKind[];
 }
+
+/** A database the checks can get, thrown away after the work. */
+export type ServiceKind = 'postgres' | 'mysql' | 'redis' | 'mongo';
 
 /** A key a project needs; the value is in platform.secrets. */
 export interface RepoSecret {
   /** An environment variable name ("API_URL") or a file path in the repository (".npmrc"). */
   name: string;
   kind: 'env' | 'file';
-  /** "install": only while installing dependencies; "all": also for the checks. */
-  use: 'install' | 'all';
+  /**
+   * "install": only while installing dependencies; "all": also for the checks; "preview":
+   * only to sign in as the test user for screenshots (given to the browser, never the app).
+   */
+  use: 'install' | 'all' | 'preview';
   ref: string;
   updated_at: string;
 }
@@ -508,7 +518,13 @@ export interface RepoSetupsTable {
   overrides: ColumnType<RepoBuild, string | undefined, string>;
   /** What the last check used: image, install, checks. */
   build: ColumnType<
-    { image: string; install: string | null; checks: { name: string; command: string }[] } | null,
+    {
+      image: string;
+      install: string | null;
+      checks: { name: string; command: string }[];
+      /** The test services the checks got, and where each was found. */
+      services?: { kind: ServiceKind; label: string; from: string | null }[];
+    } | null,
     string | null | undefined,
     string | null
   >;

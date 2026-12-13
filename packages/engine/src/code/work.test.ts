@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -18,7 +18,13 @@ import type {
   TicketWriter,
 } from '../tickets/types';
 import type { CodeAgent, WorkSetup, WorkTurn } from './agent';
-import type { ContainerRun, WorkContainers, WorkSession } from './container';
+import {
+  ContainerError,
+  type ContainerRun,
+  type ServiceRun,
+  type WorkContainers,
+  type WorkSession,
+} from './container';
 import { LocalSandbox, type CheckoutRequest, type Sandbox } from './sandbox';
 import { checkPullRequest, type ReviewDeps } from './reviews';
 import type { CodeHostClient, NewPullRequest, PullRequestComment, PullRequestState } from './types';
@@ -53,6 +59,20 @@ class FakeContainers implements WorkContainers {
     return 'fake';
   }
   async prepare() {}
+  /** Test services started, and which ones should fail to start. */
+  services: ServiceRun[] = [];
+  failService: string | null = null;
+  async startService(_s: WorkSession, service: ServiceRun) {
+    if (service.key === this.failService) {
+      throw new ContainerError('failed', `${service.label} for the tests didn't start: it stopped`);
+    }
+    this.services.push(service);
+    return {
+      name: `svc-${service.key}`,
+      logs: async () => '',
+      stop: async () => undefined,
+    };
+  }
   /** The registry settings each run could read, by command. */
   npmrcSeen: Record<string, string> = {};
   envSeen: Record<string, string> = {};
@@ -61,8 +81,12 @@ class FakeContainers implements WorkContainers {
   started: ContainerRun[] = [];
   stopped = 0;
   browser: 'ok' | 'no_server' = 'ok';
+  /** The settings file each started app and each browser could read. */
+  envFiles: Record<string, string> = {};
   async start(_s: WorkSession, run: ContainerRun) {
     this.started.push(run);
+    if (run.envFile)
+      this.envFiles[`app-${this.started.length}`] = readFileSync(run.envFile, 'utf8');
     return {
       name: `app-${this.started.length}`,
       logs: async () => 'Error: Cannot find module next',
@@ -72,11 +96,13 @@ class FakeContainers implements WorkContainers {
   async run(_s: WorkSession, run: ContainerRun) {
     this.runs.push(run);
     if (run.command === 'node /aiw/shoot.mjs') {
+      if (run.envFile) this.envFiles.browser = readFileSync(run.envFile, 'utf8');
       // The browser: a picture per page, as Playwright would leave them.
       const out = run.outputs![0]!.source;
       const pages = JSON.parse(
         run.env!.find((e) => e.startsWith('AIW_PAGES='))!.slice('AIW_PAGES='.length),
       ) as string[];
+      const login = run.env!.some((e) => e.startsWith('AIW_LOGIN_PATH=')) ? { ok: true } : null;
       if (this.browser === 'no_server') {
         writeFileSync(join(out, 'results.json'), JSON.stringify({ error: 'no_server' }));
       } else {
@@ -89,7 +115,7 @@ class FakeContainers implements WorkContainers {
             status: 200,
           };
         });
-        writeFileSync(join(out, 'results.json'), JSON.stringify({ port: 3000, results }));
+        writeFileSync(join(out, 'results.json'), JSON.stringify({ port: 3000, results, login }));
       }
       return { ok: true, exitCode: 0, timedOut: false, output: '', durationMs: 5 };
     }
@@ -477,12 +503,14 @@ describe.skipIf(!url)('ticket work', () => {
       destination: 'stage',
     });
     expect(host.opened[0]!.description).toContain('- passed: `npm run test`');
-    expect(host.opened[0]!.description).toContain('asked by Mia Wong');
+    expect(host.opened[0]!.description).toContain('(AI employee) for Mia Wong');
 
     // The ticket to review, a comment @mentioning the asker and the reporter, the conversation told.
     expect(tracker.moved).toEqual(['41']);
     const comment = text(tracker.comments[0]!.body);
-    expect(comment).toContain('@Mia Wong @Raj Kumar I opened a pull request for this ticket');
+    expect(comment).toMatch(/^@Mia Wong @Raj Kumar \S/);
+    expect(comment).toContain('What I changed:');
+    expect(comment).toContain('Checks passed (');
     expect(comment).not.toContain('@Nova');
     const session = await withTenant(db, ctx.orgId, (trx) =>
       trx
@@ -509,9 +537,8 @@ describe.skipIf(!url)('ticket work', () => {
         .executeTakeFirstOrThrow(),
     );
     expect(update).toMatchObject({ kind: 'update', status: 'queued' });
-    expect(update.body).toContain(
-      'PF-1 is ready for review: https://bitbucket.org/htds/web/pull-requests/7',
-    );
+    expect(update.body).toContain('PF-1');
+    expect(update.body).toContain('https://bitbucket.org/htds/web/pull-requests/7');
     const audit = await withTenant(db, ctx.orgId, (trx) =>
       trx
         .selectFrom('platform.audit_logs')
@@ -557,7 +584,7 @@ describe.skipIf(!url)('ticket work', () => {
     const r1 = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: asked.sessionId });
     expect(r1.status).toBe('needs_input');
     expect(text(tracker.comments[0]!.body)).toContain('Which dashboard: admin or customer?');
-    expect(text(tracker.comments[0]!.body)).toContain('I will carry on');
+    expect(text(tracker.comments[0]!.body)).toContain("I'll carry on");
     expect(tracker.moved).toEqual([]);
 
     agent = new FakeAgent();
@@ -586,8 +613,91 @@ describe.skipIf(!url)('ticket work', () => {
         .executeTakeFirstOrThrow(),
     );
     expect(session.status).toBe('failed');
-    expect(session.error).toContain('the checks still failed after 3 attempts (test)');
-    expect(text(tracker.comments.at(-1)!.body)).toContain('I could not finish PF-1');
+    expect(session.error).toContain('the checks were still failing after 3 tries (test)');
+    expect(text(tracker.comments.at(-1)!.body)).toContain("I couldn't finish PF-1");
+  });
+
+  it('gives the checks throwaway test databases, and stops when one does not start', async () => {
+    const setServices = (services: string[] | null) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('workforce.repo_setups')
+          .set({ overrides: JSON.stringify(services ? { services } : {}) })
+          .where('repo', '=', 'web')
+          .execute(),
+      );
+    await setServices(['postgres', 'redis']);
+    try {
+      containers = new FakeContainers();
+      agent = new FakeAgent();
+      tracker = new FakeTracker();
+      host = new FakeHost();
+      const { sessionId } = await queue('@Nova can you do PF-1?');
+      const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
+      expect(out.status).toBe('done');
+      // Postgres first; Redis joins its localhost, which has no way out.
+      expect(containers.services.map((x) => [x.key, x.joinNetworkOf ?? null])).toEqual([
+        ['postgres', null],
+        ['redis', 'svc-postgres'],
+      ]);
+      expect(containers.services[0]!.dataDir).toBe('/var/lib/postgresql/data');
+      // Every check shares that localhost and gets the URLs; installing does not.
+      const install = containers.runs.find((r) => r.network)!;
+      expect(install.joinNetworkOf).toBeUndefined();
+      const checks = containers.runs.filter((r) => !r.network);
+      expect(checks.length).toBeGreaterThan(0);
+      for (const c of checks) {
+        expect(c.joinNetworkOf).toBe('svc-postgres');
+        expect(c.env).toContain('DATABASE_URL=postgres://test:test@127.0.0.1:5432/test');
+        expect(c.env).toContain('REDIS_URL=redis://127.0.0.1:6379');
+      }
+      expect(host.opened[0]!.description).toContain(
+        'with a throwaway Postgres 16 and Redis 7 for the tests',
+      );
+
+      // Redis does not start: nothing is changed or pushed, and the ticket says why.
+      containers = new FakeContainers();
+      containers.failService = 'redis';
+      agent = new FakeAgent();
+      tracker = new FakeTracker();
+      host = new FakeHost();
+      const again = await queue('@Nova can you do PF-1 again?');
+      const failed = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: again.sessionId });
+      expect(failed.status).toBe('failed');
+      expect(agent.prompts).toHaveLength(0);
+      expect(host.opened).toEqual([]);
+      expect(text(tracker.comments.at(-1)!.body)).toContain(
+        "I couldn't finish PF-1: Redis 7 for the tests didn't start: it stopped.",
+      );
+    } finally {
+      await setServices(null);
+    }
+  });
+
+  it('sends a migration that could lose data back to the agent, and pushes the additive one', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    agent.turn = (dir, n) => {
+      mkdirSync(join(dir, 'migrations'), { recursive: true });
+      writeFileSync(
+        join(dir, 'migrations', '0002_orders.sql'),
+        n === 1
+          ? 'ALTER TABLE orders DROP COLUMN note;\n'
+          : 'ALTER TABLE orders ADD COLUMN note_v2 text;\n',
+      );
+      return { summary: '- Moved order notes to a new column', done: true };
+    };
+    const { sessionId } = await queue('@Nova can you do PF-1?');
+    const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
+    expect(out.status).toBe('done');
+    expect(agent.prompts).toHaveLength(2);
+    expect(agent.prompts[0]).toContain('A migration guard checks this');
+    expect(agent.prompts[1]).toContain('migrations/0002_orders.sql: drops a column');
+    expect(agent.prompts[1]).toContain('Only additive, backward-compatible migrations');
+    expect(host.opened[0]!.description).toContain('- passed: `additive migrations only`');
+    expect(text(tracker.comments[0]!.body)).toContain('migration guard');
   });
 
   it('waits for an answer to its question, then carries on with it to a pull request', async () => {
@@ -625,7 +735,7 @@ describe.skipIf(!url)('ticket work', () => {
         .executeTakeFirstOrThrow(),
     );
     expect(update.body).toContain('Which dashboard: admin or customer?');
-    expect(update.body).toContain('Reply here and I will carry on.');
+    expect(update.body).toContain("Reply here and I'll carry on.");
 
     // Mia answers in the same conversation: a new session carries on, with the answer.
     const { message: answer } = await withTenant(db, ctx.orgId, (trx) =>
@@ -855,9 +965,8 @@ describe.skipIf(!url)('ticket work', () => {
     expect(sh(bare, 'log', '-1', '--format=%s', head)).toBe('PF-1: address review comments');
     expect(sh(bare, 'show', `${head}:widget.ts`)).toBe('export const widget = () => 3;');
     expect(host.opened).toHaveLength(1);
-    expect(host.replies[0]).toContain(
-      `I pushed ${head.slice(0, 7)} to address the review comments`,
-    );
+    expect(host.replies[0]).toContain(head.slice(0, 7));
+    expect(host.replies[0]).toContain('Checks passed (');
     expect(host.replies[0]).toContain('`widget` now returns 3');
     expect(host.replies[0]).toMatch(/_Nova \(AI employee\)_$/);
 
@@ -882,13 +991,31 @@ describe.skipIf(!url)('ticket work', () => {
     expect(sh(bare, 'log', '-1', '--format=%s', 'refs/heads/feature/PF-1-nova')).toBe('by hand');
     expect(host.replies.at(-1)).toContain('someone pushed to the branch while I was working');
 
+    // Merged while it works: nothing is pushed to the finished branch, and the PR is told.
+    host.comments.push(comment('c4b', 'And add a docstring', at(950)));
+    const late = await check(1100);
+    expect(late).toMatchObject({ action: 'revise' });
+    if (late.action !== 'revise') throw new Error('no revision');
+    agent.turn = (dir) => {
+      host.state = 'merged';
+      writeFileSync(join(dir, 'widget.ts'), '/** The widget. */\nexport const widget = () => 3;\n');
+      return { summary: '- Added a docstring', done: true, files: ['widget.ts'] };
+    };
+    const dropped = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: late.sessionId });
+    expect(dropped).toMatchObject({ status: 'failed', prUrl: pr.url });
+    expect(sh(bare, 'log', '-1', '--format=%s', 'refs/heads/feature/PF-1-nova')).toBe('by hand');
+    expect(host.replies.at(-1)).toContain(
+      "This pull request was merged while I was working on the review comments, so I didn't push anything.",
+    );
+    host.state = 'open';
+
     // A limit of revisions per pull request: then it says so once and stops.
     host.comments.push(comment('c5', 'One more thing: add a test', at(1200)));
     expect(await check(1500, { maxRevisions: 2 })).toEqual({
       action: 'none',
       why: 'revision limit',
     });
-    expect(host.replies.at(-1)).toContain('@raj I have made 2 rounds of changes');
+    expect(host.replies.at(-1)).toContain('@raj I have made 3 rounds of changes');
     expect(await check(1800, { maxRevisions: 2 })).toEqual({ action: 'none', why: 'nothing new' });
 
     // Merged: no longer watched.
@@ -966,6 +1093,24 @@ describe.skipIf(!url)('ticket work', () => {
       );
     const evidence = { image: 'mcr.microsoft.com/playwright:v1.49.1-noble', playwright: '1.49.1' };
     await setStack('nextjs');
+    // A test user to sign in as: its keys are for the browser alone.
+    await withTenant(db, ctx.orgId, async (trx) => {
+      const user = await storeSecret(trx, secrets, ctx.orgId, 'repo:env', 'qa@test.example');
+      const pass = await storeSecret(trx, secrets, ctx.orgId, 'repo:env', 'qa-password-123');
+      const app = await storeSecret(trx, secrets, ctx.orgId, 'repo:env', 'https://api.test');
+      await trx
+        .updateTable('workforce.repo_setups')
+        .set({
+          overrides: JSON.stringify({ previewLogin: '/login' }),
+          secrets: JSON.stringify([
+            { name: 'API_URL', kind: 'env', use: 'all', ref: app, updated_at: '' },
+            { name: 'PREVIEW_USERNAME', kind: 'env', use: 'preview', ref: user, updated_at: '' },
+            { name: 'PREVIEW_PASSWORD', kind: 'env', use: 'preview', ref: pass, updated_at: '' },
+          ]),
+        })
+        .where('repo', '=', 'web')
+        .execute();
+    });
     try {
       containers = new FakeContainers();
       agent = new FakeAgent();
@@ -998,7 +1143,8 @@ describe.skipIf(!url)('ticket work', () => {
         network: false,
         joinNetworkOf: 'app-1',
       });
-      expect(browser.envFile).toBeUndefined();
+      // The browser gets the test user only: never the project's keys.
+      expect(browser.envFile).toBeDefined();
       expect(browser.env).toContain('AIW_PAGES=["/dashboard?tab=snapshots","/account"]');
       const lib = containers.runs.find((r) => r.command.includes('playwright-core@1.49.1'))!;
       expect(lib).toMatchObject({ image: evidence.image, network: true });
@@ -1018,7 +1164,17 @@ describe.skipIf(!url)('ticket work', () => {
       expect(posted.wiki).toContain(
         '*{{/dashboard?tab=snapshots}}*\n!PF-1-1-dashboard.png|width=900!',
       );
-      expect(posted.wiki).toContain('opened {{/login}} instead: it may need a signed-in user');
+      expect(posted.wiki).toContain('I signed in as the test user first.');
+      expect(posted.wiki).toContain('opened {{/login}} instead)');
+      expect(browser.env).toContain('AIW_LOGIN_PATH=/login');
+      expect(containers.envFiles.browser).toContain('PREVIEW_PASSWORD=qa-password-123');
+      expect(containers.envFiles.browser).not.toContain('API_URL');
+      expect(containers.envFiles['app-1']).toContain('API_URL=https://api.test');
+      expect(containers.envFiles['app-1']).not.toContain('PREVIEW_');
+      // The checks never get the test user either.
+      for (const [command, env] of Object.entries(containers.envSeen)) {
+        expect(`${command}: ${env}`).not.toContain('qa-password-123');
+      }
       expect(text(tracker.comments.at(-1)!.body)).toContain(
         'Screenshots are in the dev evidence comment.',
       );
@@ -1036,7 +1192,7 @@ describe.skipIf(!url)('ticket work', () => {
       expect(second.status).toBe('done');
       expect(tracker.evidence[0]!.pictures).toEqual([]);
       expect(tracker.evidence[0]!.wiki).toContain(
-        'I could not take screenshots with the change ([pull request|https://bitbucket.org/htds/web/pull-requests/81]',
+        "I couldn't take screenshots with the change ([pull request|https://bitbucket.org/htds/web/pull-requests/81]",
       );
       expect(tracker.evidence[0]!.wiki).toContain('the app did not start with `npm run dev`');
       expect(containers.stopped).toBe(1);
@@ -1053,6 +1209,13 @@ describe.skipIf(!url)('ticket work', () => {
       expect(tracker.evidence).toHaveLength(0);
     } finally {
       await setStack(null);
+      await withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('workforce.repo_setups')
+          .set({ overrides: '{}', secrets: '[]' })
+          .where('repo', '=', 'web')
+          .execute(),
+      );
     }
   });
 

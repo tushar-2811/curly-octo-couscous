@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,10 +10,22 @@ import {
   playwrightVersionOf,
   previewCommand,
   scriptRunner,
+  SHOOT_SCRIPT,
 } from './evidence';
 
 describe('dev evidence', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('has a browser script that Node can run', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aiw-shoot-'));
+    try {
+      writeFileSync(join(dir, 'shoot.mjs'), SHOOT_SCRIPT);
+      // Throws on a syntax error (it only runs inside the browser container otherwise).
+      execFileSync(process.execPath, ['--check', join(dir, 'shoot.mjs')]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('keeps only app paths, at most four', () => {
     expect(
@@ -71,6 +84,35 @@ describe('dev evidence', () => {
       'after the review changes ([pull request|https://github.com/o/r/pull/3], commit {{abcdef1}})',
     );
     expect(wiki).toContain('the app did not start xhttp://evil code.');
+  });
+
+  it('says on the ticket when the test user could not sign in', () => {
+    const wiki = evidenceComment({
+      employee: 'Nova',
+      prUrl: 'https://github.com/o/r/pull/4',
+      commit: null,
+      revision: false,
+      result: {
+        ok: true,
+        command: 'npm run dev',
+        skipped: [],
+        signIn: { ok: false, why: 'the sign-in page still showed after signing in' },
+        shots: [
+          {
+            page: '/orders',
+            finalPath: '/login',
+            status: 200,
+            name: 'PF-2-1-orders.png',
+            data: Buffer.from('x'),
+          },
+        ],
+      },
+    });
+    expect(wiki).toContain(
+      "_Signing in as the test user didn't work (the sign-in page still showed after signing in), so pages that need a signed-in user show the sign-in page._",
+    );
+    expect(wiki).toContain('opened {{/login}} instead: it may need a signed-in user');
+    expect(wiki).not.toContain('Signed in as the test user first');
   });
 
   it('uploads the pictures to Jira, then comments with them inline', async () => {

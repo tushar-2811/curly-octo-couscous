@@ -11,13 +11,15 @@ import type { Logger } from '@aiw/logger';
 import { recordChange } from '@aiw/platform';
 import { PROMPT_VERSION, type Classification } from './classification';
 import {
-  ACK_TEXT,
+  ackText,
   ANSWER_PROMPT_VERSION,
   draftReply,
   fallbackReply,
   replyTask,
   type Evidence,
 } from './answer';
+import { fillerIn } from './voice/house';
+import { personaBlock } from './voice/persona';
 import { classifyMessage } from './classifier';
 import type { Embedder } from './embeddings';
 import { loadConversation } from './context';
@@ -142,7 +144,7 @@ export async function processMessage(
     const employee = await trx
       .selectFrom('workforce.members as m')
       .innerJoin('workforce.ai_profiles as p', 'p.member_id', 'm.id')
-      .select(['m.id', 'm.display_name', 'm.email', 'm.title', 'p.role_key'])
+      .select(['m.id', 'm.display_name', 'm.email', 'm.title', 'p.role_key', 'p.instructions'])
       .where('m.id', '=', message.employee_id)
       .where('m.type', '=', 'ai')
       .executeTakeFirst();
@@ -368,7 +370,7 @@ export async function processMessage(
             {
               ...base,
               kind: 'ack',
-              body: ACK_TEXT,
+              body: ackText(messageId),
               status: outStatus,
               answered: null,
               sources: '[]',
@@ -619,7 +621,14 @@ export async function processMessage(
     let row: Parameters<typeof insertReplies>[2][number];
     try {
       const draft = await draftReply(deps.llm, {
-        employee: { name: employee.display_name, role: employee.title ?? employee.role_key },
+        employee: {
+          name: employee.display_name,
+          role: employee.title ?? employee.role_key,
+          persona: personaBlock({
+            roleKey: employee.role_key,
+            instructions: employee.instructions,
+          }),
+        },
         channel: { name: channel.name, style: channel.style },
         mentionable: mentionable.map((p) => p.name),
         senderName: message.sender_name ?? message.sender_email ?? 'Someone',
@@ -672,6 +681,10 @@ export async function processMessage(
         output_tokens: draft.call.outputTokens,
         error_code: null,
       };
+      // Sounding like a bot is logged, not blocked: the reply still goes out.
+      const filler = fillerIn(draft.reply);
+      if (filler.length > 0)
+        log.warn({ filler, task }, 'the reply has phrases outside the house voice');
       log.info(
         {
           task,

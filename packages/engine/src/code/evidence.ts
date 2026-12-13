@@ -30,9 +30,24 @@ export interface Screenshot {
   data: Buffer;
 }
 
+/** Signing in as the repository's test user before the pages, when one is set. */
+export interface SignIn {
+  ok: boolean;
+  why?: string;
+}
+
 export type EvidenceResult =
-  | { ok: true; shots: Screenshot[]; skipped: { page: string; why: string }[]; command: string }
-  | { ok: false; why: string; command: string | null };
+  | {
+      ok: true;
+      shots: Screenshot[];
+      skipped: { page: string; why: string }[];
+      command: string;
+      signIn?: SignIn;
+    }
+  | { ok: false; why: string; command: string | null; signIn?: SignIn };
+
+/** The test user's settings (repository keys used only to sign in for screenshots). */
+export const PREVIEW_USER_KEYS = ['PREVIEW_USERNAME', 'PREVIEW_PASSWORD'] as const;
 
 const MAX_PAGES = 4;
 const PORTS = [3000, 5173, 4200, 4321, 8080, 4173, 3001, 8000, 5000];
@@ -98,7 +113,7 @@ const slug = (page: string) =>
  * The browser side, run in Playwright's image: wait for the app on one of the usual ports,
  * then open each page and take a screenshot. Writes results.json next to the pictures.
  */
-const SHOOT = String.raw`
+export const SHOOT_SCRIPT = String.raw`
 import { createRequire } from 'node:module';
 import { writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -124,8 +139,48 @@ if (port === null) {
 }
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
 const results = [];
+let login = null;
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // The test user signs in first (its session cookie is shared by every page after).
+  const loginPath = process.env.AIW_LOGIN_PATH;
+  const user = process.env.PREVIEW_USERNAME;
+  const pass = process.env.PREVIEW_PASSWORD;
+  if (loginPath && user && pass) {
+    const tab = await context.newPage();
+    try {
+      try {
+        await tab.goto('http://localhost:' + port + loginPath, { waitUntil: 'networkidle', timeout: 60000 });
+      } catch (err) {
+        if (!String(err).includes('Timeout')) throw err;
+      }
+      const userField = tab.locator('input[type=email], input[autocomplete=username], input[autocomplete=email], input[name*=user i], input[name*=email i], input[name*=login i], input[id*=user i], input[id*=email i], input[type=text]').first();
+      const passField = tab.locator('input[type=password]').first();
+      await userField.fill(user, { timeout: 15000 });
+      // Two-step sign-in: the password field comes after the user name.
+      if (!(await passField.isVisible().catch(() => false))) {
+        await userField.press('Enter');
+        await passField.waitFor({ state: 'visible', timeout: 15000 });
+      }
+      await passField.fill(pass, { timeout: 15000 });
+      const submit = tab.locator('button[type=submit], input[type=submit]').first();
+      if ((await submit.count()) > 0 && (await submit.isVisible().catch(() => false))) {
+        await submit.click({ timeout: 10000 });
+      } else {
+        await passField.press('Enter');
+      }
+      await tab.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+      await tab.waitForTimeout(1500);
+      const still = await tab.locator('input[type=password]').first().isVisible().catch(() => false);
+      login = still
+        ? { ok: false, why: 'the sign-in page still showed after signing in (a wrong user name or password, or a sign-in step this cannot do, like a code)' }
+        : { ok: true };
+    } catch (err) {
+      login = { ok: false, why: 'the sign-in form could not be filled in: ' + String(err && err.message || err).split(String.fromCharCode(10))[0].slice(0, 200) };
+    } finally {
+      await tab.close();
+    }
+  }
   for (const [i, page] of pages.entries()) {
     const tab = await context.newPage();
     const file = 'shot-' + (i + 1) + '.png';
@@ -149,13 +204,14 @@ try {
 } finally {
   await browser.close();
 }
-writeFileSync(out + '/results.json', JSON.stringify({ port, results }));
+writeFileSync(out + '/results.json', JSON.stringify({ port, results, login }));
 `;
 
 /** What the browser side leaves in results.json. */
 interface ShootResults {
   error?: string;
   port?: number;
+  login?: SignIn | null;
   results?: {
     page: string;
     file?: string;
@@ -181,6 +237,11 @@ export async function takeScreenshots(
     keys: { mounts: { source: string; target: string }[]; envFile?: string; scrub: string[] };
     settings: EvidenceSettings;
     timeoutMs: number;
+    /**
+     * Sign in as the test user first: the sign-in page, and the env file holding
+     * PREVIEW_USERNAME and PREVIEW_PASSWORD (given to the browser only, never to the app).
+     */
+    login?: { path: string; envFile: string; scrub: string[] };
   },
 ): Promise<EvidenceResult> {
   const log = deps.logger.child({ component: 'dev-evidence' });
@@ -197,13 +258,16 @@ export async function takeScreenshots(
   const work = join(input.home, `evidence-${Date.now().toString(36)}`);
   const outDir = join(work, 'out');
   const scrub = (text: string) =>
-    input.keys.scrub.reduce((t, v) => (v ? t.split(v).join('[hidden]') : t), text);
+    [...input.keys.scrub, ...(input.login?.scrub ?? [])].reduce(
+      (t, v) => (v ? t.split(v).join('[hidden]') : t),
+      text,
+    );
   let app: Awaited<ReturnType<WorkContainers['start']>> | null = null;
   try {
     await mkdir(outDir, { recursive: true });
     // The browser runs as another user than this service: it must be able to write here.
     await chmod(outDir, 0o777);
-    await writeFile(join(work, 'shoot.mjs'), SHOOT, { mode: 0o644 });
+    await writeFile(join(work, 'shoot.mjs'), SHOOT_SCRIPT, { mode: 0o644 });
 
     // 1. The browser library, once per organization (cached), matching the image's browsers.
     const lib = `/cache/aiw/playwright-${input.settings.playwright}`;
@@ -242,11 +306,13 @@ export async function takeScreenshots(
       timeoutMs: left(),
       mounts: [{ source: join(work, 'shoot.mjs'), target: '/aiw/shoot.mjs' }],
       outputs: [{ source: outDir, target: '/aiw/out' }],
+      ...(input.login ? { envFile: input.login.envFile } : {}),
       env: [
         `AIW_PLAYWRIGHT=${lib}/node_modules/playwright-core`,
         `AIW_PAGES=${JSON.stringify(input.pages)}`,
         `AIW_PORTS=${JSON.stringify(PORTS)}`,
         `AIW_WAIT_MS=${Math.min(180_000, Math.max(30_000, left() - 120_000))}`,
+        ...(input.login ? [`AIW_LOGIN_PATH=${input.login.path}`] : []),
       ],
     });
     let results: ShootResults | null = null;
@@ -304,14 +370,19 @@ export async function takeScreenshots(
       },
       'screenshots taken',
     );
+    const signIn = results.login
+      ? { ok: results.login.ok, ...(results.login.why ? { why: scrub(results.login.why) } : {}) }
+      : undefined;
+    if (signIn && !signIn.ok) log.warn({ why: signIn.why }, 'the test user could not sign in');
     if (shots.length === 0) {
       return {
         ok: false,
         why: `no page could be captured (${skipped.map((s) => `${s.page}: ${s.why}`).join('; ')})`,
         command,
+        ...(signIn ? { signIn } : {}),
       };
     }
-    return { ok: true, shots, skipped, command };
+    return { ok: true, shots, skipped, command, ...(signIn ? { signIn } : {}) };
   } catch (err) {
     log.error({ err }, 'screenshots failed');
     return { ok: false, why: 'the screenshots could not be taken', command };
@@ -345,17 +416,24 @@ export function evidenceComment(input: {
   if (!r.ok) {
     return [
       head,
-      `I could not take screenshots ${what} (${where}): ${r.why.replace(/[{}[\]|!]/g, '')}.`,
-      'Please check the change in the pull request itself.',
+      `I couldn't take screenshots ${what} (${where}): ${r.why.replace(/[{}[\]|!]/g, '')}.`,
+      "You'll need to check the change in the pull request itself this time.",
     ].join('\n\n');
   }
   const lines = [
     head,
-    `Screens ${what}, from ${where}, served with ${code(r.command)} (no backend network: data that comes from other services may be missing).`,
+    `Here's how it looks ${what} (${where}). I ran it with ${code(r.command)} without access to other services, so data that comes from them may be missing.${
+      r.signIn?.ok ? ' I signed in as the test user first.' : ''
+    }`,
   ];
+  if (r.signIn && !r.signIn.ok) {
+    lines.push(
+      `_Signing in as the test user didn't work (${(r.signIn.why ?? 'unknown').replace(/[{}[\]|!\n]/g, ' ')}), so pages that need a signed-in user show the sign-in page._`,
+    );
+  }
   for (const s of r.shots) {
     const note = redirected(s)
-      ? ` _(opened ${code(s.finalPath)} instead: it may need a signed-in user)_`
+      ? ` _(opened ${code(s.finalPath)} instead${r.signIn?.ok ? '' : ': it may need a signed-in user'})_`
       : s.status && s.status >= 400
         ? ` _(answered ${s.status})_`
         : '';
@@ -363,7 +441,7 @@ export function evidenceComment(input: {
   }
   if (r.skipped.length > 0) {
     lines.push(
-      `Not captured: ${r.skipped.map((s) => `${code(s.page)} (${s.why.replace(/[{}[\]|!\n]/g, ' ').slice(0, 120)})`).join(', ')}.`,
+      `I couldn't capture: ${r.skipped.map((s) => `${code(s.page)} (${s.why.replace(/[{}[\]|!\n]/g, ' ').slice(0, 120)})`).join(', ')}.`,
     );
   }
   lines.push(`_${input.employee} (AI employee)_`);

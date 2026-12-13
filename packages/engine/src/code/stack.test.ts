@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { findRoleTemplate } from '@aiw/workforce';
 import { detectStack, outsideSpecialty } from './stack';
 
 const pkg = (deps: Record<string, string>, extra: object = {}) =>
@@ -48,6 +49,16 @@ describe('working out the kind of project', () => {
       key: 'node_backend',
       family: 'backend',
     });
+    // A worker or service with a database or queue client and no web framework.
+    for (const dep of ['pg', '@prisma/client', 'bullmq', '@trpc/server']) {
+      expect(detectStack({ files: [], packageJson: pkg({ [dep]: '1' }) }).key, dep).toBe(
+        'node_backend',
+      );
+    }
+    // A Next.js app with a database client stays a frontend.
+    expect(detectStack({ files: [], packageJson: pkg({ next: '15', pg: '8' }) }).key).toBe(
+      'nextjs',
+    );
     expect(detectStack({ files: ['pom.xml', 'src'], packageJson: null }).label).toBe(
       'Java (Maven)',
     );
@@ -63,6 +74,19 @@ describe('working out the kind of project', () => {
   });
 
   it('keeps an employee to its specialty', () => {
+    const backend = findRoleTemplate('backend_engineer')!.specialty!;
+    expect(
+      outsideSpecialty(
+        { key: 'node_backend', label: 'Node.js backend', family: 'backend' },
+        backend,
+      ),
+    ).toBeNull();
+    expect(outsideSpecialty({ key: 'go', label: 'Go', family: 'backend' }, backend)).toBe(
+      "Go is outside this employee's specialty (Node.js backends)",
+    );
+    expect(
+      outsideSpecialty({ key: 'nextjs', label: 'Next.js', family: 'web_frontend' }, backend),
+    ).not.toBeNull();
     const frontend = { label: 'web frontends', stacks: ['nextjs', 'react'] };
     expect(
       outsideSpecialty({ key: 'nextjs', label: 'Next.js', family: 'web_frontend' }, frontend),

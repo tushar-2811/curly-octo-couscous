@@ -187,6 +187,33 @@ export async function reviewChanges(
   return { files, added, removed, dropped, problems: [...new Set(problems)] };
 }
 
+/** Files changed in the working tree since the last commit, new ones included. */
+export async function changedSinceHead(
+  dir: string,
+  home: string,
+): Promise<{ path: string; status: 'added' | 'modified' | 'deleted' }[]> {
+  const out = await git(dir, home, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  const parts = out.split('\0').filter(Boolean);
+  const files: { path: string; status: 'added' | 'modified' | 'deleted' }[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const code = parts[i]!.slice(0, 2);
+    const path = parts[i]!.slice(3);
+    // A rename names its old path next: skip it.
+    if (code.includes('R') || code.includes('C')) i++;
+    files.push({
+      path,
+      status:
+        code === '??' || code.includes('A') ? 'added' : code.includes('D') ? 'deleted' : 'modified',
+    });
+  }
+  return files;
+}
+
+/** A file's content in the last commit; null when it was not there. */
+export async function fileAtHead(dir: string, home: string, path: string): Promise<string | null> {
+  return git(dir, home, ['show', `HEAD:${path}`]).catch(() => null);
+}
+
 /** Commit the staged change as the employee and push its branch. Returns the commit. */
 export async function commitAndPush(
   dir: string,
@@ -270,7 +297,7 @@ export function pushHint(detail: string, host: string): string {
       : 'the Bitbucket API token can read the repository but may not push to it: create one with the write:repository and write:pullrequest scopes, and give the account write access to the repository';
   }
   if (/\[rejected\]|non-fast-forward|fetch first/i.test(detail)) {
-    return 'someone pushed to the branch while I was working; I did not overwrite their commits';
+    return "someone pushed to the branch while I was working, and I didn't want to overwrite their commits";
   }
   if (/protected branch|pre-receive hook declined|GH006|GH013/i.test(detail)) {
     return 'the repository refused the branch (a branch protection or push rule)';

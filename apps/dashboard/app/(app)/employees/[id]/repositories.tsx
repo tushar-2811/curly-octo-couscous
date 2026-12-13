@@ -20,9 +20,16 @@ import { SelectField } from '@/components/ui/select-field';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TextareaField } from '@/components/ui/textarea-field';
 import { clientFetch, ClientApiError } from '@/lib/client-api';
-import type { AvailableRepos, RepoSetup } from '@/lib/types';
+import type { AvailableRepos, RepoSetup, ServiceKind } from '@/lib/types';
 import { useFormErrors } from '@/lib/use-form-errors';
 import { formatDateTime } from '@/lib/utils';
+
+const SERVICE_OPTIONS: { kind: ServiceKind; label: string }[] = [
+  { kind: 'postgres', label: 'Postgres' },
+  { kind: 'mysql', label: 'MySQL' },
+  { kind: 'redis', label: 'Redis' },
+  { kind: 'mongo', label: 'MongoDB' },
+];
 
 const STATUS: Record<
   RepoSetup['status'],
@@ -552,9 +559,28 @@ function SetupCard({
                     <dd className="font-mono text-xs">
                       {setup.build.checks.map((c) => c.command).join(' · ') || 'none'}
                     </dd>
+                    <dt className="text-gray-600">Test services</dt>
+                    <dd className="text-xs">
+                      {setup.build.services && setup.build.services.length > 0
+                        ? setup.build.services.map((x) => x.label).join(', ')
+                        : 'none'}
+                      <span className="text-gray-600">
+                        {setup.overrides.services ? ' (chosen)' : ' (worked out)'}
+                      </span>
+                    </dd>
                     <dt className="text-gray-600">Preview</dt>
                     <dd className="font-mono text-xs">
                       {setup.overrides.preview ?? 'the dev script, else the start script'}
+                    </dd>
+                    <dt className="text-gray-600">Sign-in</dt>
+                    <dd className="font-mono text-xs">
+                      {setup.overrides.previewLogin
+                        ? `${setup.overrides.previewLogin}, ${
+                            setup.keys.some((k) => k.use === 'preview')
+                              ? 'with the test user'
+                              : 'no test user yet'
+                          }`
+                        : 'none'}
                     </dd>
                   </dl>
                 ) : (
@@ -588,6 +614,11 @@ function CommandsForm({
   const [install, setInstall] = useState(setup.overrides.install ?? '');
   const [checks, setChecks] = useState((setup.overrides.checks ?? []).join('\n'));
   const [preview, setPreview] = useState(setup.overrides.preview ?? '');
+  const [previewLogin, setPreviewLogin] = useState(setup.overrides.previewLogin ?? '');
+  const [chooseServices, setChooseServices] = useState(Boolean(setup.overrides.services));
+  const [services, setServices] = useState<ServiceKind[]>(
+    setup.overrides.services ?? setup.build?.services?.map((x) => x.kind) ?? [],
+  );
   const [pending, setPending] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -606,6 +637,8 @@ function CommandsForm({
             .map((c) => c.trim())
             .filter(Boolean),
           preview,
+          previewLogin,
+          services: chooseServices ? services : null,
         },
       });
       onDone(r.setup);
@@ -691,6 +724,81 @@ function CommandsForm({
         disabled={pending}
         autoComplete="off"
       />
+      <Field
+        id={`setup-preview-login-${setup.id}`}
+        label="Sign-in page for screenshots (with a test user under Keys)"
+        value={previewLogin}
+        onChange={(e) => {
+          setPreviewLogin(e.target.value);
+          form.touch('previewLogin');
+        }}
+        error={form.fieldErrors.previewLogin}
+        placeholder="/login"
+        disabled={pending}
+        autoComplete="off"
+      />
+      <fieldset className="space-y-2" disabled={pending}>
+        <legend className="mb-1 text-sm font-medium">
+          Test services (throwaway databases next to the checks)
+        </legend>
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            name={`setup-services-${setup.id}`}
+            className="accent-black"
+            checked={!chooseServices}
+            onChange={() => {
+              setChooseServices(false);
+              form.touch('services');
+            }}
+          />
+          Work them out from the repository
+          {setup.build?.services && setup.build.services.length > 0 && (
+            <span className="text-gray-600">
+              (now: {setup.build.services.map((x) => x.label).join(', ')})
+            </span>
+          )}
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            name={`setup-services-${setup.id}`}
+            className="accent-black"
+            checked={chooseServices}
+            onChange={() => {
+              setChooseServices(true);
+              form.touch('services');
+            }}
+          />
+          Choose them
+        </label>
+        {chooseServices && (
+          <div className="flex flex-wrap gap-x-4 gap-y-2 pl-6">
+            {SERVICE_OPTIONS.map((o) => (
+              <label key={o.kind} className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  className="accent-black"
+                  checked={services.includes(o.kind)}
+                  onChange={(e) => {
+                    setServices((now) =>
+                      e.target.checked ? [...now, o.kind] : now.filter((k) => k !== o.kind),
+                    );
+                    form.touch('services');
+                  }}
+                />
+                {o.label}
+              </label>
+            ))}
+            {services.length === 0 && (
+              <span className="text-gray-600">None: tests get no database.</span>
+            )}
+          </div>
+        )}
+        {form.fieldErrors.services && (
+          <p className="text-sm text-red-600">{form.fieldErrors.services}</p>
+        )}
+      </fieldset>
       <div className="flex gap-2">
         <Button type="submit" size="sm" loading={pending}>
           {pending ? 'Saving' : 'Save and check again'}
@@ -722,6 +830,7 @@ function Keys({
   onChange: (s: RepoSetup) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const [testUser, setTestUser] = useState(false);
   const [error, setError] = useState<ClientApiError | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [pasted, setPasted] = useState<PasteResult | null>(null);
@@ -759,7 +868,27 @@ function Keys({
             Add keys
           </button>
         )}
+        {canEdit && !testUser && (
+          <button
+            type="button"
+            className="text-gray-600 underline underline-offset-2 hover:text-black"
+            onClick={() => setTestUser(true)}
+          >
+            {setup.keys.some((k) => k.use === 'preview')
+              ? 'Change the test user'
+              : 'Set a test user for screenshots'}
+          </button>
+        )}
       </div>
+      {testUser && (
+        <TestUserForm
+          setup={setup}
+          onDone={(next) => {
+            if (next) onChange(next);
+            setTestUser(false);
+          }}
+        />
+      )}
       <p className="text-gray-600">
         Settings and files the project needs to install or check (a registry token, an .env file).
         Stored encrypted and never shown again; never given to the coding agent or committed. Use
@@ -776,8 +905,12 @@ function Keys({
               <code className="font-mono text-xs [overflow-wrap:anywhere]">{k.name}</code>
               <Badge variant="muted">{k.kind === 'env' ? 'setting' : 'file'}</Badge>
               <span className="text-gray-600">
-                {k.use === 'install' ? 'install only' : 'install and checks'} · saved{' '}
-                {formatDateTime(k.updated_at)}
+                {k.use === 'install'
+                  ? 'install only'
+                  : k.use === 'preview'
+                    ? 'screenshot sign-in only'
+                    : 'install and checks'}{' '}
+                · saved {formatDateTime(k.updated_at)}
               </span>
               {canEdit && (
                 <Button
@@ -1020,6 +1153,106 @@ function KeyForm({
             : kind === 'paste' && found > 0
               ? `Save ${found} setting${found === 1 ? '' : 's'} and check again`
               : 'Save and check again'}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={pending}
+          onClick={() => onDone(null)}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * The test user screenshots sign in as: stored as PREVIEW_USERNAME and PREVIEW_PASSWORD, used
+ * only by the screenshot browser (never by the app, the checks or the coding agent).
+ */
+function TestUserForm({
+  setup,
+  onDone,
+}: {
+  setup: RepoSetup;
+  onDone: (s: RepoSetup | null) => void;
+}) {
+  const form = useFormErrors();
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!username.trim() || !password) return;
+    setPending(true);
+    form.clear();
+    try {
+      await clientFetch<{ setup: RepoSetup }>(`/v1/repo-setups/${setup.id}/keys`, {
+        method: 'PUT',
+        body: { kind: 'env', name: 'PREVIEW_USERNAME', value: username.trim(), use: 'preview' },
+      });
+      const r = await clientFetch<{ setup: RepoSetup }>(`/v1/repo-setups/${setup.id}/keys`, {
+        method: 'PUT',
+        body: { kind: 'env', name: 'PREVIEW_PASSWORD', value: password, use: 'preview' },
+      });
+      setPassword('');
+      onDone(r.setup);
+    } catch (err) {
+      form.fail(err);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={onSubmit}
+      noValidate
+      className="space-y-3 rounded-md border border-gray-300 p-3"
+      aria-label="Test user for screenshots"
+    >
+      {form.alert && (
+        <FormAlert
+          title={form.alert.title}
+          detail={form.alert.detail}
+          requestId={form.alert.requestId}
+        />
+      )}
+      <p className="text-gray-600">
+        Screenshots sign in as this user at the sign-in page set under Commands. Use a test account
+        with test data only: it is stored encrypted, given only to the screenshot browser, and never
+        shown again.
+      </p>
+      <Field
+        id={`test-user-${setup.id}`}
+        label="User name or email"
+        value={username}
+        onChange={(e) => {
+          setUsername(e.target.value);
+          form.touch('value');
+        }}
+        disabled={pending}
+        autoComplete="off"
+      />
+      <Field
+        id={`test-password-${setup.id}`}
+        label="Password"
+        type="password"
+        value={password}
+        onChange={(e) => {
+          setPassword(e.target.value);
+          form.touch('value');
+        }}
+        error={form.fieldErrors.value}
+        disabled={pending}
+        autoComplete="new-password"
+      />
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" loading={pending} disabled={!username.trim() || !password}>
+          {pending ? 'Saving' : 'Save and check again'}
         </Button>
         <Button
           type="button"

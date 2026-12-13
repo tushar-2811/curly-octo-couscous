@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Classification, Need } from './classification';
 import type { Decision } from './decide';
 import { LlmError, type StructuredLlm, type StructuredResult } from './llm';
+import { HOUSE_VOICE, pick } from './voice/house';
 
 /** Something a reply can rely on: a memory item, a ticket or an org chart entry. */
 export interface Evidence {
@@ -17,7 +18,7 @@ export interface Evidence {
   url?: string;
 }
 
-export const ANSWER_PROMPT_VERSION = 'answer-v8';
+export const ANSWER_PROMPT_VERSION = 'answer-v9';
 
 export const ANSWER_JSON_SCHEMA = {
   type: 'object',
@@ -44,7 +45,9 @@ const answerSchema = z.object({
   used_sources: z.array(z.number().int().min(1)).max(20),
 });
 
-export const ANSWER_INSTRUCTIONS = `You are an AI employee writing ONE reply to a colleague, on the channel the prompt names, in the style it gives for that channel.
+export const ANSWER_INSTRUCTIONS = `You are an AI employee writing ONE reply to a colleague, on the channel the prompt names, in the style it gives for that channel. Write it the way a good teammate would: it should read like a person wrote it.
+
+${HOUSE_VOICE}
 
 Rules:
 - Use only the numbered sources and the thread for facts. Never invent ticket states, dates, names, decisions or code details.
@@ -63,10 +66,12 @@ Rules:
 
 What to write depends on the task:
 - answer: answer the question or status check.
-- clarify: ask one short question to understand what they need.
-- social: a brief, friendly reply.
-- acknowledge: confirm you have the request, restate it in a few words, and say you have noted it. Do not claim to have started or finished the work.
-- feedback: thank them and say what you will keep in mind.`;
+- clarify: ask the one short question you need to understand what they want, the way you'd ask a teammate.
+- social: a short, warm reply, like a teammate would send back. One line is often enough.
+- acknowledge: say you've got it, with what they asked for in a few words, and that you've noted it. Do not claim to have started or finished the work.
+- feedback: thank them simply and say what you'll do differently.
+
+Before you answer, check your reply: would a friendly colleague send this exact message? If it sounds like a bot or a report, rewrite it.`;
 
 export type ReplyTask = 'answer' | 'clarify' | 'social' | 'acknowledge' | 'feedback';
 
@@ -79,7 +84,8 @@ export function replyTask(decision: Decision, c: Classification | null): ReplyTa
 }
 
 export interface AnswerInput {
-  employee: { name: string; role: string };
+  /** persona: its role's habits and focus and its own instructions (voice/persona.ts). */
+  employee: { name: string; role: string; persona?: string };
   /** The channel's name and reply style (from its profile). */
   channel: { name: string; style: string };
   senderName: string;
@@ -128,6 +134,7 @@ export function answerPrompt(input: AnswerInput): string {
   const thread = input.thread.map((t) => `- ${t.sender}: ${t.text}`).join('\n');
   return [
     `You are ${input.employee.name}, ${input.employee.role}.`,
+    input.employee.persona ?? '',
     `Channel: ${input.channel.name}. Style: ${input.channel.style}`,
     `Task: ${input.task}`,
     input.unavailable.length > 0
@@ -186,9 +193,11 @@ export async function draftReply(llm: StructuredLlm, input: AnswerInput): Promis
  */
 export function fallbackReply(code: string): string {
   return ['unavailable', 'timeout', 'rate_limited'].includes(code)
-    ? "Sorry, I couldn't look into this just now. Please ask me again in a few minutes."
-    : "Sorry, I couldn't work out an answer to that. Could you rephrase it or add a bit more detail?";
+    ? "Sorry, I couldn't look into this just now. Mind asking me again in a few minutes?"
+    : "Sorry, I couldn't work that one out. Could you put it another way, or add a bit more detail?";
 }
 
-/** The note sent first when the answer needs slow lookups. */
-export const ACK_TEXT = 'Looking into it…';
+/** The note sent first when the answer needs slow lookups; the seed picks the phrasing. */
+export function ackText(seed: string): string {
+  return pick(seed, ['Looking into it…', 'On it, give me a minute.', 'Let me check…']);
+}

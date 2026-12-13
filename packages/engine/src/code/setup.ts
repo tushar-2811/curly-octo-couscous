@@ -1,4 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { startServices, type StartedServices } from './services';
+import { listOf } from '../voice/house';
 import { join } from 'node:path';
 import {
   withTenant,
@@ -12,11 +14,18 @@ import {
 import type { Logger } from '@aiw/logger';
 import { readSecret, recordChange, type SecretBox } from '@aiw/platform';
 import { resolveBuild } from './build';
+import {
+  previewCommand,
+  scriptRunner,
+  takeScreenshots,
+  type EvidenceResult,
+  type EvidenceSettings,
+} from './evidence';
 import { canPush, pushHint } from './git';
 import { ContainerError, type ContainerRun, type WorkContainers } from './container';
 import { cloneUrls, codeAccountFor, type CodeAccount } from './questions';
 import { SandboxError, type Sandbox } from './sandbox';
-import { detectStack, outsideSpecialty, type Specialty } from './stack';
+import { detectStack, outsideSpecialty, WEB_FRONTEND_STACKS, type Specialty } from './stack';
 
 /**
  * Repository setup: before an AI employee works in a repository, a setup check finds out what
@@ -39,6 +48,8 @@ export interface SetupDeps {
   specialtyOf: (roleKey: string) => Specialty | null;
   /** Time limit for the install, and for one check. */
   stepTimeoutMs: number;
+  /** Dev evidence settings: web frontends also try serving the app for screenshots. */
+  evidence?: EvidenceSettings | null;
 }
 
 /** The repository's setup, or null when it was never added. */
@@ -83,7 +94,8 @@ export async function keysForStep(
   input: {
     orgId: string;
     secrets: RepoSecret[];
-    step: 'install' | 'checks';
+    /** "preview": only the test user's keys, for the screenshot browser. */
+    step: 'install' | 'checks' | 'preview';
     home: string;
     account?: CodeAccount;
     gitDependencies?: boolean;
@@ -101,7 +113,12 @@ export async function keysForStep(
     }
     return out;
   });
-  const values = all.filter((v) => input.step === 'install' || v.secret.use === 'all');
+  // The test user's keys go to the screenshot browser alone; everything else never sees them.
+  const values = all.filter((v) =>
+    input.step === 'preview'
+      ? v.secret.use === 'preview'
+      : v.secret.use !== 'preview' && (input.step === 'install' || v.secret.use === 'all'),
+  );
   const mounts: StepKeys['mounts'] = [];
   const scrub: string[] = all.flatMap(({ secret, value }) =>
     secret.kind === 'env' ? [value] : secretValuesIn(value),
@@ -493,6 +510,33 @@ export async function checkRepoSetup(
           'There is nothing to check a change with (no lint, typecheck, test or build script). Add at least one check command.',
       });
     } else {
+      // Test databases next to the checks, as ticket work will have them.
+      let services: StartedServices | null = null;
+      try {
+        services = await startServices(deps.containers, session, build);
+        if (build.services.length > 0) {
+          findings.push({
+            level: 'info',
+            code: 'services',
+            message: `The tests get a throwaway ${listOf(build.services.map((x) => x.label))}${
+              build.services.some((x) => x.from)
+                ? ` (found in ${build.services
+                    .map((x) => x.from)
+                    .filter(Boolean)
+                    .join(', ')})`
+                : ''
+            }. Change this under Test services.`,
+          });
+        }
+      } catch (err) {
+        if (!(err instanceof ContainerError) || err.code !== 'failed') throw err;
+        log.warn({ err }, 'test services did not start');
+        findings.unshift({
+          level: 'error',
+          code: 'service_failed',
+          message: `${err.message.replace(/\.$/, '')}. Turn it off under Test services if the tests don't need it.`,
+        });
+      }
       const keys = await keysForStep(deps, {
         orgId: input.orgId,
         secrets: setup.secrets,
@@ -500,7 +544,7 @@ export async function checkRepoSetup(
         home: checkout.home,
       });
       try {
-        for (const c of build.checks) {
+        for (const c of services ? build.checks : []) {
           const r = await deps.containers.run(session, {
             dir: checkout.dir,
             image: build.image,
@@ -509,6 +553,7 @@ export async function checkRepoSetup(
             timeoutMs: deps.stepTimeoutMs,
             mounts: keys.mounts,
             ...(keys.envFile ? { envFile: keys.envFile } : {}),
+            ...(services?.network ? { joinNetworkOf: services.network, env: services.env } : {}),
           });
           results.push({
             name: c.name,
@@ -522,7 +567,9 @@ export async function checkRepoSetup(
         await keys.cleanup();
       }
       const failing = results.filter((x) => x.name !== 'install' && !x.ok);
-      if (failing.length === results.filter((x) => x.name !== 'install').length) {
+      if (!services) {
+        // The services did not start: the finding above says so, and nothing was checked.
+      } else if (failing.length === results.filter((x) => x.name !== 'install').length) {
         findings.unshift({
           level: 'error',
           code: 'checks_all_fail',
@@ -535,6 +582,17 @@ export async function checkRepoSetup(
           message: `${failing.map((x) => x.name).join(', ')} already fail${failing.length === 1 ? 's' : ''} on this branch: ticket work will not require ${failing.length === 1 ? 'it' : 'them'}.`,
         });
       }
+    }
+    // Web frontends: try serving the app and taking a screenshot, as ticket work will for the
+    // dev evidence. Only advice: a problem here never blocks ticket work.
+    if (
+      deps.evidence &&
+      WEB_FRONTEND_STACKS.has(stack.key) &&
+      !findings.some((f) => f.level === 'error')
+    ) {
+      findings.push(
+        ...(await tryPreview(deps, { setup, session, checkout, build, orgId: input.orgId, log })),
+      );
     }
     const blocked = findings.some((f) => f.level === 'error');
     return await finish(blocked ? 'needs_setup' : 'ready', {
@@ -566,4 +624,101 @@ export async function checkRepoSetup(
       .dispose(session)
       .catch((err: unknown) => log.warn({ err }, 'could not remove the setup containers'));
   }
+}
+
+/** Serve the app and take one screenshot, signing in when a test user is set; findings say how it went. */
+async function tryPreview(
+  deps: SetupDeps,
+  input: {
+    setup: RepoSetup;
+    session: { id: string; orgId: string; image: string };
+    checkout: { dir: string; home: string };
+    build: { image: string; install: string | null };
+    orgId: string;
+    log: Logger;
+  },
+): Promise<SetupFinding[]> {
+  const { setup, checkout } = input;
+  const findings: SetupFinding[] = [];
+  const loginPath = setup.overrides.previewLogin;
+  const hasUser = setup.secrets.some((x) => x.use === 'preview');
+  if (loginPath && !hasUser) {
+    findings.push({
+      level: 'warning',
+      code: 'preview_user_missing',
+      message: `A sign-in page (${loginPath}) is set for screenshots, but no test user: add its user name and password.`,
+    });
+  } else if (hasUser && !loginPath) {
+    findings.push({
+      level: 'warning',
+      code: 'preview_login_missing',
+      message:
+        "A test user is set for screenshots, but no sign-in page: add the path of the app's sign-in page (like /login).",
+    });
+  }
+  const appKeys = await keysForStep(deps, {
+    orgId: input.orgId,
+    secrets: setup.secrets,
+    step: 'checks',
+    home: checkout.home,
+  });
+  const loginKeys =
+    loginPath && hasUser
+      ? await keysForStep(deps, {
+          orgId: input.orgId,
+          secrets: setup.secrets,
+          step: 'preview',
+          home: checkout.home,
+        })
+      : null;
+  let r: EvidenceResult;
+  try {
+    r = await takeScreenshots(deps, {
+      session: input.session,
+      dir: checkout.dir,
+      home: checkout.home,
+      image: input.build.image,
+      command: await previewCommand(
+        checkout.dir,
+        setup.overrides,
+        scriptRunner(input.build.install),
+      ),
+      pages: ['/'],
+      key: 'setup',
+      keys: appKeys,
+      settings: deps.evidence!,
+      timeoutMs: Math.min(deps.stepTimeoutMs, 600_000),
+      ...(loginKeys?.envFile && loginPath
+        ? { login: { path: loginPath, envFile: loginKeys.envFile, scrub: loginKeys.scrub } }
+        : {}),
+    });
+  } finally {
+    await appKeys.cleanup();
+    await loginKeys?.cleanup();
+  }
+  input.log.info(
+    { ok: r.ok, command: r.command, sign_in: r.signIn ?? null, why: r.ok ? null : r.why },
+    'screenshot preview tried',
+  );
+  if (!r.ok) {
+    findings.push({
+      level: 'warning',
+      code: 'preview_failed',
+      message: `Screenshots for tickets (dev evidence) will not work: ${r.why}. Set the Preview command to how the app is served, or fix its dev script.`,
+    });
+  } else {
+    findings.push({
+      level: 'info',
+      code: 'preview_ok',
+      message: `Screenshots work: the app starts with ${r.command}${r.signIn?.ok ? ' and the test user signs in' : ''}.`,
+    });
+  }
+  if (r.signIn && !r.signIn.ok) {
+    findings.push({
+      level: 'warning',
+      code: 'preview_sign_in_failed',
+      message: `The test user could not sign in for screenshots: ${r.signIn.why ?? 'unknown reason'}. Check its user name, password and the sign-in page.`,
+    });
+  }
+  return findings;
 }

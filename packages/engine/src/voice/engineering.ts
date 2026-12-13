@@ -1,0 +1,148 @@
+/**
+ * The fixed messages of engineering work (docs/voice.md): ticket comments, chat updates and
+ * pull request replies about a piece of work. Written once in the house voice, not by the
+ * model, so they read the same every time. Each has the same shape: what happened, what
+ * changed, checks, what's next. The seed (the ticket key or session id) picks the phrasing.
+ */
+import { listOf, pick } from './house';
+
+/** The checks line: the ones that passed, or a nudge to look closely when there are none. */
+export function checksLine(passed: string[]): string {
+  return passed.length > 0
+    ? `Checks passed (${listOf(passed)}).`
+    : "This repository has no checks set up, so it's worth a careful look.";
+}
+
+interface Ready {
+  key: string;
+  url: string;
+  /** What the coding agent says it changed (already cleaned). */
+  summary: string;
+  /** Names of the checks that passed. */
+  checks: string[];
+  /** The status the ticket was moved to, if it was. */
+  moved: string | null;
+  seed: string;
+}
+
+/** On the ticket: the pull request is open. */
+export function prReadyComment(r: Ready & { pictures: boolean }): string {
+  const head = pick(r.seed, [
+    `Pull request's up for review: ${r.url}`,
+    `I've opened a pull request for this: ${r.url}`,
+    `This is ready for review: ${r.url}`,
+  ]);
+  const tail = [
+    checksLine(r.checks),
+    r.moved ? `I've moved the ticket to ${r.moved}.` : '',
+    r.pictures ? 'Screenshots are in the dev evidence comment.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return [head, r.summary ? `What I changed:\n${r.summary}` : '', tail]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** In the conversation that asked: the pull request is open. Kept short for chat. */
+export function prReadyUpdate(r: Ready): string {
+  const head = pick(r.seed, [
+    `${r.key} is ready for review: ${r.url}`,
+    `Done with ${r.key}. The pull request is up: ${r.url}`,
+    `${r.key} is done and waiting for review: ${r.url}`,
+  ]);
+  const summary = r.summary.split('\n').slice(0, 6).join('\n');
+  const tail = [checksLine(r.checks), r.moved ? `The ticket's in ${r.moved} now.` : '']
+    .filter(Boolean)
+    .join(' ');
+  return [head, summary ? `What I changed:\n${summary}` : '', tail].filter(Boolean).join('\n\n');
+}
+
+/** On the pull request, after working on its review comments. */
+export function revisionReply(r: {
+  /** The pushed commit; null when no comment needed a code change. */
+  commit: string | null;
+  summary: string;
+  checks: string[];
+  seed: string;
+}): string {
+  if (!r.commit) {
+    return [
+      pick(r.seed, [
+        'None of these needed a code change, so here are my answers:',
+        'No code changes needed for these. My answers:',
+      ]),
+      r.summary,
+    ].join('\n\n');
+  }
+  const sha = r.commit.slice(0, 7);
+  return [
+    pick(r.seed, [
+      `Thanks for the review. I pushed ${sha} with the changes:`,
+      `Updated in ${sha}:`,
+      `I pushed ${sha} to address the comments:`,
+    ]),
+    r.summary,
+    checksLine(r.checks),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+export type Where = 'ticket' | 'chat' | 'pull_request';
+
+/** It needs one answer before it can go on. */
+export function needsInput(r: { where: Where; key: string; question: string }): string {
+  switch (r.where) {
+    case 'pull_request':
+      return `Quick question before I make these changes:\n\n${r.question}\n\nReply here and I'll pick it straight back up.`;
+    case 'ticket':
+      return `I've started on ${r.key}, but I need one thing before I can finish:\n\n${r.question}\n\nReply here (or wherever you asked me) and I'll carry on.`;
+    case 'chat':
+      return `I've started on ${r.key}, but I need one thing first: ${r.question}\nReply here and I'll carry on.`;
+  }
+}
+
+/** It stopped without a pull request (or without pushing to one). */
+export function couldNotFinish(r: {
+  where: Where;
+  key: string;
+  /** Why, as a clause: "it was taking too long". */
+  why: string;
+  /** What it tried, from the coding agent. */
+  tried?: string;
+}): string {
+  const tried = r.tried ? `\n\nHere's what I tried:\n${r.tried}` : '';
+  switch (r.where) {
+    case 'pull_request':
+      return `I couldn't make these changes: ${r.why}.${tried}`;
+    case 'ticket':
+      return `I couldn't finish ${r.key}: ${r.why}.${tried}`;
+    case 'chat':
+      return `I couldn't finish ${r.key}: ${r.why}. I've left the details on the ticket.`;
+  }
+}
+
+/** On the pull request: it was merged or closed while the review changes were being made. */
+export function revisionDropped(state: 'merged' | 'closed'): string {
+  return `This pull request was ${state} while I was working on the review comments, so I didn't push anything. If you still want those changes, ask me on a new ticket or pull request.`;
+}
+
+/** Why the work stopped, from an error code, as a clause for couldNotFinish. */
+export function workFailure(code: string): string {
+  switch (code) {
+    case 'timeout':
+      return 'it was taking too long, so I stopped';
+    case 'unavailable':
+      return 'the machine I run code on (Docker on the worker) stopped running';
+    case 'clone_failed':
+      return "I couldn't clone the repository";
+    default:
+      return 'something went wrong on my side while I was working on it';
+  }
+}
+
+/** The pull request description's last line. */
+export function prFooter(r: { employee: string; requester: string; rounds: number }): string {
+  return `_Opened by ${r.employee} (AI employee) for ${r.requester}, in ${r.rounds} round${r.rounds === 1 ? '' : 's'} of changes. I never merge my own work, so it's yours to review and merge._`;
+}

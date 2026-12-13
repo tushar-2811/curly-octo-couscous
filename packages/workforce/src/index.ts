@@ -49,9 +49,12 @@ export { AI_TRANSITIONS, canTransition, ONBOARDING_STATES, transition } from './
 export {
   findRoleTemplate,
   INTEGRATION_LABELS,
+  NODE_BACKEND_STACKS,
+  ROLE_FAMILIES,
   ROLE_TEMPLATES,
   WEB_FRONTEND_STACKS,
   type IntegrationKey,
+  type RoleFamily,
   type RoleTemplate,
 } from './role-templates';
 export {

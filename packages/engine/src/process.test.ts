@@ -649,7 +649,7 @@ describe.skipIf(!url)('processing messages', () => {
       status: 'draft',
       answered: 'no',
       error_code: 'timeout',
-      body: "Sorry, I couldn't look into this just now. Please ask me again in a few minutes.",
+      body: "Sorry, I couldn't look into this just now. Mind asking me again in a few minutes?",
     });
   });
 

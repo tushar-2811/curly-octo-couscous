@@ -34,6 +34,7 @@ const WEB: { dep: string | RegExp; key: string; label: string }[] = [
 /** Stacks that are web frontends (their pages can be screenshotted). */
 export const WEB_FRONTEND_STACKS: ReadonlySet<string> = new Set(WEB.map((w) => w.key));
 
+/** A Node.js service: a server framework, or (with no web frontend) a database or queue client. */
 const NODE_BACKEND = [
   'express',
   '@nestjs/core',
@@ -42,6 +43,28 @@ const NODE_BACKEND = [
   '@hapi/hapi',
   'hono',
   'apollo-server',
+  '@apollo/server',
+  'graphql-yoga',
+  '@trpc/server',
+  'restify',
+  '@adonisjs/core',
+  '@loopback/core',
+  '@feathersjs/feathers',
+  'moleculer',
+  'elysia',
+  'pg',
+  'mysql2',
+  'mongoose',
+  'mongodb',
+  '@prisma/client',
+  'typeorm',
+  'sequelize',
+  'knex',
+  'kysely',
+  'drizzle-orm',
+  'bullmq',
+  'kafkajs',
+  'amqplib',
 ];
 
 const BACKEND_FILES: { file: string; key: string; label: string }[] = [

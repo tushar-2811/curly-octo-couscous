@@ -58,6 +58,12 @@ const updateBody = z
     install: z.string().max(600).optional(),
     checks: z.array(z.string().max(600)).max(10).optional(),
     preview: z.string().max(600).optional(),
+    previewLogin: z.string().max(200).optional(),
+    services: z
+      .array(z.enum(['postgres', 'mysql', 'redis', 'mongo']))
+      .max(4)
+      .nullable()
+      .optional(),
   })
   .refine((b) => Object.keys(b).length > 0, 'Nothing to change');
 
@@ -65,7 +71,7 @@ const keyBody = z.object({
   kind: z.enum(['env', 'file']),
   name: z.string().trim().min(1, 'Enter a name').max(200),
   value: z.string().min(1, 'Enter the value').max(64_000),
-  use: z.enum(['install', 'all']).default('all'),
+  use: z.enum(['install', 'all', 'preview']).default('all'),
 });
 
 /** A setup for the dashboard: never the key values or their references. */

@@ -464,6 +464,27 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     expect(nothing.statusCode).toBe(422);
     await call(admin, 'DELETE', `/v1/repo-setups/${setup.id}/keys/SENTRY_DSN`);
 
+    // The test user for screenshots: always "screenshot sign-in only", and only its two keys.
+    const user = await call(admin, 'PUT', `/v1/repo-setups/${setup.id}/keys`, {
+      kind: 'env',
+      name: 'PREVIEW_USERNAME',
+      value: 'qa@test.example',
+      use: 'all',
+    });
+    expect(user.statusCode).toBe(200);
+    expect(
+      user.json().setup.keys.find((k: { name: string }) => k.name === 'PREVIEW_USERNAME').use,
+    ).toBe('preview');
+    const misuse = await call(admin, 'PUT', `/v1/repo-setups/${setup.id}/keys`, {
+      kind: 'env',
+      name: 'API_TOKEN',
+      value: 'token-value-123',
+      use: 'preview',
+    });
+    expect(misuse.statusCode).toBe(422);
+    expect(misuse.json().errors[0].path).toBe('use');
+    await call(admin, 'DELETE', `/v1/repo-setups/${setup.id}/keys/PREVIEW_USERNAME`);
+
     // Commands: checked like everything else.
     const badImage = await call(admin, 'PATCH', `/v1/repo-setups/${setup.id}`, {
       image: 'node; rm -rf /',
@@ -474,6 +495,31 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
       checks: ['npm run lint', ''],
     });
     expect(changed.json().setup.overrides).toEqual({ install: 'npm ci', checks: ['npm run lint'] });
+    const badLogin = await call(admin, 'PATCH', `/v1/repo-setups/${setup.id}`, {
+      previewLogin: 'https://evil.test/login',
+    });
+    expect(badLogin.statusCode).toBe(422);
+    expect(badLogin.json().errors[0].path).toBe('previewLogin');
+    const login = await call(admin, 'PATCH', `/v1/repo-setups/${setup.id}`, {
+      preview: 'npm run dev',
+      previewLogin: '/login',
+    });
+    expect(login.json().setup.overrides).toMatchObject({
+      preview: 'npm run dev',
+      previewLogin: '/login',
+    });
+    // Test services: chosen by an admin, only known ones, and back to worked out with null.
+    const chosen = await call(admin, 'PATCH', `/v1/repo-setups/${setup.id}`, {
+      services: ['postgres', 'redis', 'postgres'],
+    });
+    expect(chosen.json().setup.overrides.services).toEqual(['postgres', 'redis']);
+    const unknown = await call(admin, 'PATCH', `/v1/repo-setups/${setup.id}`, {
+      services: ['oracle'],
+    });
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.json().errors[0].path).toMatch(/^services/);
+    const auto = await call(admin, 'PATCH', `/v1/repo-setups/${setup.id}`, { services: null });
+    expect(auto.json().setup.overrides.services).toBeUndefined();
 
     // Removing the key, then the repository, deletes the stored secrets.
     const storedKeys = () =>

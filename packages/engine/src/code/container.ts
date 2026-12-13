@@ -40,6 +40,23 @@ export interface ContainerRun {
   env?: string[];
 }
 
+/** A database for the checks (services.ts): its own image and settings, data in memory. */
+export interface ServiceRun {
+  /** Short and unique in the session: "postgres". */
+  key: string;
+  label: string;
+  image: string;
+  env: Record<string, string>;
+  /** Kept in memory (tmpfs), gone with the container. */
+  dataDir: string;
+  /** Run inside it until it succeeds. */
+  ready: string[];
+  /** Share this running container's network (one localhost for all); else no network. */
+  joinNetworkOf?: string;
+  /** How long it may take to be ready. */
+  timeoutMs: number;
+}
+
 /** A container left running (an app being served): its logs, and a way to stop it. */
 export interface RunningContainer {
   name: string;
@@ -65,6 +82,11 @@ export interface WorkContainers {
   run(session: WorkSession, run: ContainerRun): Promise<ContainerResult>;
   /** Start a container in the background, under the same rules as `run`. */
   start(session: WorkSession, run: ContainerRun): Promise<RunningContainer>;
+  /**
+   * Start a database for the checks and wait until it answers. It never has network to the
+   * outside; the session's dispose removes it.
+   */
+  startService(session: WorkSession, service: ServiceRun): Promise<RunningContainer>;
   /** Remove the session's containers and volumes. Safe to call twice. */
   dispose(session: WorkSession): Promise<void>;
 }
@@ -270,6 +292,79 @@ export class DockerContainers implements WorkContainers {
         await this.exec(['rm', '-f', name], 30_000).catch(() => undefined);
       },
     };
+  }
+
+  async startService(session: WorkSession, service: ServiceRun): Promise<RunningContainer> {
+    const name = `aiw-work-${safe(session.id)}-svc-${safe(service.key)}`;
+    const fail = (why: string) =>
+      new ContainerError('failed', `${service.label} for the tests didn't start: ${why}`);
+    try {
+      await this.exec(['image', 'inspect', service.image], 15_000);
+    } catch {
+      await this.exec(['pull', '--quiet', service.image], 600_000).catch((err: unknown) => {
+        throw fail(
+          `could not pull ${service.image} (${((err as { stderr?: string }).stderr ?? '').trim().slice(0, 200)})`,
+        );
+      });
+    }
+    // Official database images start as root to set up their data folder, then drop to their
+    // own user: they keep only the capabilities that takes, and no network to the outside.
+    const args = [
+      'run',
+      '--detach',
+      '--name',
+      name,
+      '--network',
+      service.joinNetworkOf ? `container:${service.joinNetworkOf}` : 'none',
+      '--cap-drop',
+      'ALL',
+      ...['CHOWN', 'SETUID', 'SETGID', 'FOWNER', 'DAC_OVERRIDE'].flatMap((c) => ['--cap-add', c]),
+      '--security-opt',
+      'no-new-privileges',
+      '--pids-limit',
+      '512',
+      '--cpus',
+      '1',
+      '--memory',
+      '1024m',
+      '--tmpfs',
+      `${service.dataDir}:rw,size=1g`,
+      ...Object.entries(service.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
+      service.image,
+    ];
+    try {
+      await this.exec(args, 60_000);
+    } catch (err) {
+      throw fail(((err as { stderr?: string }).stderr ?? '').trim().slice(0, 300));
+    }
+    const logs = async () => {
+      const out = await this.exec(['logs', '--tail', '60', name], 15_000).catch(
+        (err: unknown) => err as { stdout?: string; stderr?: string },
+      );
+      return `${out.stdout ?? ''}${out.stderr ?? ''}`.slice(-OUTPUT_TAIL);
+    };
+    const stop = async () => {
+      await this.exec(['rm', '-f', name], 30_000).catch(() => undefined);
+    };
+    const deadline = Date.now() + service.timeoutMs;
+    for (;;) {
+      const ok = await this.exec(['exec', name, ...service.ready], 15_000).then(
+        () => true,
+        () => false,
+      );
+      if (ok) return { name, logs, stop };
+      const running = await this.exec(['inspect', '-f', '{{.State.Running}}', name], 15_000)
+        .then((r) => r.stdout.trim() === 'true')
+        .catch(() => false);
+      if (!running || Date.now() > deadline) {
+        const tail = (await logs()).split('\n').slice(-8).join('\n').trim();
+        await stop();
+        throw fail(
+          `${running ? 'it was not ready in time' : 'it stopped'}${tail ? `. Its last output:\n${tail}` : ''}`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
   }
 
   run(session: WorkSession, run: ContainerRun): Promise<ContainerResult> {

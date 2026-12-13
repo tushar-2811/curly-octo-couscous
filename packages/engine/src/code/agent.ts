@@ -135,12 +135,13 @@ const WORK_JSON_SCHEMA = {
     summary: {
       type: 'string',
       description:
-        'Only the code change: what you changed and why, as a short list for reviewers. Do not mention running checks, git, branches, pull requests, the network or your sandbox: the system does those.',
+        'Only the code change: what you changed and why, as a short list for reviewers in plain words, first person past tense ("Added…"), like a teammate describing their pull request. Do not mention running checks, git, branches, pull requests, the network or your sandbox: the system does those.',
     },
     done: { type: 'boolean', description: 'True only when the task is done in the code.' },
     question: {
       type: 'string',
-      description: 'When not done: the one thing you need to know to finish. Else "".',
+      description:
+        'When not done: the one thing you need to know to finish, as a short, specific question to a teammate. Else "".',
     },
     files: { type: 'array', items: { type: 'string' }, description: 'Files you changed.' },
     pages: {

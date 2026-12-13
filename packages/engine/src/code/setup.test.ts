@@ -9,7 +9,13 @@ import { createLogger } from '@aiw/logger';
 import { SecretBox, storeSecret, type ActorContext } from '@aiw/platform';
 import { hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ContainerRun, WorkContainers, WorkSession } from './container';
+import {
+  ContainerError,
+  type ContainerRun,
+  type ServiceRun,
+  type WorkContainers,
+  type WorkSession,
+} from './container';
 import { LocalSandbox, type CheckoutRequest, type Sandbox } from './sandbox';
 import { checkRepoSetup, installHint, type SetupDeps } from './setup';
 
@@ -66,12 +72,30 @@ class OriginSandbox implements Sandbox {
 }
 
 class FakeContainers implements WorkContainers {
-  runs: (Omit<ContainerRun, 'env'> & { files: Record<string, string>; env: string | null })[] = [];
+  runs: (Omit<ContainerRun, 'env'> & {
+    files: Record<string, string>;
+    env: string | null;
+    vars: string[];
+  })[] = [];
   outcome: (run: ContainerRun) => { ok: boolean; output?: string } = () => ({ ok: true });
   async available() {
     return 'fake';
   }
   async prepare() {}
+  /** Test services started, and which ones should fail to start. */
+  services: ServiceRun[] = [];
+  failService: string | null = null;
+  async startService(_s: WorkSession, service: ServiceRun) {
+    if (service.key === this.failService) {
+      throw new ContainerError('failed', `${service.label} for the tests didn't start: it stopped`);
+    }
+    this.services.push(service);
+    return {
+      name: `svc-${service.key}`,
+      logs: async () => '',
+      stop: async () => undefined,
+    };
+  }
   async run(_s: WorkSession, run: ContainerRun) {
     this.runs.push({
       ...run,
@@ -79,7 +103,23 @@ class FakeContainers implements WorkContainers {
         (run.mounts ?? []).map((m) => [m.target, readFileSync(m.source, 'utf8')]),
       ),
       env: run.envFile ? readFileSync(run.envFile, 'utf8') : null,
+      vars: run.env ?? [],
     });
+    if (run.command === 'node /aiw/shoot.mjs') {
+      // The browser: signs in when it was given a sign-in page, then one picture.
+      const out = run.outputs![0]!.source;
+      writeFileSync(join(out, 'shot-1.png'), 'png');
+      const login = run.env?.some((e) => e.startsWith('AIW_LOGIN_PATH=')) ? { ok: true } : null;
+      writeFileSync(
+        join(out, 'results.json'),
+        JSON.stringify({
+          port: 3000,
+          login,
+          results: [{ page: '/', file: 'shot-1.png', finalPath: '/', status: 200 }],
+        }),
+      );
+      return { ok: true, exitCode: 0, timedOut: false, output: '', durationMs: 3 };
+    }
     const r = this.outcome(run);
     return {
       ok: r.ok,
@@ -89,8 +129,14 @@ class FakeContainers implements WorkContainers {
       durationMs: 3,
     };
   }
-  async start(): Promise<never> {
-    throw new Error('not used');
+  /** Apps started for the screenshot preview, with the settings each could read. */
+  started: { command: string; env: string | null }[] = [];
+  async start(_s: WorkSession, run: ContainerRun) {
+    this.started.push({
+      command: run.command,
+      env: run.envFile ? readFileSync(run.envFile, 'utf8') : null,
+    });
+    return { name: 'app-1', logs: async () => '', stop: async () => undefined };
   }
   async dispose() {}
 }
@@ -298,6 +344,122 @@ describe.skipIf(!url)('repository setup checks', () => {
     // Only what is still missing is asked for.
     expect(row.findings.find((f) => f.code === 'env_example')?.keys).toEqual(['SENTRY_DSN']);
     expect(row.findings.some((f) => f.code === 'private_registry')).toBe(false);
+  });
+
+  it('runs the checks with the test databases, and needs setup when one does not start', async () => {
+    const withServices = async () => {
+      await withTenant(db, ctx.orgId, (trx) =>
+        trx.deleteFrom('workforce.repo_setups').where('repo', '=', 'web').execute(),
+      );
+      const { id } = await setup('web');
+      await withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('workforce.repo_setups')
+          .set({ overrides: JSON.stringify({ services: ['postgres'] }) })
+          .where('id', '=', id)
+          .execute(),
+      );
+      return id;
+    };
+    containers = new FakeContainers();
+    const id = await withServices();
+    const row = await checkRepoSetup(deps(), { orgId: ctx.orgId, setupId: id });
+    expect(containers.services.map((x) => x.key)).toEqual(['postgres']);
+    const checks = containers.runs.filter((r) => !r.network && r.command !== 'node /aiw/shoot.mjs');
+    expect(checks.length).toBeGreaterThan(0);
+    for (const c of checks) {
+      expect(c.joinNetworkOf).toBe('svc-postgres');
+      expect(c.vars).toContain('PGHOST=127.0.0.1');
+    }
+    expect(row.findings.find((f) => f.code === 'services')?.message).toBe(
+      'The tests get a throwaway Postgres 16. Change this under Test services.',
+    );
+    expect(row.build?.services).toEqual([{ kind: 'postgres', label: 'Postgres 16', from: null }]);
+
+    containers = new FakeContainers();
+    containers.failService = 'postgres';
+    const failing = await withServices();
+    const broken = await checkRepoSetup(deps(), { orgId: ctx.orgId, setupId: failing });
+    expect(broken.status).toBe('needs_setup');
+    expect(broken.findings[0]).toMatchObject({ level: 'error', code: 'service_failed' });
+    expect(broken.findings[0]!.message).toContain("Postgres 16 for the tests didn't start");
+    // Nothing was checked without the database the tests need.
+    expect(containers.runs.filter((r) => !r.network)).toEqual([]);
+  });
+
+  it('tries serving the app for screenshots, signing in as the test user, whose keys reach only the browser', async () => {
+    containers = new FakeContainers();
+    const password = 'test-user-password-123';
+    const keys = await withTenant(db, ctx.orgId, async (trx) => [
+      {
+        name: 'NEXT_PUBLIC_API_URL',
+        kind: 'env' as const,
+        use: 'all' as const,
+        ref: await storeSecret(trx, box, ctx.orgId, 'repo:env', 'https://api.test.example'),
+        updated_at: '',
+      },
+      {
+        name: 'PREVIEW_USERNAME',
+        kind: 'env' as const,
+        use: 'preview' as const,
+        ref: await storeSecret(trx, box, ctx.orgId, 'repo:env', 'qa@test.example'),
+        updated_at: '',
+      },
+      {
+        name: 'PREVIEW_PASSWORD',
+        kind: 'env' as const,
+        use: 'preview' as const,
+        ref: await storeSecret(trx, box, ctx.orgId, 'repo:env', password),
+        updated_at: '',
+      },
+    ]);
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx.deleteFrom('workforce.repo_setups').where('repo', '=', 'web').execute(),
+    );
+    const { id } = await setup('web', keys);
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .updateTable('workforce.repo_setups')
+        .set({ overrides: JSON.stringify({ preview: 'npm run dev', previewLogin: '/login' }) })
+        .where('id', '=', id)
+        .execute(),
+    );
+    const evidence = { image: 'mcr.microsoft.com/playwright:v1.49.1-noble', playwright: '1.49.1' };
+    const row = await checkRepoSetup({ ...deps(), evidence }, { orgId: ctx.orgId, setupId: id });
+    expect(row.status).toBe('ready');
+    expect(row.findings).toContainEqual({
+      level: 'info',
+      code: 'preview_ok',
+      message: 'Screenshots work: the app starts with npm run dev and the test user signs in.',
+    });
+    // The app gets the project's settings, never the test user.
+    expect(containers.started[0]!.command).toBe('npm run dev');
+    expect(containers.started[0]!.env).toContain('NEXT_PUBLIC_API_URL=');
+    expect(containers.started[0]!.env).not.toContain('PREVIEW_');
+    // Neither do the install and the checks.
+    for (const r of containers.runs.filter((x) => x.image !== evidence.image)) {
+      expect(r.env ?? '').not.toContain(password);
+    }
+    // Only the browser signs in with it.
+    const browser = containers.runs.find((r) => r.command === 'node /aiw/shoot.mjs')!;
+    expect(browser.env).toContain(`PREVIEW_PASSWORD=${password}`);
+    expect(browser.env).toContain('PREVIEW_USERNAME=qa@test.example');
+    expect(JSON.stringify(row)).not.toContain(password);
+
+    // A sign-in page without a test user: said, not blocking.
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .updateTable('workforce.repo_setups')
+        .set({ secrets: JSON.stringify(keys.slice(0, 1)) })
+        .where('id', '=', id)
+        .execute(),
+    );
+    containers = new FakeContainers();
+    const again = await checkRepoSetup({ ...deps(), evidence }, { orgId: ctx.orgId, setupId: id });
+    expect(again.status).toBe('ready');
+    expect(again.findings.map((f) => f.code)).toEqual(
+      expect.arrayContaining(['preview_user_missing', 'preview_ok']),
+    );
   });
 
   it('needs setup when the account may read the repository but not push to it', async () => {
