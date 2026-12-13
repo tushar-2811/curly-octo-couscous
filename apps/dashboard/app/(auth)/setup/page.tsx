@@ -25,7 +25,7 @@ export default async function SetupPage() {
       />
     );
   }
-  if (me.organization) redirect('/');
+  if (me.organization) redirect('/overview');
 
   return (
     <>

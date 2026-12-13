@@ -12,7 +12,7 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: { default: 'AI Workforce', template: '%s · AI Workforce' },
+  title: { default: 'Ontenure', template: '%s · Ontenure' },
   description: 'Hire, govern and monitor AI employees.',
 };
 
