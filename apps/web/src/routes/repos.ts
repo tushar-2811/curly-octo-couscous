@@ -196,7 +196,7 @@ export function registerRepoRoutes(app: FastifyInstance, deps: AuthDeps): void {
           .select('role_key')
           .where('member_id', '=', id)
           .executeTakeFirst(),
-        listSetups(trx),
+        listSetups(trx, id),
       ]),
     );
     if (!profile) throw new AppError(404, 'not_found', 'AI employee not found');
@@ -295,9 +295,11 @@ export function registerRepoRoutes(app: FastifyInstance, deps: AuthDeps): void {
     return { setups: result.setups.map(setupDto) };
   });
 
+  /** Repository setups: every one, or those one employee works in (?employee_id=). */
   app.get('/v1/repo-setups', async (request) => {
     const { ctx } = await requireMember(request, deps.db);
-    const setups = await withTenant(deps.db, ctx.orgId, (trx) => listSetups(trx));
+    const { employee_id } = z.object({ employee_id: z.uuid().optional() }).parse(request.query);
+    const setups = await withTenant(deps.db, ctx.orgId, (trx) => listSetups(trx, employee_id));
     return { setups: setups.map(setupDto), checks_configured: Boolean(deps.repoChecks) };
   });
 

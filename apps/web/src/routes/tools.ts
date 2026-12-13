@@ -233,6 +233,7 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
         const setups = await trx.selectFrom('workforce.repo_setups').selectAll().execute();
         for (const x of setups) for (const k of x.secrets) await deleteSecret(trx, k.ref);
         await trx.deleteFrom('workforce.repo_setups').execute();
+        await trx.deleteFrom('workforce.employee_repos').execute();
         request.log.info(
           { accounts: accounts.length, setups: setups.length, host: body.host },
           'code host changed: old accounts and repository setups removed',

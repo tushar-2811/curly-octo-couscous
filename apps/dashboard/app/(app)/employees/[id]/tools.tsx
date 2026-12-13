@@ -75,6 +75,7 @@ export function Tools({
                   tool={tools.connected.find((t) => t.kind === 'git_host') ?? null}
                   required={w.required}
                   canEdit={isAdmin && tools.configured && !terminated}
+                  screenshots={template?.evidence !== 'report'}
                 />
               ) : w.key === 'figma' ? (
                 <FigmaTool
@@ -450,8 +451,11 @@ function GitTool({
   tool,
   required,
   canEdit,
+  screenshots,
 }: {
   employee: Employee;
+  /** Its dev evidence is screenshots: repositories show the preview and test user settings. */
+  screenshots: boolean;
   /** The email of its Atlassian account, from its Jira connection: Bitbucket uses the same. */
   atlassianEmail: string | null;
   integration: Integration | null;
@@ -525,6 +529,7 @@ function GitTool({
                   employeeId={employee.id}
                   name={employee.display_name}
                   canEdit={canEdit}
+                  screenshots={screenshots}
                 />
               )}
             </>

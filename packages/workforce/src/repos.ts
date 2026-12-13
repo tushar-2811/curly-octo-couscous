@@ -41,8 +41,9 @@ export interface SelectResult {
 }
 
 /**
- * Set the repositories AI employees may work in, from the picker. New ones get a setup (to be
- * checked with `employeeId`'s account), removed ones lose theirs and their keys.
+ * Set the repositories one AI employee works in, from the picker. Other employees keep theirs.
+ * A new repository gets a setup (checked with `employeeId`'s account); a repository no
+ * employee works in any more loses its setup and keys.
  */
 export async function selectRepos(
   trx: Tx,
@@ -67,11 +68,42 @@ export async function selectRepos(
     chosen.set(name, normalizeBranch(r.branch ?? undefined) ?? null);
   }
   const before = await trx.selectFrom('workforce.repo_setups').selectAll().execute();
+  const assigned = await trx
+    .selectFrom('workforce.employee_repos')
+    .select(['member_id', 'repo'])
+    .execute();
+  const mine = new Set(assigned.filter((a) => a.member_id === input.employeeId).map((a) => a.repo));
+  /** Repositories other employees work in: their setups stay. */
+  const others = new Set(
+    assigned.filter((a) => a.member_id !== input.employeeId).map((a) => a.repo),
+  );
   const toCheck: string[] = [];
   const now = new Date();
+  const dropped = [...mine].filter((r) => !chosen.has(r));
+  if (dropped.length > 0) {
+    await trx
+      .deleteFrom('workforce.employee_repos')
+      .where('member_id', '=', input.employeeId)
+      .where('repo', 'in', dropped)
+      .execute();
+  }
+  if (chosen.size > 0) {
+    await trx
+      .insertInto('workforce.employee_repos')
+      .values(
+        [...chosen.keys()].map((repo) => ({
+          org_id: ctx.orgId,
+          member_id: input.employeeId,
+          repo,
+        })),
+      )
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+  }
   for (const [repo, branch] of chosen) {
     const old = before.find((b) => b.repo === repo);
-    if (old && old.branch === branch && old.checked_by) continue;
+    // Shared with another employee: its setup (and branch) stays as it is.
+    if (old && (others.has(repo) || (old.branch === branch && old.checked_by))) continue;
     const row = await trx
       .insertInto('workforce.repo_setups')
       .values({
@@ -96,7 +128,8 @@ export async function selectRepos(
       .executeTakeFirstOrThrow();
     toCheck.push(row.id);
   }
-  const gone = before.filter((b) => !chosen.has(b.repo));
+  const used = new Set([...others, ...chosen.keys()]);
+  const gone = before.filter((b) => !used.has(b.repo));
   const removed: string[] = [];
   for (const g of gone) {
     for (const s of g.secrets) {
@@ -108,25 +141,22 @@ export async function selectRepos(
   await trx
     .updateTable('workforce.integrations')
     .set({
-      settings: JSON.stringify({ ...integration.settings, repos: [...chosen.keys()] }),
+      settings: JSON.stringify({ ...integration.settings, repos: [...used].sort() }),
       updated_at: now,
     })
     .where('id', '=', integration.id)
     .execute();
   await recordChange(trx, ctx, {
     action: 'repos.selected',
-    resourceType: 'organization',
-    resourceId: ctx.orgId,
+    resourceType: 'member',
+    resourceId: input.employeeId,
     details: {
       repos: [...chosen.entries()].map(([name, branch]) => ({ name, branch })),
+      dropped,
       removed: gone.map((g) => g.repo),
     },
   });
-  const setups = await trx
-    .selectFrom('workforce.repo_setups')
-    .selectAll()
-    .orderBy('repo')
-    .execute();
+  const setups = await listSetups(trx, input.employeeId);
   return { setups, toCheck, removed };
 }
 
@@ -527,8 +557,15 @@ export async function removeRepoKey(
   return row;
 }
 
-export async function listSetups(trx: Tx): Promise<RepoSetup[]> {
-  return trx.selectFrom('workforce.repo_setups').selectAll().orderBy('repo').execute();
+/** Setups of every repository, or of the ones `employeeId` works in. */
+export async function listSetups(trx: Tx, employeeId?: string): Promise<RepoSetup[]> {
+  let q = trx.selectFrom('workforce.repo_setups').selectAll().orderBy('repo');
+  if (employeeId) {
+    q = q.where('repo', 'in', (sub) =>
+      sub.selectFrom('workforce.employee_repos').select('repo').where('member_id', '=', employeeId),
+    );
+  }
+  return q.execute();
 }
 
 async function getSetup(trx: Tx, id: string): Promise<RepoSetup> {

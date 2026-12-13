@@ -24,6 +24,10 @@ export interface ResolvedBuild {
 }
 
 const DEFAULT_NODE = 20;
+
+/** Every JavaScript file parses (not dependencies or build output). */
+export const SYNTAX_CHECK =
+  'find . \\( -path ./node_modules -o -path ./.git -o -path ./dist -o -path ./build -o -path ./coverage \\) -prune -o \\( -name "*.js" -o -name "*.cjs" -o -name "*.mjs" \\) -type f -print0 | xargs -0 -r -n 50 node --check';
 const IMAGE = /^[a-z0-9][a-z0-9._/-]{0,120}(:[\w.-]{1,60})?(@sha256:[a-f0-9]{64})?$/;
 
 async function read(dir: string, file: string): Promise<string | null> {
@@ -55,6 +59,8 @@ export async function resolveBuild(
   const pkgText = await read(dir, 'package.json');
   let pkg: {
     scripts?: Record<string, string>;
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
     engines?: { node?: string };
     packageManager?: string;
   } = {};
@@ -128,7 +134,24 @@ export async function resolveBuild(
   if (!pkgText && !settings?.install && checks.length === 0) {
     notes.push('no package.json and no build settings: nothing was installed or checked');
   }
-  if (pkgText && checks.length === 0) notes.push('no lint, typecheck, test or build script found');
+  if (pkgText && checks.length === 0 && !settings?.checks?.length) {
+    // No check scripts (a small Express app, say): Node's own tools, so nothing new is
+    // installed. A syntax check of every JavaScript file, the TypeScript compiler when the
+    // project has it, and Node's test runner (it passes while there are no tests yet).
+    const typescript = Boolean(pkg.dependencies?.typescript ?? pkg.devDependencies?.typescript);
+    checks = [
+      { name: 'syntax', command: SYNTAX_CHECK },
+      ...(typescript && (await read(dir, 'tsconfig.json')) !== null
+        ? [{ name: 'typecheck', command: 'npx --no-install tsc --noEmit' }]
+        : []),
+      { name: 'test', command: 'node --test' },
+    ];
+    notes.push(
+      `no lint, typecheck, test or build script found: checking with Node's own tools (${checks
+        .map((c) => c.name)
+        .join(', ')})`,
+    );
+  }
 
   const fromSettings = Boolean(settings?.image || settings?.install || settings?.checks?.length);
   const allSettings = Boolean(settings?.image && settings?.install && settings?.checks?.length);

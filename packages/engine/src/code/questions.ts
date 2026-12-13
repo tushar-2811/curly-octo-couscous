@@ -65,11 +65,18 @@ export async function codeAccountFor(
       .select(['repo', 'branch'])
       .where('branch', 'is not', null)
       .execute();
+    // Only the repositories this employee works in (not every one the organization has).
+    const own = await trx
+      .selectFrom('workforce.employee_repos')
+      .select('repo')
+      .where('member_id', '=', employeeId)
+      .orderBy('repo')
+      .execute();
     return {
       toolId: row.id,
       host: row.settings.host === 'github' ? 'github' : 'bitbucket',
       owner: row.settings.owner,
-      repos: row.settings.repos ?? [],
+      repos: own.map((r) => r.repo),
       branch: row.settings.branch || null,
       token,
       email: row.account_email,

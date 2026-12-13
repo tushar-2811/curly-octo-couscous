@@ -22,7 +22,9 @@ describe('role kits', () => {
   });
 
   it('treats an unknown role like a frontend, as before', () => {
-    expect(roleKit('astronaut')).toBe(roleKit('frontend_engineer'));
+    expect(roleKit('astronaut').rules({ figma: false })).toEqual(
+      roleKit('frontend_engineer').rules({ figma: false }),
+    );
     expect(roleKit(null).evidence).toBe('screenshots');
   });
 });

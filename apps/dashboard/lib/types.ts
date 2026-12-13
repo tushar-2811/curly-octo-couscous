@@ -99,6 +99,8 @@ export interface RoleTemplate {
   default_title: string;
   /** False: shown as coming soon, cannot be hired yet. */
   available: boolean;
+  /** Its dev evidence: screenshots need a preview and a test user; a report does not. */
+  evidence: 'screenshots' | 'report';
   base_instructions: string;
   capabilities: string[];
   integrations: { key: string; required: boolean }[];

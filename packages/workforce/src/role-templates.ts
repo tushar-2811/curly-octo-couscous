@@ -25,6 +25,11 @@ export interface RoleTemplate {
    */
   specialty?: { label: string; stacks: string[] };
   /**
+   * Its dev evidence on the ticket: screenshots of the changed pages (a frontend) or a report
+   * of tests and API changes (a backend). Only screenshot roles need a preview and a test user.
+   */
+  evidence: 'screenshots' | 'report';
+  /**
    * How it sounds, on top of the house voice every employee shares (docs/voice.md): the
    * family's habits, then what this role cares about.
    */
@@ -83,6 +88,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'Builds and fixes user interfaces from Jira tickets and designs, and opens pull requests with screenshots.',
     defaultTitle: 'Frontend Software Engineer',
     available: true,
+    evidence: 'screenshots',
     baseInstructions:
       'Work on web user interfaces. Follow the repository conventions, keep components accessible, and attach screenshots of UI changes to every pull request.',
     capabilities: [
@@ -110,6 +116,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'Builds Node.js APIs, services and data changes from Jira tickets, with tests and migration notes in every pull request.',
     defaultTitle: 'Backend Software Engineer',
     available: true,
+    evidence: 'report',
     baseInstructions:
       'Work on services, APIs and data. Write or update tests for every change. Keep APIs backward compatible: add fields and endpoints rather than changing or removing them, and update the API docs (such as an OpenAPI file) when an endpoint changes. Migrations are additive only. In your summary, explain any schema or API change and anything to know when rolling it out.',
     capabilities: ['code.read', 'code.write', 'pull_requests', 'tests.run', 'jira.update'],
@@ -128,6 +135,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
     summary: 'Takes features end to end across the UI and the API.',
     defaultTitle: 'Full-stack Software Engineer',
     available: false,
+    evidence: 'screenshots',
     baseInstructions:
       'Work across the user interface and backend services. Keep changes small and reviewable, add tests at each layer, and attach screenshots of UI changes.',
     capabilities: [
@@ -153,6 +161,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
     summary: 'Writes and runs automated tests, reproduces bugs and reports findings on the ticket.',
     defaultTitle: 'QA Engineer',
     available: false,
+    evidence: 'report',
     baseInstructions:
       'Reproduce reported bugs, write automated tests that cover them, and report results on the Jira ticket with clear steps and evidence.',
     capabilities: [

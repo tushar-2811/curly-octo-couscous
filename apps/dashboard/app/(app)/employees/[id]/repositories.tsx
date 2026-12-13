@@ -55,10 +55,13 @@ export function Repositories({
   employeeId,
   name,
   canEdit,
+  screenshots,
 }: {
   employeeId: string;
   name: string;
   canEdit: boolean;
+  /** Its dev evidence is screenshots: show the preview and test user settings. */
+  screenshots: boolean;
 }) {
   const [setups, setSetups] = useState<RepoSetup[] | null>(null);
   const [checksConfigured, setChecksConfigured] = useState(true);
@@ -68,7 +71,7 @@ export function Repositories({
   const load = useCallback(async () => {
     try {
       const r = await clientFetch<{ setups: RepoSetup[]; checks_configured: boolean }>(
-        '/v1/repo-setups',
+        `/v1/repo-setups?employee_id=${employeeId}`,
       );
       // Right after its account is connected: show what it can open.
       setSetups((before) => {
@@ -153,7 +156,13 @@ export function Repositories({
           )}
           <ul className="space-y-3">
             {setups.map((s) => (
-              <SetupCard key={s.id} setup={s} canEdit={canEdit} onChange={replace} />
+              <SetupCard
+                key={s.id}
+                setup={s}
+                canEdit={canEdit}
+                screenshots={screenshots}
+                onChange={replace}
+              />
             ))}
           </ul>
         </>
@@ -393,10 +402,12 @@ function Picker({
 function SetupCard({
   setup,
   canEdit,
+  screenshots,
   onChange,
 }: {
   setup: RepoSetup;
   canEdit: boolean;
+  screenshots: boolean;
   onChange: (s: RepoSetup) => void;
 }) {
   const s = STATUS[setup.status];
@@ -544,6 +555,7 @@ function SetupCard({
                 {editing ? (
                   <CommandsForm
                     setup={setup}
+                    screenshots={screenshots}
                     onDone={(next) => {
                       if (next) onChange(next);
                       setEditing(false);
@@ -568,26 +580,36 @@ function SetupCard({
                         {setup.overrides.services ? ' (chosen)' : ' (worked out)'}
                       </span>
                     </dd>
-                    <dt className="text-gray-600">Preview</dt>
-                    <dd className="font-mono text-xs">
-                      {setup.overrides.preview ?? 'the dev script, else the start script'}
-                    </dd>
-                    <dt className="text-gray-600">Sign-in</dt>
-                    <dd className="font-mono text-xs">
-                      {setup.overrides.previewLogin
-                        ? `${setup.overrides.previewLogin}, ${
-                            setup.keys.some((k) => k.use === 'preview')
-                              ? 'with the test user'
-                              : 'no test user yet'
-                          }`
-                        : 'none'}
-                    </dd>
+                    {screenshots && (
+                      <>
+                        <dt className="text-gray-600">Preview</dt>
+                        <dd className="font-mono text-xs">
+                          {setup.overrides.preview ?? 'the dev script, else the start script'}
+                        </dd>
+                        <dt className="text-gray-600">Sign-in</dt>
+                        <dd className="font-mono text-xs">
+                          {setup.overrides.previewLogin
+                            ? `${setup.overrides.previewLogin}, ${
+                                setup.keys.some((k) => k.use === 'preview')
+                                  ? 'with the test user'
+                                  : 'no test user yet'
+                              }`
+                            : 'none'}
+                        </dd>
+                      </>
+                    )}
                   </dl>
                 ) : (
                   <p className="text-gray-600">Worked out by the first check.</p>
                 )}
               </div>
-              <Keys setup={setup} canEdit={canEdit} suggested={suggested} onChange={onChange} />
+              <Keys
+                setup={setup}
+                canEdit={canEdit}
+                screenshots={screenshots}
+                suggested={suggested}
+                onChange={onChange}
+              />
             </>
           )}
           {canEdit && !running && (
@@ -603,9 +625,11 @@ function SetupCard({
 
 function CommandsForm({
   setup,
+  screenshots,
   onDone,
 }: {
   setup: RepoSetup;
+  screenshots: boolean;
   onDone: (s: RepoSetup | null) => void;
 }) {
   const form = useFormErrors();
@@ -711,32 +735,36 @@ function CommandsForm({
         rows={3}
         disabled={pending}
       />
-      <Field
-        id={`setup-preview-${setup.id}`}
-        label="Preview command (serves the app for screenshots)"
-        value={preview}
-        onChange={(e) => {
-          setPreview(e.target.value);
-          form.touch('preview');
-        }}
-        error={form.fieldErrors.preview}
-        placeholder="the dev script, else the start script"
-        disabled={pending}
-        autoComplete="off"
-      />
-      <Field
-        id={`setup-preview-login-${setup.id}`}
-        label="Sign-in page for screenshots (with a test user under Keys)"
-        value={previewLogin}
-        onChange={(e) => {
-          setPreviewLogin(e.target.value);
-          form.touch('previewLogin');
-        }}
-        error={form.fieldErrors.previewLogin}
-        placeholder="/login"
-        disabled={pending}
-        autoComplete="off"
-      />
+      {screenshots && (
+        <>
+          <Field
+            id={`setup-preview-${setup.id}`}
+            label="Preview command (serves the app for screenshots)"
+            value={preview}
+            onChange={(e) => {
+              setPreview(e.target.value);
+              form.touch('preview');
+            }}
+            error={form.fieldErrors.preview}
+            placeholder="the dev script, else the start script"
+            disabled={pending}
+            autoComplete="off"
+          />
+          <Field
+            id={`setup-preview-login-${setup.id}`}
+            label="Sign-in page for screenshots (with a test user under Keys)"
+            value={previewLogin}
+            onChange={(e) => {
+              setPreviewLogin(e.target.value);
+              form.touch('previewLogin');
+            }}
+            error={form.fieldErrors.previewLogin}
+            placeholder="/login"
+            disabled={pending}
+            autoComplete="off"
+          />
+        </>
+      )}
       <fieldset className="space-y-2" disabled={pending}>
         <legend className="mb-1 text-sm font-medium">
           Test services (throwaway databases next to the checks)
@@ -821,11 +849,13 @@ function CommandsForm({
 function Keys({
   setup,
   canEdit,
+  screenshots,
   suggested,
   onChange,
 }: {
   setup: RepoSetup;
   canEdit: boolean;
+  screenshots: boolean;
   suggested: string[];
   onChange: (s: RepoSetup) => void;
 }) {
@@ -868,7 +898,7 @@ function Keys({
             Add keys
           </button>
         )}
-        {canEdit && !testUser && (
+        {canEdit && screenshots && !testUser && (
           <button
             type="button"
             className="text-gray-600 underline underline-offset-2 hover:text-black"

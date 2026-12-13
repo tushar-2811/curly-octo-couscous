@@ -449,6 +449,10 @@ describe.skipIf(!url)('ticket work', () => {
           status: 'ready',
         })
         .execute();
+      await trx
+        .insertInto('workforce.employee_repos')
+        .values({ org_id: ctx.orgId, member_id: nova.id, repo: 'web' })
+        .execute();
     });
   });
   afterAll(async () => {

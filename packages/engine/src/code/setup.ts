@@ -23,6 +23,7 @@ import {
 } from './evidence';
 import { canPush, pushHint } from './git';
 import { ContainerError, type ContainerRun, type WorkContainers } from './container';
+import { roleKit } from './kits';
 import { cloneUrls, codeAccountFor, type CodeAccount } from './questions';
 import { SandboxError, type Sandbox } from './sandbox';
 import { detectStack, outsideSpecialty, WEB_FRONTEND_STACKS, type Specialty } from './stack';
@@ -584,10 +585,12 @@ export async function checkRepoSetup(
       }
     }
     // Web frontends: try serving the app and taking a screenshot, as ticket work will for the
-    // dev evidence. Only advice: a problem here never blocks ticket work.
+    // dev evidence. Only advice: a problem here never blocks ticket work. Skipped when nobody
+    // working in the repository takes screenshots (a backend engineer posts a report instead).
     if (
       deps.evidence &&
       WEB_FRONTEND_STACKS.has(stack.key) &&
+      (await screenshotsWanted(deps, input.orgId, setup.repo, employee.role_key)) &&
       !findings.some((f) => f.level === 'error')
     ) {
       findings.push(
@@ -624,6 +627,26 @@ export async function checkRepoSetup(
       .dispose(session)
       .catch((err: unknown) => log.warn({ err }, 'could not remove the setup containers'));
   }
+}
+
+/** Whether anyone working in the repository (or the one checking it) takes screenshots. */
+async function screenshotsWanted(
+  deps: Pick<SetupDeps, 'db'>,
+  orgId: string,
+  repo: string,
+  checkerRole: string,
+): Promise<boolean> {
+  const roles = await withTenant(deps.db, orgId, (trx) =>
+    trx
+      .selectFrom('workforce.employee_repos as r')
+      .innerJoin('workforce.ai_profiles as p', 'p.member_id', 'r.member_id')
+      .select('p.role_key')
+      .where('r.repo', '=', repo)
+      .execute(),
+  );
+  return [checkerRole, ...roles.map((r) => r.role_key)].some(
+    (role) => roleKit(role).evidence === 'screenshots',
+  );
 }
 
 /** Serve the app and take one screenshot, signing in when a test user is set; findings say how it went. */

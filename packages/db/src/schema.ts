@@ -503,6 +503,14 @@ export interface SetupFinding {
 export type RepoSetupStatus =
   'queued' | 'checking' | 'ready' | 'needs_setup' | 'unsupported' | 'failed';
 
+/** The repositories an AI employee works in (each has a shared setup in repo_setups). */
+export interface EmployeeReposTable {
+  org_id: string;
+  member_id: string;
+  repo: string;
+  created_at: Generated<Date>;
+}
+
 export interface RepoSetupsTable {
   id: Generated<string>;
   org_id: string;
@@ -685,6 +693,7 @@ export interface Database {
   'workforce.integrations': IntegrationsTable;
   'workforce.employee_tools': EmployeeToolsTable;
   'workforce.repo_setups': RepoSetupsTable;
+  'workforce.employee_repos': EmployeeReposTable;
   'conversations.code_sessions': CodeSessionsTable;
   'conversations.pull_requests': PullRequestsTable;
   'conversations.ticket_requests': TicketRequestsTable;

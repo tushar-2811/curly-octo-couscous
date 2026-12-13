@@ -4,6 +4,7 @@
  * and says what its dev evidence on the ticket is: screenshots for a frontend, a report of
  * checks, tests, migrations and API changes for a backend.
  */
+import { findRoleTemplate } from '@aiw/workforce';
 import { FIGMA_TOOL } from '../design/mcp-server';
 
 export type EvidenceKind = 'screenshots' | 'report';
@@ -37,33 +38,28 @@ const API_RULE =
   '- In api, list each HTTP endpoint or GraphQL operation your change adds or changes ("POST /orders", "query orders"), what changed in a few plain words, and an example request and response copied from a test that shows one (trimmed, no secrets). Never make up an example: leave both empty when no test shows one. [] when no endpoint changes.';
 
 const TESTS_RULE =
-  "- Tests are the proof for a backend change: add or update tests that show each new or changed behaviour working, in the project's existing test setup. The tests can use the databases in DATABASE_URL, REDIS_URL and the like when the project has them; they are throwaway.";
+  "- Tests are the proof for a backend change: add or update tests that show each new or changed behaviour working, in the project's existing test setup. The tests can use the databases in DATABASE_URL, REDIS_URL and the like when the project has them; they are throwaway. If the project has no tests yet, write them with Node's built-in runner (node:test and node:assert, files named *.test.js) and set the test script to `node --test`: no new packages.";
 
 const NO_API_RULE = '- Leave api as []: this work does not report API changes.';
 
-const FRONTEND: RoleKit = {
-  evidence: 'screenshots',
-  rules: ({ figma }) => [...designRules(figma), PAGES_RULE, NO_API_RULE],
-};
+const FRONTEND_RULES: RoleKit['rules'] = ({ figma }) => [
+  ...designRules(figma),
+  PAGES_RULE,
+  NO_API_RULE,
+];
+const BACKEND_RULES: RoleKit['rules'] = () => [TESTS_RULE, API_RULE, NO_PAGES_RULE];
 
-const BACKEND: RoleKit = {
-  evidence: 'report',
-  rules: () => [TESTS_RULE, API_RULE, NO_PAGES_RULE],
-};
-
-const FULLSTACK: RoleKit = {
-  evidence: 'screenshots',
-  rules: ({ figma }) => [...designRules(figma), PAGES_RULE, TESTS_RULE, API_RULE],
-};
-
-const KITS: Record<string, RoleKit> = {
-  frontend_engineer: FRONTEND,
-  backend_engineer: BACKEND,
-  fullstack_engineer: FULLSTACK,
-  qa_engineer: { evidence: 'report', rules: () => [TESTS_RULE, NO_API_RULE, NO_PAGES_RULE] },
+const RULES: Record<string, RoleKit['rules']> = {
+  frontend_engineer: FRONTEND_RULES,
+  backend_engineer: BACKEND_RULES,
+  fullstack_engineer: ({ figma }) => [...designRules(figma), PAGES_RULE, TESTS_RULE, API_RULE],
+  qa_engineer: () => [TESTS_RULE, NO_API_RULE, NO_PAGES_RULE],
 };
 
 /** The kit for a role; an unknown role works like a frontend engineer, as before kits. */
 export function roleKit(roleKey: string | null | undefined): RoleKit {
-  return (roleKey && KITS[roleKey]) || FRONTEND;
+  const template = roleKey ? findRoleTemplate(roleKey) : undefined;
+  const rules = (roleKey && RULES[roleKey]) || FRONTEND_RULES;
+  // The role template says what its dev evidence is (the dashboard reads the same).
+  return { evidence: template?.evidence ?? 'screenshots', rules };
 }

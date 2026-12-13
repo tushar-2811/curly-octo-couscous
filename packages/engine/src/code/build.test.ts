@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nodeMajor, resolveBuild } from './build';
+import { nodeMajor, resolveBuild, SYNTAX_CHECK } from './build';
 
 describe('working out how to build a repository', () => {
   const dirs: string[] = [];
@@ -67,8 +67,26 @@ describe('working out how to build a repository', () => {
       undefined,
     );
     expect(yarn.install).toBe('corepack yarn install --frozen-lockfile');
-    expect(yarn.checks).toEqual([]);
-    expect(yarn.notes).toContain('no lint, typecheck, test or build script found');
+    // No check scripts: Node's own tools, nothing new installed.
+    expect(yarn.checks.map((c) => c.name)).toEqual(['syntax', 'test']);
+    expect(yarn.checks[1]!.command).toBe('node --test');
+    expect(yarn.notes).toContain(
+      "no lint, typecheck, test or build script found: checking with Node's own tools (syntax, test)",
+    );
+
+    // TypeScript in the project: its compiler checks the types.
+    const ts = await resolveBuild(
+      repo({
+        'package.json': JSON.stringify({ devDependencies: { typescript: '^5' } }),
+        'tsconfig.json': '{}',
+      }),
+      undefined,
+    );
+    expect(ts.checks.map((c) => c.command)).toEqual([
+      SYNTAX_CHECK,
+      'npx --no-install tsc --noEmit',
+      'node --test',
+    ]);
   });
 
   it('prefers the settings, and ignores an image that is not an image name', async () => {
