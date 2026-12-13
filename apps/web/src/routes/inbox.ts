@@ -72,7 +72,11 @@ function decisionDto(d: MessageDecision | null) {
   };
 }
 
-function replyDto(r: OutboundMessage) {
+function replyDto(
+  r: OutboundMessage & {
+    question?: { colleague: string; status: string; error: string | null } | null;
+  },
+) {
   return {
     id: r.id,
     kind: r.kind,
@@ -87,6 +91,8 @@ function replyDto(r: OutboundMessage) {
     error_code: r.error_code,
     sent_at: r.sent_at ? new Date(r.sent_at).toISOString() : null,
     created_at: new Date(r.created_at).toISOString(),
+    /** A question to a colleague: who, and whether they answered. */
+    question: r.question ?? null,
   };
 }
 

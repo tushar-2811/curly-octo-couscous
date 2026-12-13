@@ -332,7 +332,8 @@ export interface OutboundMessagesTable {
   org_id: string;
   employee_id: string;
   in_reply_to: string;
-  kind: 'reply' | 'ack' | 'update';
+  /** ask: a question to a colleague, sent in a direct chat with them (colleague_questions). */
+  kind: 'reply' | 'ack' | 'update' | 'ask';
   body: string;
   status: Generated<OutboundStatus>;
   answered: 'yes' | 'partly' | 'no' | null;
@@ -660,6 +661,33 @@ export interface TicketRequestsTable {
   updated_at: Generated<Date>;
 }
 
+/**
+ * A question an AI employee asked a colleague because it couldn't answer something itself.
+ * The answer goes back to the conversation of `message_id`.
+ */
+export interface ColleagueQuestionsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  colleague_id: string;
+  message_id: string;
+  /** The 'ask' outbound message that carries the question. */
+  outbound_id: string;
+  question: string;
+  status: Generated<ColleagueQuestionStatus>;
+  /** The direct chat it was asked in, once sent. */
+  space_name: ColumnType<string | null, string | null | undefined, string | null>;
+  asked_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  answer_message_id: ColumnType<string | null, string | null | undefined, string | null>;
+  answer: ColumnType<string | null, string | null | undefined, string | null>;
+  error: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export type ColleagueQuestionStatus = 'open' | 'answered' | 'expired' | 'failed';
+export type ColleagueQuestion = Selectable<ColleagueQuestionsTable>;
+
 export type PullRequestState = 'open' | 'merged' | 'closed';
 export type PullRequestRow = Selectable<PullRequestsTable>;
 
@@ -697,6 +725,7 @@ export interface Database {
   'conversations.code_sessions': CodeSessionsTable;
   'conversations.pull_requests': PullRequestsTable;
   'conversations.ticket_requests': TicketRequestsTable;
+  'conversations.colleague_questions': ColleagueQuestionsTable;
   'conversations.ticket_actions': TicketActionsTable;
   'conversations.ticket_cursors': TicketCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;

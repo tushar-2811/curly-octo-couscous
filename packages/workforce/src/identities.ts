@@ -25,6 +25,8 @@ export const CHAT_SCOPES = [
   'https://www.googleapis.com/auth/chat.messages.readonly',
   'https://www.googleapis.com/auth/chat.messages.create',
   'https://www.googleapis.com/auth/chat.spaces.readonly',
+  // Start a direct chat with a colleague it needs to ask something.
+  'https://www.googleapis.com/auth/chat.spaces.create',
   'https://www.googleapis.com/auth/directory.readonly',
   'https://www.googleapis.com/auth/pubsub',
 ] as const;

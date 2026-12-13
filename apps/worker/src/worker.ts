@@ -9,6 +9,7 @@ import {
   LocalSandbox,
   createModels,
   emailSender,
+  followUpOverdueQuestions,
   GoogleTokenBroker,
   GoogleWorkspace,
   TicketDirectory,
@@ -292,6 +293,10 @@ const sweep = async () => {
   sweeping = true;
   try {
     await sweepMessages({ db, client, taskQueue: config.TEMPORAL_TASK_QUEUE, logger });
+    // Questions to colleagues nobody answered in time: tell the person who was waiting.
+    await followUpOverdueQuestions({ db, senders, logger }).catch((err: unknown) =>
+      logger.error({ err }, 'question follow-up failed'),
+    );
     if (models.llm) {
       await sweepConversations({
         db,

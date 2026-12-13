@@ -57,7 +57,8 @@ export interface InboxDecision {
 
 export interface InboxReply {
   id: string;
-  kind: 'reply' | 'ack' | 'update';
+  /** ask: a question it sent a colleague (see question). */
+  kind: 'reply' | 'ack' | 'update' | 'ask';
   body: string;
   status: 'draft' | 'queued' | 'sent' | 'failed';
   answered: 'yes' | 'partly' | 'no' | null;
@@ -78,6 +79,12 @@ export interface InboxReply {
   output_tokens: number | null;
   error_code: string | null;
   created_at: string;
+  /** A question to a colleague: who, and how it ended. */
+  question?: {
+    colleague: string;
+    status: 'open' | 'answered' | 'expired' | 'failed';
+    error: string | null;
+  } | null;
 }
 
 export interface InboxEntry {

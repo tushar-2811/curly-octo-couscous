@@ -160,6 +160,33 @@ export class GoogleWorkspace {
     return out.spaces ?? [];
   }
 
+  /** The employee's direct chat with a colleague (by email), or null when they have none yet. */
+  async findDirectMessage(auth: Auth, email: string): Promise<ChatSpace | null> {
+    try {
+      return await this.call<ChatSpace>(
+        auth,
+        'Chat',
+        'GET',
+        `${CHAT}/spaces:findDirectMessage?name=${encodeURIComponent(`users/${email}`)}`,
+      );
+    } catch (err) {
+      if (err instanceof GoogleApiError && err.code === 'not_found') return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Start a direct chat with a colleague (needs the chat.spaces.create permission). Safe to
+   * repeat: with the same `requestId` Google returns the chat already created.
+   */
+  setupDirectMessage(auth: Auth, email: string, requestId: string): Promise<ChatSpace> {
+    return this.call<ChatSpace>(auth, 'Chat', 'POST', `${CHAT}/spaces:setup`, {
+      requestId,
+      space: { spaceType: 'DIRECT_MESSAGE' },
+      memberships: [{ member: { name: `users/${email}`, type: 'HUMAN' } }],
+    });
+  }
+
   /**
    * Post a message as the employee. `requestId` makes it exactly once: posting again with
    * the same id returns the message already created instead of a second copy.

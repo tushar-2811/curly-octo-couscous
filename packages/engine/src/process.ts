@@ -1,5 +1,6 @@
 import {
   withTenant,
+  type ColleagueQuestion,
   type Database,
   type InboundMessage,
   type Kysely,
@@ -33,6 +34,14 @@ import type { TicketReader, TicketWriter } from './tickets/types';
 import { applyMentions, mentionablePeople } from './mentions';
 import { embedQuery, readersFor, rememberMessage, searchMemory } from './memory';
 import { decide, DEFAULT_POLICY, type Decision, type DecisionPolicy } from './decide';
+import {
+  askableColleagues,
+  askedOf,
+  closeQuestion,
+  colleagueLabel,
+  recordQuestion,
+  type Colleague,
+} from './colleagues';
 import { computeFacts, type AddressingFacts } from './facts';
 import { LlmError, type LlmErrorCode, type StructuredLlm, type StructuredResult } from './llm';
 
@@ -218,6 +227,45 @@ export async function processMessage(
     },
   );
 
+  // Questions between colleagues in this chat: one it asked the sender (this may be the
+  // answer), or one the sender asked it (answering that is never capped).
+  const [myQuestion, theirQuestion] =
+    !facts.from_self && message.sender_member_id && message.space_name
+      ? await withTenant(deps.db, orgId, (trx) =>
+          Promise.all([
+            askedOf(trx, {
+              askerId: employee.id,
+              colleagueId: message.sender_member_id!,
+              spaceName: message.space_name!,
+            }),
+            askedOf(trx, {
+              askerId: message.sender_member_id!,
+              colleagueId: employee.id,
+              spaceName: message.space_name!,
+            }),
+          ]),
+        ).catch((err: unknown) => {
+          log.error({ err }, 'could not look for questions between colleagues');
+          return [null, null] as const;
+        })
+      : ([null, null] as const);
+  // The answer to its question: passed on to the person who was waiting, no reply here.
+  const relay =
+    myQuestion && deps.llm
+      ? await draftRelay(deps.llm, deps.db, orgId, {
+          employee,
+          question: myQuestion,
+          answer: message,
+        }).catch((err: unknown) => {
+          log.error({ err, question_id: myQuestion.id }, 'could not pass the answer on');
+          return null;
+        })
+      : null;
+  if (myQuestion && relay && relay.answered === 'no') {
+    log.info({ question_id: myQuestion.id }, 'the colleague wrote, but not an answer yet');
+  }
+  const relaying = relay !== null && relay.answered !== 'no';
+
   // Another AI employee it already answered lately: no reply, so two of them can't keep
   // replying to each other. A fixed rule, never left to the model.
   const aiLoop =
@@ -229,7 +277,8 @@ export async function processMessage(
           },
         )
       : null;
-  const aiCapped = aiLoop !== null && aiLoop.replies >= AI_REPLY_LIMIT;
+  const aiCapped =
+    !relaying && !theirQuestion && aiLoop !== null && aiLoop.replies >= AI_REPLY_LIMIT;
   if (aiCapped) {
     log.warn(
       { sender_member_id: message.sender_member_id, replies: aiLoop.replies },
@@ -239,7 +288,7 @@ export async function processMessage(
 
   // Skip the model when the rules already decide without it.
   const skipModel =
-    facts.from_self || (!facts.sender_is_member && !facts.sender_in_domain) || aiCapped;
+    facts.from_self || (!facts.sender_is_member && !facts.sender_in_domain) || aiCapped || relaying;
   let classification: Classification | null = null;
   let corrections: string[] = [];
   let call: StructuredResult | null = null;
@@ -275,16 +324,25 @@ export async function processMessage(
     }
   }
 
-  let decision: Decision = aiCapped
+  let decision: Decision = relaying
     ? {
         action: 'remember',
         reasons: [
-          `From another AI employee (${aiLoop!.name}) it already answered in the last hour: kept for memory, no reply, so the two can't keep replying to each other`,
+          `${relay!.colleague} answered the question it asked them: passed on to ${relay!.waiting}`,
         ],
         needs: [],
         ackFirst: false,
       }
-    : decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
+    : aiCapped
+      ? {
+          action: 'remember',
+          reasons: [
+            `From another AI employee (${aiLoop!.name}) it already answered in the last hour: kept for memory, no reply, so the two can't keep replying to each other`,
+          ],
+          needs: [],
+          ackFirst: false,
+        }
+      : decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
   // The ticket for work asked for earlier in this conversation (it asked for one): start it.
   const namedKeys = ticketKeysIn([message.subject, message.body].filter(Boolean).join('\n'));
   const ticketFor =
@@ -367,6 +425,51 @@ export async function processMessage(
     }
     return { row, updated };
   });
+
+  // The answer goes to the conversation that was waiting for it, as a later message there.
+  if (relaying && myQuestion && relay) {
+    try {
+      const update = await withTenant(deps.db, orgId, async (trx) => {
+        await closeQuestion(trx, myQuestion.id, {
+          status: 'answered',
+          answerMessageId: messageId,
+          answer: message.body,
+        });
+        return trx
+          .insertInto('conversations.outbound_messages')
+          .values({
+            org_id: orgId,
+            employee_id: employee.id,
+            in_reply_to: myQuestion.message_id,
+            kind: 'update',
+            body: relay.body,
+            status: relay.test ? 'draft' : 'queued',
+            answered: relay.answered,
+            sources: '[]',
+            model: relay.call.model,
+            latency_ms: relay.call.latencyMs,
+            input_tokens: relay.call.inputTokens,
+            output_tokens: relay.call.outputTokens,
+            error_code: null,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      });
+      log.info(
+        { question_id: myQuestion.id, update_id: update.id, waiting: relay.waiting },
+        'answer from a colleague passed on',
+      );
+      if (deps.deliverNow && update.status === 'queued') {
+        await deps
+          .deliverNow(update)
+          .catch((err: unknown) =>
+            log.error({ err, update_id: update.id }, 'could not send the answer on yet'),
+          );
+      }
+    } catch (err) {
+      log.error({ err, question_id: myQuestion.id }, 'could not record the answer');
+    }
+  }
 
   // Memory and the reply. A message left to retry gets them on the next attempt.
   const memoryDeps = { db: deps.db, embedder: deps.embedder ?? null, logger: log };
@@ -647,6 +750,21 @@ export async function processMessage(
       })),
     ];
     const task = replyTask(decision, classification);
+    // A question it may not be able to answer: colleagues it could ask, within its limits.
+    const askable =
+      task === 'answer' && message.sender_member_id
+        ? await withTenant(deps.db, orgId, (trx) =>
+            askableColleagues(trx, {
+              employeeId: employee.id,
+              senderMemberId: message.sender_member_id,
+              spaceName: message.space_name,
+            }),
+          ).catch((err: unknown) => {
+            log.error({ err }, 'could not list colleagues to ask');
+            return { colleagues: [] as Colleague[], why: 'lookup failed' };
+          })
+        : { colleagues: [] as Colleague[], why: null };
+    let ask: { colleague: Colleague; question: string } | null = null;
     let row: Parameters<typeof insertReplies>[2][number];
     try {
       const draft = await draftReply(deps.llm, {
@@ -679,7 +797,18 @@ export async function processMessage(
             !(n === 'code' && deps.code),
         ),
         notes: [...tickets.notes, ...orgChart.notes, ...ticketNotes, ...codeNotes],
+        ...(askable.colleagues.length > 0
+          ? { colleagues: askable.colleagues.map(colleagueLabel) }
+          : {}),
       });
+      if (draft.ask) {
+        const named = draft.ask.colleague.toLowerCase();
+        const colleague = askable.colleagues.find(
+          (c) => c.name.toLowerCase() === named || colleagueLabel(c).toLowerCase() === named,
+        );
+        if (colleague) ask = { colleague, question: draft.ask.question };
+        else log.warn({ named: draft.ask.colleague }, 'asked someone not on the list: not sent');
+      }
       const mentioned = applyMentions(draft.reply, mentionable, {
         mentions: channel.mentions,
         inSpace: message.space_type === 'space' || message.space_type === 'group',
@@ -748,6 +877,49 @@ export async function processMessage(
       };
     }
     replies = [...ackRows, ...(await insertReplies(deps, orgId, [row]))];
+    // The question goes after the reply that says it is checking: sent in the same order.
+    if (ask) {
+      const q = ask;
+      try {
+        const askRow = await withTenant(deps.db, orgId, async (trx) => {
+          const out = await trx
+            .insertInto('conversations.outbound_messages')
+            .values({
+              ...base,
+              kind: 'ask',
+              body: q.question.slice(0, 2000),
+              status: outStatus,
+              answered: null,
+              sources: '[]',
+              model: null,
+              latency_ms: null,
+              input_tokens: null,
+              output_tokens: null,
+              error_code: null,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow();
+          await recordQuestion(trx, {
+            orgId,
+            employeeId: employee.id,
+            colleagueId: q.colleague.id,
+            messageId,
+            outboundId: out.id,
+            question: q.question,
+          });
+          return out;
+        });
+        replies.push(askRow);
+        log.info(
+          { colleague_id: q.colleague.id, colleague: q.colleague.name, ai: q.colleague.ai },
+          'asking a colleague',
+        );
+      } catch (err) {
+        log.error({ err, colleague_id: q.colleague.id }, 'could not ask the colleague');
+      }
+    } else if (askable.why && task === 'answer') {
+      log.debug({ why: askable.why }, 'no colleague offered to ask');
+    }
   }
 
   log.info(
@@ -823,6 +995,100 @@ async function insertReplies(
   return withTenant(deps.db, orgId, (trx) =>
     trx.insertInto('conversations.outbound_messages').values(rows).returningAll().execute(),
   );
+}
+
+/**
+ * The message passing a colleague's answer on to the person who was waiting, in their
+ * conversation and its style. answered "no": what the colleague wrote doesn't answer it yet.
+ */
+async function draftRelay(
+  llm: StructuredLlm,
+  db: Kysely<Database>,
+  orgId: string,
+  input: {
+    employee: {
+      display_name: string;
+      title: string | null;
+      role_key: string;
+      instructions: string | null;
+    };
+    question: ColleagueQuestion;
+    answer: InboundMessage;
+  },
+): Promise<{
+  body: string;
+  answered: 'yes' | 'partly' | 'no';
+  /** Who was waiting, for the logs and the decision. */
+  waiting: string;
+  /** Who answered, by their name here. */
+  colleague: string;
+  test: boolean;
+  call: StructuredResult;
+}> {
+  const [origin, member] = await withTenant(db, orgId, (trx) =>
+    Promise.all([
+      trx
+        .selectFrom('conversations.inbound_messages')
+        .selectAll()
+        .where('id', '=', input.question.message_id)
+        .executeTakeFirstOrThrow(),
+      trx
+        .selectFrom('workforce.members')
+        .select('display_name')
+        .where('id', '=', input.question.colleague_id)
+        .executeTakeFirst(),
+    ]),
+  );
+  const channel = channelFor(origin.source);
+  // Their name here, not their Google account's (which can differ).
+  const colleague =
+    member?.display_name ??
+    input.answer.sender_name ??
+    input.answer.sender_email ??
+    'Your colleague';
+  const waiting = origin.sender_name ?? origin.sender_email ?? 'Someone';
+  const draft = await draftReply(llm, {
+    employee: {
+      name: input.employee.display_name,
+      role: input.employee.title ?? input.employee.role_key,
+      persona: personaBlock({
+        roleKey: input.employee.role_key,
+        instructions: input.employee.instructions,
+      }),
+    },
+    channel: { name: channel.name, style: channel.style },
+    senderName: waiting,
+    where:
+      origin.space_type === 'email'
+        ? `an email${origin.subject ? ` with the subject "${origin.subject}"` : ''}`
+        : origin.space_type === 'direct'
+          ? 'direct message to you'
+          : (origin.space_name ?? 'a shared space'),
+    body: [origin.subject, origin.body].filter(Boolean).join('\n'),
+    thread: [],
+    task: 'answer',
+    evidence: [
+      {
+        id: input.answer.id,
+        source: 'memory',
+        kind: 'message',
+        content: `${colleague} answered in a direct chat: ${input.answer.body}`,
+        occurred_at: input.answer.received_at,
+      },
+    ],
+    unavailable: [],
+    notes: [
+      `You told ${waiting} you'd check with ${colleague}, and asked them: "${input.question.question.slice(0, 500)}". Their answer is source 1. Write the follow-up to ${waiting}: give the answer and say it came from ${colleague}. If what ${colleague} wrote does not answer it, set answered to "no".`,
+    ],
+  });
+  return {
+    body: channel.signature ? `${draft.reply}\n\n${input.employee.display_name}` : draft.reply,
+    answered: draft.answered,
+    waiting,
+    colleague,
+    test: Boolean(channel.test),
+    call: draft.call,
+  };
 }
 
 /** Ticket keys written in a message (PF-9870, also inside a ticket link). */

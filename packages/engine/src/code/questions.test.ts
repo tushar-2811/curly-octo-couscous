@@ -25,6 +25,10 @@ describe('choosing the repository and clone addresses', () => {
       repo: 'web',
     });
     expect(chooseRepo({ repos: ['web'] }, [], 'where is x?')).toEqual({ repo: 'web' });
+    // Another repository by name: never answered from its own.
+    expect(chooseRepo({ repos: ['web'] }, ['shop_backend'], 'what does /health return?')).toEqual({
+      ask: expect.stringContaining('shop_backend, which is not one of your repositories (web)'),
+    });
     expect(chooseRepo({ repos: ['web', 'api'] }, [], 'where is x?')).toEqual({
       ask: 'Ask which repository they mean: web, api.',
     });

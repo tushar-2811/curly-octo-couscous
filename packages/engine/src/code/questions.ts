@@ -115,6 +115,13 @@ export function chooseRepo(
       ).test(lower),
   );
   if (named.length > 0) return { repo: named[0]! };
+  // It names a repository that isn't one of its own: never answer from a different one.
+  const other = hints.map((h) => h.split('/').at(-1)).find((h) => h && /^[\w.-]{1,100}$/.test(h));
+  if (other && account.repos.length > 0) {
+    return {
+      ask: `It is about ${other}, which is not one of your repositories (${account.repos.join(', ')}), so you can't read its code. If a listed colleague works on ${other}, ask them; otherwise say you don't have it.`,
+    };
+  }
   if (account.repos.length === 1) return { repo: account.repos[0]! };
   if (account.repos.length === 0) {
     const hint = hints[0]?.split('/').at(-1);

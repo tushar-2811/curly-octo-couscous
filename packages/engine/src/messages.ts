@@ -170,12 +170,31 @@ export async function listInbox(
           )
           .orderBy('id', 'asc')
           .execute();
+  // Questions it asked colleagues: who, and how they ended.
+  const asks = replies.filter((r) => r.kind === 'ask').map((r) => r.id);
+  const questions =
+    asks.length === 0
+      ? []
+      : await trx
+          .selectFrom('conversations.colleague_questions as q')
+          .innerJoin('workforce.members as c', 'c.id', 'q.colleague_id')
+          .select(['q.outbound_id', 'q.status', 'q.error', 'c.display_name'])
+          .where('q.outbound_id', 'in', asks)
+          .execute();
+  const asked = new Map(
+    questions.map((q) => [
+      q.outbound_id,
+      { colleague: q.display_name, status: q.status, error: q.error },
+    ]),
+  );
   const latest = new Map(decisions.map((d) => [d.message_id, d] as const));
   return {
     entries: page.map((message) => ({
       message,
       decision: latest.get(message.id) ?? null,
-      replies: replies.filter((r) => r.in_reply_to === message.id),
+      replies: replies
+        .filter((r) => r.in_reply_to === message.id)
+        .map((r) => ({ ...r, question: asked.get(r.id) ?? null })),
     })),
     nextCursor: rows.length > options.limit ? (page.at(-1)?.id ?? null) : null,
   };

@@ -161,7 +161,13 @@ export {
   postChatReply,
   type ChatDeps,
 } from './google/chat';
-export { sendQueuedReplies, sendReply, type DeliveryDeps } from './channels/delivery';
+export {
+  followUpOverdueQuestions,
+  sendQueuedReplies,
+  sendReply,
+  type DeliveryDeps,
+} from './channels/delivery';
+export { ANSWER_WAIT_MINUTES, MAX_OPEN_QUESTIONS, MAX_PER_COLLEAGUE_PER_DAY } from './colleagues';
 export {
   ensureGmailWatch,
   gmailEmployees,
