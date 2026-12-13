@@ -33,6 +33,7 @@ export {
   getEmployee,
   hireEmployee,
   listEmployees,
+  CHAT_NOT_JOINED,
   onboardingChecklist,
   resumeEmployee,
   setCompanyEmail,
@@ -43,6 +44,7 @@ export {
   type EmployeePatch,
   type EmployeeRow,
   type HireInput,
+  type ChatOnboarding,
   type OnboardingCheck,
 } from './employees';
 export { AI_TRANSITIONS, canTransition, ONBOARDING_STATES, transition } from './lifecycle';

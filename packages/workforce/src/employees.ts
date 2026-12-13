@@ -338,6 +338,59 @@ export interface OnboardingCheck {
 const PRE_IDENTITY: readonly string[] = ['draft', 'external_identity_pending'];
 
 /**
+ * Noted on the chat subscription when someone started a chat with the employee but its
+ * Google account has not joined it: Chat lets it read the messages, not reply. Only a person
+ * signed in as the account can accept it; once it has used Chat, new chats need nothing.
+ */
+export const CHAT_NOT_JOINED =
+  "someone started a chat with this employee, but its Google account hasn't joined it yet, so it can read the messages but not reply. Sign in to the employee's Google account once at chat.google.com and accept the chat.";
+
+/** What the onboarding checklist knows about the employee's Google Chat. */
+export interface ChatOnboarding {
+  /** Chat is set up for the platform (its access is asked for at linking). */
+  configured: boolean;
+  /** The chat subscription's last problem, if any. */
+  lastError: string | null;
+  /** It has posted at least one reply in Chat. */
+  replied: boolean;
+}
+
+/**
+ * A new Google account has to open Google Chat once (signed in as it) before it can reply in
+ * chats others start with it. Done once it has replied there; never holds onboarding up.
+ */
+function chatCheck(chat: ChatOnboarding): OnboardingCheck {
+  const label = 'Google Chat opened once';
+  if (chat.replied) {
+    return {
+      key: 'chat_opened',
+      label,
+      status: 'passed',
+      required: false,
+      detail: 'It replies in Chat',
+    };
+  }
+  if (chat.lastError === CHAT_NOT_JOINED) {
+    return {
+      key: 'chat_opened',
+      label,
+      status: 'failed',
+      required: false,
+      detail:
+        "Someone messaged it, but it can't reply until its account joins the chat. Sign in to its Google account at chat.google.com and accept the chat.",
+    };
+  }
+  return {
+    key: 'chat_opened',
+    label,
+    status: 'pending',
+    required: false,
+    detail:
+      'Sign in to its Google account once at chat.google.com and open Google Chat, so it can reply to people who message it. Done when it first replies there.',
+  };
+}
+
+/**
  * Onboarding checklist for steps 1–4 (Architecture refinement §E), derived from the
  * employee's current data. Each tool the role needs is done once the employee's own
  * account on it is connected; tools that cannot be connected yet say so and do not hold
@@ -351,6 +404,7 @@ export function onboardingChecklist(
     EmployeeTool,
     'kind' | 'status' | 'account_name' | 'account_email' | 'last_error'
   >[] = [],
+  chat?: ChatOnboarding,
 ) {
   const state = employee.status as AiState;
   const identityDone = !PRE_IDENTITY.includes(state) && state !== 'terminated';
@@ -373,6 +427,7 @@ export function onboardingChecklist(
           ? `Waiting for ${employee.email} to be linked with Google sign-in`
           : 'Enter the Google account your company created for this employee',
     },
+    ...(identityDone && chat?.configured ? [chatCheck(chat)] : []),
     ...(template?.integrations ?? []).map((i): OnboardingCheck => {
       const tool = tools.find((t) => t.kind === i.key);
       if (!toolAvailable(i.key)) {

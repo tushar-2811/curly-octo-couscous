@@ -108,8 +108,9 @@ export function Onboarding({
             ))}
           </ul>
           <p className="mt-2 text-xs text-gray-600">
-            Connect its tools in the Tools section below. Figma can be connected in a later update
-            and does not hold onboarding up.
+            Connect its tools in the Tools section below. Opening Google Chat once is done signed in
+            as the employee, at chat.google.com: without it, it can’t reply to people who message
+            it.
           </p>
         </section>
       </CardContent>
@@ -130,7 +131,9 @@ function CheckRow({ check }: { check: OnboardingCheck }) {
       <div className="min-w-0 flex-1">
         <p className={cn('font-medium', check.status === 'failed' && 'text-red-600')}>
           {check.label}
-          {!check.required && <span className="font-normal text-gray-600"> · optional</span>}
+          {!check.required && (
+            <span className="font-normal text-gray-600"> · doesn’t hold onboarding up</span>
+          )}
         </p>
         <p className="break-words text-gray-600">{check.detail}</p>
       </div>

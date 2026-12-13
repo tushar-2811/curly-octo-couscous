@@ -8,6 +8,7 @@ import {
   type SpaceType,
 } from '@aiw/db';
 import type { Logger } from '@aiw/logger';
+import { CHAT_NOT_JOINED } from '@aiw/workforce';
 import type { ChannelSender } from '../channels/types';
 import { rememberAccount, renderMentions } from '../mentions';
 import { recordInbound } from '../messages';
@@ -218,7 +219,7 @@ export async function ingestChatMessage(
   }
   const spaceName = message.space?.name ?? messageName.split('/messages/')[0]!;
   const [space, person] = await Promise.all([
-    deps.google.getSpace(auth, spaceName),
+    spaceFor(deps, auth, spaceName, log),
     senderOf(deps, auth, message.sender, log),
   ]);
   const mentions = (message.annotations ?? [])
@@ -271,6 +272,33 @@ export async function ingestChatMessage(
   return recorded.message.id;
 }
 
+/**
+ * The space a message is in. Chat sometimes refuses to show a direct message space (a new
+ * account's first chat with someone) while its messages can be read and it is in the
+ * account's space list: its entry there says what kind of space it is.
+ */
+async function spaceFor(deps: ChatDeps, auth: Auth, name: string, log: Logger): Promise<ChatSpace> {
+  try {
+    return await deps.google.getSpace(auth, name);
+  } catch (err) {
+    if (!(err instanceof GoogleApiError) || err.code !== 'forbidden') throw err;
+    const listed = (await deps.google.listSpaces(auth)).find((s) => s.name === name);
+    if (!listed) throw err;
+    log.warn(
+      { space: name, space_type: listed.spaceType ?? null },
+      'Chat would not show this space; using its entry in the space list',
+    );
+    // Chat does not let the account post there either until it has joined: say what fixes it.
+    await noteSubscriptionError(deps, auth, NOT_JOINED).catch((e: unknown) =>
+      log.error({ err: e }, 'could not note the chat problem'),
+    );
+    return listed;
+  }
+}
+
+/** Noted when the account can read a chat but not reply until it joins (see workforce). */
+export const NOT_JOINED = CHAT_NOT_JOINED;
+
 /** The message names in one Pub/Sub event (single or batched). */
 export function eventMessageNames(data: unknown): string[] {
   if (!data || typeof data !== 'object') return [];
@@ -319,8 +347,16 @@ export async function handleChatEvent(
   const googleUserId = await googleUserIdFor(auth);
   const ids: string[] = [];
   for (const name of eventMessageNames(data)) {
-    const id = await ingestChatMessage(deps, auth, name, googleUserId);
-    if (id) ids.push(id);
+    try {
+      const id = await ingestChatMessage(deps, auth, name, googleUserId);
+      if (id) ids.push(id);
+    } catch (err) {
+      deps.logger.error(
+        { err, employee_id: auth.employeeId, chat_message: name },
+        'could not read a chat message',
+      );
+      throw err;
+    }
   }
   return { auth, messageIds: ids, type };
 }

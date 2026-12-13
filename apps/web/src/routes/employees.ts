@@ -131,7 +131,7 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
   app.get('/v1/employees/:id', async (request) => {
     const { ctx } = await requireMember(request, db);
     const { id } = idParam.parse(request.params);
-    const [row, identities, chatSub, mailbox, ticketCursors, tools, integrations] =
+    const [row, identities, chatSub, mailbox, ticketCursors, tools, integrations, chatReply] =
       await withTenant(db, ctx.orgId, (trx) =>
         Promise.all([
           getEmployee(trx, id),
@@ -161,18 +161,33 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
             .execute(),
           listTools(trx, id),
           listIntegrations(trx),
+          // Has it replied in Chat yet (its account can post there)?
+          trx
+            .selectFrom('conversations.outbound_messages as o')
+            .innerJoin('conversations.inbound_messages as i', 'i.id', 'o.in_reply_to')
+            .select('o.id')
+            .where('o.employee_id', '=', id)
+            .where('o.status', '=', 'sent')
+            .where('i.source', '=', 'google_chat')
+            .limit(1)
+            .executeTakeFirst(),
         ]),
       );
+    const chatConfigured = Boolean(deps.google?.scopes?.some((s) => s.includes('/auth/chat.')));
     const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
     const template = findRoleTemplate(row.role_key);
     return {
       employee: employeeDto(row),
       template: template ? roleTemplateDto(template) : null,
-      onboarding: onboardingChecklist(row, template, tools),
+      onboarding: onboardingChecklist(row, template, tools, {
+        configured: chatConfigured,
+        lastError: chatSub?.last_error ?? null,
+        replied: Boolean(chatReply),
+      }),
       identities: identities.map(identityDto),
       google_configured: Boolean(deps.google),
       chat: {
-        configured: Boolean(deps.google?.scopes?.some((s) => s.includes('/auth/chat.'))),
+        configured: chatConfigured,
         subscription: chatSub
           ? {
               state: chatSub.state,
