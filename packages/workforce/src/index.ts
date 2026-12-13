@@ -33,6 +33,7 @@ export {
   getEmployee,
   hireEmployee,
   listEmployees,
+  CHAT_AUTO_ACCEPT,
   CHAT_NOT_JOINED,
   onboardingChecklist,
   resumeEmployee,

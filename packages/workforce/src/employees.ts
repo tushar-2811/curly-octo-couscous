@@ -337,13 +337,17 @@ export interface OnboardingCheck {
 
 const PRE_IDENTITY: readonly string[] = ['draft', 'external_identity_pending'];
 
+/** Where a Google Workspace admin lets accounts join colleagues' chats on their own. */
+export const CHAT_AUTO_ACCEPT =
+  'Admin console → Apps → Google Workspace → Google Chat → Chat invitations';
+
 /**
- * Noted on the chat subscription when someone started a chat with the employee but its
- * Google account has not joined it: Chat lets it read the messages, not reply. Only a person
- * signed in as the account can accept it; once it has used Chat, new chats need nothing.
+ * Noted on the chat subscription when someone started a chat with the employee that its
+ * Google account has not joined: Chat lets it read the messages, not reply. By default Google
+ * makes an account accept each new person's first chat; a Workspace admin setting makes it
+ * join chats from colleagues on its own.
  */
-export const CHAT_NOT_JOINED =
-  "someone started a chat with this employee, but its Google account hasn't joined it yet, so it can read the messages but not reply. Sign in to the employee's Google account once at chat.google.com and accept the chat.";
+export const CHAT_NOT_JOINED = `someone started a chat with this employee that its Google account hasn't joined, so it can read the messages but not reply. Ask your Google Workspace admin to turn on accepting chat invitations automatically (${CHAT_AUTO_ACCEPT}). Until then, each new person's first chat has to be accepted signed in as the employee at chat.google.com.`;
 
 /** What the onboarding checklist knows about the employee's Google Chat. */
 export interface ChatOnboarding {
@@ -356,37 +360,30 @@ export interface ChatOnboarding {
 }
 
 /**
- * A new Google account has to open Google Chat once (signed in as it) before it can reply in
- * chats others start with it. Done once it has replied there; never holds onboarding up.
+ * Google makes an account accept each new person's first chat unless the Workspace admin
+ * turns on accepting them automatically. Failed while a chat it hasn't joined is waiting,
+ * done once it replies in Chat; never holds onboarding up.
  */
 function chatCheck(chat: ChatOnboarding): OnboardingCheck {
-  const label = 'Google Chat opened once';
-  if (chat.replied) {
-    return {
-      key: 'chat_opened',
-      label,
-      status: 'passed',
-      required: false,
-      detail: 'It replies in Chat',
-    };
-  }
+  const base = {
+    key: 'chat_opened',
+    label: 'Google Chat accepts chats on its own',
+    required: false,
+  };
   if (chat.lastError === CHAT_NOT_JOINED) {
     return {
-      key: 'chat_opened',
-      label,
+      ...base,
       status: 'failed',
-      required: false,
-      detail:
-        "Someone messaged it, but it can't reply until its account joins the chat. Sign in to its Google account at chat.google.com and accept the chat.",
+      detail: `Someone messaged it in a chat its account hasn't joined, so it can't reply. Ask your Google Workspace admin to turn on accepting chat invitations automatically (${CHAT_AUTO_ACCEPT}), or accept that chat signed in as it at chat.google.com.`,
     };
   }
+  if (chat.replied) {
+    return { ...base, status: 'passed', detail: 'It replies in Chat' };
+  }
   return {
-    key: 'chat_opened',
-    label,
+    ...base,
     status: 'pending',
-    required: false,
-    detail:
-      'Sign in to its Google account once at chat.google.com and open Google Chat, so it can reply to people who message it. Done when it first replies there.',
+    detail: `Ask your Google Workspace admin to turn on accepting chat invitations automatically (${CHAT_AUTO_ACCEPT}); otherwise each new person's first chat has to be accepted signed in as it. Done when it first replies in Chat.`,
   };
 }
 

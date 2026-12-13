@@ -108,9 +108,9 @@ export function Onboarding({
             ))}
           </ul>
           <p className="mt-2 text-xs text-gray-600">
-            Connect its tools in the Tools section below. Opening Google Chat once is done signed in
-            as the employee, at chat.google.com: without it, it can’t reply to people who message
-            it.
+            Connect its tools in the Tools section below. For Google Chat, your Google Workspace
+            admin turns on accepting chat invitations automatically: without it, each new person’s
+            first chat has to be accepted signed in as the employee before it can reply.
           </p>
         </section>
       </CardContent>

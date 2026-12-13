@@ -108,7 +108,7 @@ describe.skipIf(!url)('hiring AI employees', () => {
       });
       expect(checklist.onboarding).toBe(true);
 
-      // Google Chat opened once: asked for only after the Google account is linked.
+      // Google Chat accepting chats: asked for only after the Google account is linked.
       const chat: ChatOnboarding = { configured: true, lastError: null, replied: false };
       expect(
         onboardingChecklist(row, findRoleTemplate(row.role_key), [], chat).checks.map((c) => c.key),
@@ -122,9 +122,11 @@ describe.skipIf(!url)('hiring AI employees', () => {
       expect(chatCheck({ ...chat, lastError: CHAT_NOT_JOINED })).toMatchObject({
         status: 'failed',
       });
+      // A chat it hasn't joined is waiting: failed, even if it replied in others before.
       expect(chatCheck({ ...chat, lastError: CHAT_NOT_JOINED, replied: true })).toMatchObject({
-        status: 'passed',
+        status: 'failed',
       });
+      expect(chatCheck({ ...chat, replied: true })).toMatchObject({ status: 'passed' });
       expect(chatCheck({ ...chat, configured: false })).toBeUndefined();
 
       await expect(

@@ -1,5 +1,6 @@
 import { withTenant, type Database, type Kysely, type OutboundMessage } from '@aiw/db';
 import type { Logger } from '@aiw/logger';
+import { CHAT_NOT_JOINED } from '@aiw/workforce';
 import { channelFor } from './registry';
 import type { ChannelSender } from './types';
 
@@ -81,6 +82,7 @@ export async function sendReply(
         .returningAll()
         .executeTakeFirstOrThrow(),
     );
+    if (target.source === 'google_chat') await noteChatJoined(deps, orgId, reply.employee_id, true);
     deps.logger.info(
       {
         reply_id: reply.id,
@@ -100,6 +102,10 @@ export async function sendReply(
       `sending reply by ${channel.name} failed`,
     );
     if (retryable(err)) throw err;
+    // Chat refused the reply: most often a chat its account hasn't joined. Say what fixes it.
+    if (target.source === 'google_chat' && code === 'forbidden') {
+      await noteChatJoined(deps, orgId, reply.employee_id, false);
+    }
     return withTenant(deps.db, orgId, (trx) =>
       trx
         .updateTable('conversations.outbound_messages')
@@ -108,6 +114,36 @@ export async function sendReply(
         .returningAll()
         .executeTakeFirstOrThrow(),
     );
+  }
+}
+
+/**
+ * Keep the "chat not joined" note on the employee's chat subscription in step with what Chat
+ * does: set when it refuses a reply, cleared when a reply goes through (other problems stay).
+ * Never fails the delivery.
+ */
+async function noteChatJoined(
+  deps: DeliveryDeps,
+  orgId: string,
+  employeeId: string,
+  joined: boolean,
+): Promise<void> {
+  try {
+    await withTenant(deps.db, orgId, (trx) => {
+      let q = trx
+        .updateTable('conversations.chat_subscriptions')
+        .set({ last_error: joined ? null : CHAT_NOT_JOINED, updated_at: new Date() })
+        .where('employee_id', '=', employeeId)
+        .where('state', '<>', 'deleted');
+      q = joined
+        ? q.where('last_error', '=', CHAT_NOT_JOINED)
+        : q.where((eb) =>
+            eb.or([eb('last_error', 'is', null), eb('last_error', '=', CHAT_NOT_JOINED)]),
+          );
+      return q.execute();
+    });
+  } catch (err) {
+    deps.logger.error({ err, employee_id: employeeId }, 'could not note the chat state');
   }
 }
 

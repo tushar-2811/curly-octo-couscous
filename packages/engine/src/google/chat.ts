@@ -125,12 +125,19 @@ export async function ensureChatSubscription(
         last_error: null,
       })
       .onConflict((oc) =>
-        oc.column('subscription_name').doUpdateSet({
+        oc.column('subscription_name').doUpdateSet((eb) => ({
           state: sub.state === 'SUSPENDED' ? 'suspended' : 'active',
           expire_time: expire,
-          last_error: null,
+          // The subscription works again, so its own problems are over; a chat the account
+          // hasn't joined is not one of them and stays until a reply goes through.
+          last_error: eb
+            .case()
+            .when('conversations.chat_subscriptions.last_error', '=', CHAT_NOT_JOINED)
+            .then(CHAT_NOT_JOINED)
+            .else(null)
+            .end(),
           updated_at: new Date(),
-        }),
+        })),
       )
       .execute();
   });

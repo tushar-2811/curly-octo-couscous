@@ -218,8 +218,28 @@ export async function processMessage(
     },
   );
 
+  // Another AI employee it already answered lately: no reply, so two of them can't keep
+  // replying to each other. A fixed rule, never left to the model.
+  const aiLoop =
+    !facts.from_self && message.sender_member_id
+      ? await recentAiReplies(deps.db, orgId, employee.id, message.sender_member_id).catch(
+          (err: unknown) => {
+            log.error({ err }, 'could not check replies to another AI employee');
+            return null;
+          },
+        )
+      : null;
+  const aiCapped = aiLoop !== null && aiLoop.replies >= AI_REPLY_LIMIT;
+  if (aiCapped) {
+    log.warn(
+      { sender_member_id: message.sender_member_id, replies: aiLoop.replies },
+      'from another AI employee it already answered lately: no reply',
+    );
+  }
+
   // Skip the model when the rules already decide without it.
-  const skipModel = facts.from_self || (!facts.sender_is_member && !facts.sender_in_domain);
+  const skipModel =
+    facts.from_self || (!facts.sender_is_member && !facts.sender_in_domain) || aiCapped;
   let classification: Classification | null = null;
   let corrections: string[] = [];
   let call: StructuredResult | null = null;
@@ -255,7 +275,16 @@ export async function processMessage(
     }
   }
 
-  let decision: Decision = decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
+  let decision: Decision = aiCapped
+    ? {
+        action: 'remember',
+        reasons: [
+          `From another AI employee (${aiLoop!.name}) it already answered in the last hour: kept for memory, no reply, so the two can't keep replying to each other`,
+        ],
+        needs: [],
+        ackFirst: false,
+      }
+    : decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
   // The ticket for work asked for earlier in this conversation (it asked for one): start it.
   const namedKeys = ticketKeysIn([message.subject, message.body].filter(Boolean).join('\n'));
   const ticketFor =
@@ -806,6 +835,42 @@ export function ticketKeysIn(text: string): string[] {
 
 /** How long a work request waits for its ticket. */
 const TICKET_WAIT_DAYS = 3;
+
+/** Replies to the same other AI employee per window; after that it only remembers. */
+export const AI_REPLY_LIMIT = 1;
+const AI_REPLY_WINDOW_MS = 60 * 60_000;
+
+/**
+ * When the sender is another AI employee: its name and how many replies this employee sent
+ * (or queued) to its messages in the last hour. Null when the sender is a person.
+ */
+async function recentAiReplies(
+  db: Kysely<Database>,
+  orgId: string,
+  employeeId: string,
+  senderId: string,
+): Promise<{ name: string; replies: number } | null> {
+  return withTenant(db, orgId, async (trx) => {
+    const sender = await trx
+      .selectFrom('workforce.members')
+      .select(['type', 'display_name'])
+      .where('id', '=', senderId)
+      .executeTakeFirst();
+    if (sender?.type !== 'ai') return null;
+    const row = await trx
+      .selectFrom('conversations.outbound_messages as o')
+      .innerJoin('conversations.inbound_messages as i', 'i.id', 'o.in_reply_to')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('o.employee_id', '=', employeeId)
+      .where('o.kind', '=', 'reply')
+      // Drafted counts too: a reply it means to send.
+      .where('o.status', 'in', ['draft', 'queued', 'sent'])
+      .where('i.sender_member_id', '=', senderId)
+      .where('o.created_at', '>', new Date(Date.now() - AI_REPLY_WINDOW_MS))
+      .executeTakeFirstOrThrow();
+    return { name: sender.display_name, replies: Number(row.n) };
+  });
+}
 
 /** The newest work request in this conversation still waiting for a ticket, if any. */
 async function waitingTicketRequest(

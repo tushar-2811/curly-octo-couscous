@@ -4,7 +4,13 @@ import { createLogger } from '@aiw/logger';
 import { SecretBox, storeSecret, type ActorContext } from '@aiw/platform';
 import { hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eventMessageNames, handleChatEvent, NOT_JOINED, type ChatDeps } from './chat';
+import {
+  ensureChatSubscription,
+  eventMessageNames,
+  handleChatEvent,
+  NOT_JOINED,
+  type ChatDeps,
+} from './chat';
 import { sendQueuedReplies } from '../channels/delivery';
 import { chatSender } from './chat';
 import { GoogleApiError } from './errors';
@@ -80,6 +86,14 @@ class FakeGoogle {
     }
     if (url.endsWith('chat.googleapis.com/v1/spaces/S1')) {
       return json(200, { name: 'spaces/S1', displayName: 'Release', spaceType: 'SPACE' });
+    }
+    // The employee's chat subscription: live, far from expiring.
+    if (url.includes('workspaceevents.googleapis.com/v1/subscriptions/') && method === 'GET') {
+      return json(200, {
+        name: url.split('/v1/')[1],
+        state: 'ACTIVE',
+        expireTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+      });
     }
     if (url.includes('people.googleapis.com/v1/people/111')) {
       return json(200, {
@@ -344,6 +358,15 @@ describe.skipIf(!url)('google chat', () => {
     );
     const first = await sendQueuedReplies(senders(), ctx.orgId, inbound.id);
     expect(first).toEqual({ sent: 1, failed: 0 });
+    // A reply went through: the "chat not joined" note from the test before is cleared.
+    const sub = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.chat_subscriptions')
+        .select('last_error')
+        .where('employee_id', '=', nova.id)
+        .executeTakeFirst(),
+    );
+    expect(sub?.last_error).toBeNull();
     const post = fake.calls.find((c) => c.method === 'POST' && c.url.includes('/messages?'))!;
     expect(post.url).toContain('messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD');
     expect(post.body).toEqual({
@@ -355,6 +378,35 @@ describe.skipIf(!url)('google chat', () => {
       sent: 0,
       failed: 0,
     });
+  });
+
+  it('keeps the "chat not joined" note when the subscription is kept alive', async () => {
+    const setNote = (note: string | null) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('conversations.chat_subscriptions')
+          .set({ last_error: note })
+          .where('employee_id', '=', nova.id)
+          .execute(),
+      );
+    const note = async () =>
+      (
+        await withTenant(db, ctx.orgId, (trx) =>
+          trx
+            .selectFrom('conversations.chat_subscriptions')
+            .select('last_error')
+            .where('employee_id', '=', nova.id)
+            .executeTakeFirstOrThrow(),
+        )
+      ).last_error;
+    const auth = { orgId: ctx.orgId, employeeId: nova.id };
+    await setNote(NOT_JOINED);
+    expect((await ensureChatSubscription(deps, auth)).action).toBe('kept');
+    expect(await note()).toBe(NOT_JOINED);
+    // Its own problems are over once it works again.
+    await setNote('Google suspended the subscription');
+    await ensureChatSubscription(deps, auth);
+    expect(await note()).toBeNull();
   });
 
   it('marks the account for reconnecting when Google refuses the refresh token', async () => {

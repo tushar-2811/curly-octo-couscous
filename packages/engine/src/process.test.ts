@@ -602,6 +602,49 @@ describe.skipIf(!url)('processing messages', () => {
     expect(result.decision.action).toBe('remember');
   });
 
+  it('answers another AI employee once, then only remembers, so the two cannot loop', async () => {
+    await inOrg((trx) =>
+      hireEmployee(trx, ctx, admin, {
+        displayName: 'Vinay',
+        roleKey: 'backend_engineer',
+        title: null,
+        orgUnitId: null,
+        managerId: null,
+        instructions: '',
+        email: `vinay@${domain}`,
+      }),
+    );
+    const social = answer({
+      intent: 'social',
+      addressed_to_me: 'implicit',
+      needs: [],
+      references: none,
+      summary: 'Says hi',
+    });
+    const fromVinay = (body: string) =>
+      receive({ senderEmail: `vinay@${domain}`, senderName: 'Vinay', spaceType: 'direct', body });
+
+    const first = await fromVinay('Hey, I am here!');
+    llm.next.push(social);
+    const r1 = await processMessage({ db, llm, logger: silent }, ctx.orgId, first.message.id);
+    expect(r1.decision.action).toBe('reply');
+
+    // It already answered Vinay: no reply, and no model call either.
+    const before = llm.requests.length;
+    const second = await fromVinay('Glad you are here, Nova!');
+    const r2 = await processMessage({ db, llm, logger: silent }, ctx.orgId, second.message.id);
+    expect(r2.decision.action).toBe('remember');
+    expect(r2.decision.reasons[0]).toContain('From another AI employee (Vinay)');
+    expect(r2.replies).toEqual([]);
+    expect(llm.requests.length).toBe(before);
+
+    // A person is never limited this way.
+    const fromMia = await receive({ spaceType: 'direct', body: 'Hi Nova' });
+    llm.next.push(social);
+    const r3 = await processMessage({ db, llm, logger: silent }, ctx.orgId, fromMia.message.id);
+    expect(r3.decision.action).toBe('reply');
+  });
+
   it('declines outsiders without calling the model, and audits it', async () => {
     const before = llm.requests.length;
     const { message } = await receive({ senderEmail: 'eve@elsewhere.test', spaceType: 'direct' });
