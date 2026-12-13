@@ -65,7 +65,8 @@ jobs:
           curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz gitleaks
           sudo mv gitleaks /usr/local/bin/
       - name: Scan full history
-        run: gitleaks git --redact --no-banner .
+        # --verbose lists each finding's file, line, commit and rule; --redact hides the values.
+        run: gitleaks git --redact --verbose --no-banner .
 
   image:
     name: Build backend image

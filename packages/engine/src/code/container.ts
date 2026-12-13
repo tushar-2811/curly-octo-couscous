@@ -109,7 +109,23 @@ export class ContainerError extends Error {
 }
 
 const OUTPUT_TAIL = 6000;
-const UID = '1000:1000';
+/**
+ * The unprivileged user project code runs as. On Linux it is the worker's own user, so the
+ * checkout it created (private to it) is readable and writable inside the container, and it
+ * can clean up what the project wrote; the worker image's user is 1000 (node). Elsewhere
+ * (Docker Desktop shares files with every user) a fixed 1000.
+ */
+export function containerUser(
+  platform: NodeJS.Platform = process.platform,
+  ids: { uid?: number; gid?: number } = { uid: process.getuid?.(), gid: process.getgid?.() },
+): string {
+  // Never root: a worker running as root still runs project code as 1000.
+  if (platform === 'linux' && ids.uid !== undefined && ids.gid !== undefined && ids.uid !== 0) {
+    return `${ids.uid}:${ids.gid}`;
+  }
+  return '1000:1000';
+}
+const UID = containerUser();
 const safe = (s: string) =>
   s
     .replace(/[^a-z0-9]/gi, '')
