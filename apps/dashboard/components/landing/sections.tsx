@@ -145,10 +145,10 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
                 </ul>
               </div>
               <Link
-                href={signedIn ? '/employees' : '/sign-in'}
+                href={signedIn ? '/employees' : '#waitlist'}
                 className="group mt-8 inline-flex w-fit items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-gray-100"
               >
-                {signedIn ? 'Open your AI employees' : 'Hire Nova'}
+                {signedIn ? 'Open your AI employees' : 'Join the beta'}
                 <ArrowRight
                   className="size-4 transition-transform group-hover:translate-x-0.5"
                   aria-hidden
@@ -178,10 +178,10 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
                   </div>
                 </div>
                 <Link
-                  href={signedIn ? '/employees' : '/sign-in'}
+                  href={signedIn ? '/employees' : '#waitlist'}
                   className="group inline-flex w-fit items-center gap-1.5 text-sm font-semibold text-black"
                 >
-                  {signedIn ? 'Open your AI employees' : 'Hire Vinay'}
+                  {signedIn ? 'Open your AI employees' : 'Join the beta'}
                   <ArrowRight
                     className="size-4 transition-transform group-hover:translate-x-0.5"
                     aria-hidden

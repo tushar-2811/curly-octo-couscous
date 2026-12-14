@@ -67,6 +67,8 @@ export interface AuthDeps {
   onboarding?: OnboardingSignals;
   /** Connecting tools (Jira) for the organization and its AI employees. */
   tools?: ToolDeps;
+  /** Private beta: only invited emails or domains may register a new organization. */
+  beta?: { inviteOnly: boolean };
   /** Starts repository setup checks in the worker. Absent: setups wait until checked. */
   repoChecks?: RepoChecks;
   /** Message handling (Phase 2). `llm` is null until OPENAI_API_KEY is set. */

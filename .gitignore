@@ -26,3 +26,6 @@ coverage/
 .vscode/*
 !.vscode/extensions.json
 .next-dev/
+
+# Production settings
+deploy/.env

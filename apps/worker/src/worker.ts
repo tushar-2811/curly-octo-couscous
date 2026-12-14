@@ -195,8 +195,15 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
     ...(config.DOCKER_PATH ? { docker: config.DOCKER_PATH } : {}),
     cpus: config.WORK_CPUS,
     memoryMb: config.WORK_MEMORY_MB,
+    installNetwork: config.WORK_NETWORK,
   });
   const docker = await containers.available();
+  if (docker && !(await containers.installNetworkReady())) {
+    logger.error(
+      { network: config.WORK_NETWORK },
+      'the docker network for installing dependencies does not exist: ticket work will fail until it is created (deploy/README.md)',
+    );
+  }
   // Dev evidence: screenshots of web frontend changes, on the ticket.
   const evidenceVersion =
     config.EVIDENCE_IMAGE === 'off' ? null : playwrightVersionOf(config.EVIDENCE_IMAGE);

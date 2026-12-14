@@ -20,6 +20,7 @@
     "db:migrate": "pnpm --filter @aiw/db migrate up",
     "db:migrate:down": "pnpm --filter @aiw/db migrate down",
     "db:migrate:status": "pnpm --filter @aiw/db migrate status",
+    "beta": "pnpm --silent --filter @aiw/db beta",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test",
     "prepare": "husky"
   },

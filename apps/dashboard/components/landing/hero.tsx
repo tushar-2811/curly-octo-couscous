@@ -83,10 +83,10 @@ export function Hero({ signedIn }: { signedIn: boolean }) {
           style={{ animationDelay: '180ms' }}
         >
           <Link
-            href={signedIn ? '/employees' : '/sign-in'}
+            href={signedIn ? '/employees' : '#waitlist'}
             className="group inline-flex items-center gap-2 rounded-full bg-black px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-gray-600"
           >
-            {signedIn ? 'Go to your AI employees' : 'Hire your first AI employee'}
+            {signedIn ? 'Go to your AI employees' : 'Request beta access'}
             <ArrowRight
               className="size-4 transition-transform group-hover:translate-x-0.5"
               aria-hidden

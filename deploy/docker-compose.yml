@@ -1,0 +1,154 @@
+# Ontenure in production: one server with Docker, behind a Cloudflare Tunnel (no open ports).
+# See deploy/README.md. Run from the repository root:
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+name: ontenure
+
+x-backend: &backend
+  build:
+    context: ..
+    dockerfile: Dockerfile
+    target: runtime
+  image: ontenure/backend:latest
+  restart: unless-stopped
+  env_file: .env
+  environment: &backend-env
+    NODE_ENV: production
+    APP_ENV: prod
+    LOG_FORMAT: json
+    DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/ai_workforce
+    TEMPORAL_ADDRESS: temporal:7233
+    DASHBOARD_URL: https://${DOMAIN:?set DOMAIN in deploy/.env}
+    AUTH_DEV_LOGIN: 'false'
+    BETA_INVITE_ONLY: 'true'
+  depends_on:
+    postgres: { condition: service_healthy }
+    temporal: { condition: service_started }
+    migrate: { condition: service_completed_successfully }
+  networks: [internal]
+  logging: &logging
+    driver: json-file
+    options: { max-size: 20m, max-file: '5' }
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ai_workforce
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'postgres']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+    logging: *logging
+
+  temporal:
+    # Single-node Temporal with its own SQLite file: enough for the private beta.
+    image: temporalio/temporal:1.10.1
+    restart: unless-stopped
+    command:
+      ['server', 'start-dev', '--ip', '0.0.0.0', '--db-filename', '/data/temporal.db', '--headless']
+    volumes:
+      - temporal-data:/data
+    networks: [internal]
+    logging: *logging
+
+  # Applies database migrations, then exits. Every `up` runs it first.
+  migrate:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: tools
+    image: ontenure/tools:latest
+    command: ['pnpm', 'db:migrate']
+    environment:
+      APP_ENV: prod
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/ai_workforce
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [internal]
+    restart: 'no'
+    logging: *logging
+
+  web:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      ROLE: web
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: '4000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4000/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  worker:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      ROLE: worker
+      WORK_SANDBOX: docker
+      # Checkouts live at the same path inside and outside this container, so the work
+      # containers it starts (through the host's Docker) can mount them.
+      TMPDIR: /srv/ontenure/work
+      WORK_NETWORK: aiw-work
+    group_add:
+      - ${DOCKER_GID:?set DOCKER_GID in deploy/.env (getent group docker)}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /srv/ontenure/work:/srv/ontenure/work
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: apps/dashboard/Dockerfile
+      args:
+        API_URL: http://web:4000
+    image: ontenure/dashboard:latest
+    restart: unless-stopped
+    depends_on:
+      web: { condition: service_healthy }
+    networks: [internal]
+    logging: *logging
+
+  # The only way in: Cloudflare's tunnel connects out, and sends https://DOMAIN to the dashboard.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ['tunnel', '--no-autoupdate', 'run']
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in deploy/.env}
+    depends_on: [dashboard]
+    networks: [internal]
+    logging: *logging
+
+  # Operations: `docker compose ... run --rm tools pnpm beta list`
+  tools:
+    image: ontenure/tools:latest
+    profiles: [tools]
+    environment:
+      APP_ENV: prod
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/ai_workforce
+    networks: [internal]
+
+networks:
+  internal: {}
+  # The work containers' network (aiw-work) is made by deploy/setup.sh, not here: no service
+  # in this file joins it, and Compose only creates networks its services use.
+
+volumes:
+  postgres-data:
+  temporal-data:

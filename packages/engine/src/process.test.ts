@@ -178,6 +178,37 @@ describe.skipIf(!url)('processing messages', () => {
     expect(llm.requests).toHaveLength(2);
   });
 
+  it('takes on no model work while paused or over the monthly token limit', async () => {
+    const setOrg = (values: {
+      ai_paused_at?: Date | null;
+      ai_paused_reason?: string | null;
+      monthly_token_limit?: number | null;
+    }) =>
+      db.updateTable('workforce.organizations').set(values).where('id', '=', ctx.orgId).execute();
+    const before = llm.requests.length;
+    try {
+      await setOrg({ ai_paused_at: new Date(), ai_paused_reason: 'beta check' });
+      const paused = await receive({ mentions: [`nova@${domain}`] });
+      const p = await processMessage({ db, llm, logger: silent }, ctx.orgId, paused.message.id);
+      expect(p.decision.action).toBe('remember');
+      expect(p.decision.reasons[0]).toContain(
+        'AI work is paused for this organization (beta check)',
+      );
+      expect(p.replies).toHaveLength(0);
+
+      await setOrg({ ai_paused_at: null, ai_paused_reason: null, monthly_token_limit: 0 });
+      const over = await receive({ mentions: [`nova@${domain}`] });
+      const o = await processMessage({ db, llm, logger: silent }, ctx.orgId, over.message.id);
+      expect(o.decision.action).toBe('remember');
+      expect(o.decision.reasons[0]).toMatch(
+        /This month's AI usage limit is reached \(\d[\d,]* of 0 tokens\)/,
+      );
+      expect(llm.requests.length).toBe(before);
+    } finally {
+      await setOrg({ ai_paused_at: null, ai_paused_reason: null, monthly_token_limit: 50_000_000 });
+    }
+  });
+
   it('answers an email in one signed reply, without a "looking into it" email', async () => {
     const { message } = await receive({
       source: 'gmail',

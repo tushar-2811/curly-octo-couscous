@@ -6,6 +6,7 @@ import { BRAND } from '@/components/landing/icons';
 import { Replay } from '@/components/landing/replay';
 import { ClosingCta, Footer, Guardrails, Roles } from '@/components/landing/sections';
 import { Tools } from '@/components/landing/tools';
+import { Waitlist } from '@/components/landing/waitlist';
 
 export const metadata: Metadata = {
   title: { absolute: `${BRAND} · AI employees that work inside your team` },
@@ -28,7 +29,7 @@ export default async function LandingPage() {
         <Replay />
         <Guardrails />
         <Roles signedIn={signedIn} />
-        <ClosingCta signedIn={signedIn} />
+        {signedIn ? <ClosingCta signedIn /> : <Waitlist />}
       </main>
       <Footer />
     </div>

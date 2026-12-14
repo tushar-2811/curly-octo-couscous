@@ -1,3 +1,4 @@
+import { aiAllowance } from '../allowance';
 import { sql, withTenant, type Database, type Kysely, type WorkCheck } from '@aiw/db';
 import { roleKit, type EvidenceKind, type RoleKit } from './kits';
 import { startServices, type StartedServices } from './services';
@@ -504,6 +505,26 @@ export async function runTicketWork(
       messageId: session.message_id,
       notify: false,
     };
+  }
+  // Guardrail: paused, or this month's token limit used up. Not started; the request says why.
+  if (session.status === 'queued') {
+    const allowance = await withTenant(deps.db, input.orgId, (trx) =>
+      aiAllowance(trx, input.orgId),
+    );
+    if (!allowance.allowed) {
+      log.warn(
+        { code: `ai_${allowance.reason}`, used: allowance.used, limit: allowance.limit },
+        'ticket work not started',
+      );
+      await withTenant(deps.db, input.orgId, (trx) =>
+        trx
+          .updateTable('conversations.code_sessions')
+          .set({ status: 'failed', error: allowance.explanation, updated_at: new Date() })
+          .where('id', '=', input.sessionId)
+          .execute(),
+      );
+      return { status: 'failed', prUrl: null, messageId: session.message_id, notify: false };
+    }
   }
   const key = session.issue_key!;
   const employee = { id: session.employee_id, name: session.display_name };

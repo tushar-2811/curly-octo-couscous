@@ -102,6 +102,7 @@ const app = await buildApp({
     // Local dev runs over http; everywhere else cookies are HTTPS-only.
     secureCookies: config.APP_ENV !== 'local',
     devLogin: config.AUTH_DEV_LOGIN,
+    beta: { inviteOnly: config.BETA_INVITE_ONLY ?? config.APP_ENV !== 'local' },
     ...(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET && config.TOKEN_ENCRYPTION_KEY
       ? {
           google: {

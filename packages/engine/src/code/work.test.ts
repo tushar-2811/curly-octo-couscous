@@ -573,6 +573,39 @@ describe.skipIf(!url)('ticket work', () => {
     expect(host.opened).toHaveLength(1);
   });
 
+  it('does not start work while the organization is paused', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    const { sessionId } = await queue('@Nova please fix PF-1');
+    const setPaused = (at: Date | null) =>
+      db
+        .updateTable('workforce.organizations')
+        .set({ ai_paused_at: at, ai_paused_reason: at ? 'beta check' : null })
+        .where('id', '=', ctx.orgId)
+        .execute();
+    await setPaused(new Date());
+    try {
+      const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
+      expect(out).toMatchObject({ status: 'failed', prUrl: null });
+      expect(containers.runs).toHaveLength(0);
+      const row = await withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select(['status', 'error'])
+          .where('id', '=', sessionId)
+          .executeTakeFirstOrThrow(),
+      );
+      expect(row).toEqual({
+        status: 'failed',
+        error: 'AI work is paused for this organization (beta check)',
+      });
+    } finally {
+      await setPaused(null);
+    }
+  });
+
   it('does not require a check that already failed before the change', async () => {
     containers = new FakeContainers();
     agent = new FakeAgent();

@@ -1,3 +1,4 @@
+import { requireBetaAccess } from './beta';
 import { withTenant } from '@aiw/db';
 import { getOrganization, registerOrganization, updateOrganization } from '@aiw/workforce';
 import type { FastifyInstance } from 'fastify';
@@ -27,6 +28,7 @@ export function registerOrganizationRoutes(app: FastifyInstance, deps: AuthDeps)
   app.post('/v1/orgs', async (request, reply) => {
     const session = requireSession(request);
     const body = createBody.parse(request.body);
+    await requireBetaAccess(deps, session.email);
     const { organization, member } = await registerOrganization(deps.db, {
       subject: session.sub,
       email: session.email,

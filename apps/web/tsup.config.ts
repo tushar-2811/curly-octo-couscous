@@ -9,4 +9,8 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   noExternal: [/^@aiw\//],
+  // Bundled CommonJS packages (pg and others) call require(): give the ESM bundle one.
+  banner: {
+    js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+  },
 });

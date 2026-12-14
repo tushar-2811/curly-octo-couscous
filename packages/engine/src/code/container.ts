@@ -143,6 +143,8 @@ export class DockerContainers implements WorkContainers {
       docker?: string;
       cpus?: number;
       memoryMb?: number;
+      /** The network for installing dependencies (default: Docker's bridge). */
+      installNetwork?: string;
     } = {},
   ) {
     this.docker = options.docker || findDocker();
@@ -171,9 +173,26 @@ export class DockerContainers implements WorkContainers {
     }
   }
 
+  /** Does the install network exist? (A missing one fails every install.) */
+  async installNetworkReady(): Promise<boolean> {
+    const name = this.options.installNetwork ?? 'bridge';
+    try {
+      await this.exec(['network', 'inspect', '--format', '{{.Name}}', name], 15_000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async prepare(session: WorkSession): Promise<void> {
     if (!(await this.available())) {
       throw new ContainerError('unavailable', 'Docker is not running on the worker machine');
+    }
+    if (!(await this.installNetworkReady())) {
+      throw new ContainerError(
+        'unavailable',
+        `The Docker network for installing dependencies (${this.options.installNetwork ?? 'bridge'}) doesn't exist on the worker machine`,
+      );
     }
     try {
       await this.exec(['image', 'inspect', session.image], 15_000);
@@ -233,7 +252,11 @@ export class DockerContainers implements WorkContainers {
       name,
       '--init',
       '--network',
-      run.joinNetworkOf ? `container:${run.joinNetworkOf}` : run.network ? 'bridge' : 'none',
+      run.joinNetworkOf
+        ? `container:${run.joinNetworkOf}`
+        : run.network
+          ? (this.options.installNetwork ?? 'bridge')
+          : 'none',
       '--cap-drop',
       'ALL',
       '--security-opt',

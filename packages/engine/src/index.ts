@@ -168,6 +168,7 @@ export {
   type DeliveryDeps,
 } from './channels/delivery';
 export { ANSWER_WAIT_MINUTES, MAX_OPEN_QUESTIONS, MAX_PER_COLLEAGUE_PER_DAY } from './colleagues';
+export { aiAllowance, tokensUsedThisMonth, type Allowance } from './allowance';
 export {
   ensureGmailWatch,
   gmailEmployees,

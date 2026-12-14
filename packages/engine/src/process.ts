@@ -1,3 +1,4 @@
+import { aiAllowance } from './allowance';
 import {
   withTenant,
   type ColleagueQuestion,
@@ -196,6 +197,15 @@ export async function processMessage(
   }
 
   const { message, employee, org, identities, thread } = loaded;
+  // Guardrail: the organization's AI work is paused, or this month's token limit is used.
+  const allowance = await withTenant(deps.db, orgId, (trx) => aiAllowance(trx, orgId));
+  const blocked = allowance.allowed ? null : allowance;
+  if (blocked) {
+    log.warn(
+      { code: `ai_${blocked.reason}`, used: blocked.used, limit: blocked.limit },
+      'ai work not allowed; deciding without the model',
+    );
+  }
   const emails = [employee.email, ...identities.map((i) => i.email_address)].filter(
     (e): e is string => Boolean(e),
   );
@@ -251,7 +261,7 @@ export async function processMessage(
       : ([null, null] as const);
   // The answer to its question: passed on to the person who was waiting, no reply here.
   const relay =
-    myQuestion && deps.llm
+    myQuestion && deps.llm && !blocked
       ? await draftRelay(deps.llm, deps.db, orgId, {
           employee,
           question: myQuestion,
@@ -288,7 +298,11 @@ export async function processMessage(
 
   // Skip the model when the rules already decide without it.
   const skipModel =
-    facts.from_self || (!facts.sender_is_member && !facts.sender_in_domain) || aiCapped || relaying;
+    facts.from_self ||
+    (!facts.sender_is_member && !facts.sender_in_domain) ||
+    aiCapped ||
+    relaying ||
+    blocked !== null;
   let classification: Classification | null = null;
   let corrections: string[] = [];
   let call: StructuredResult | null = null;
@@ -371,7 +385,16 @@ export async function processMessage(
       actOnTickets: true,
     };
   }
-  if (!deps.llm && (decision.action === 'reply' || decision.action === 'acknowledge')) {
+  if (blocked && decision.action !== 'ignore') {
+    // No model calls and no coding: keep it, and say why in the inbox.
+    decision = {
+      ...decision,
+      action: 'remember',
+      reasons: [`${blocked.explanation}; kept for memory`, ...decision.reasons],
+      ackFirst: false,
+      actOnTickets: false,
+    };
+  } else if (!deps.llm && (decision.action === 'reply' || decision.action === 'acknowledge')) {
     // Without a model nothing can be written; keep it rather than claim a reply.
     decision = {
       ...decision,

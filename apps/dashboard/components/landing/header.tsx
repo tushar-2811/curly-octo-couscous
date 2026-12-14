@@ -36,7 +36,7 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
 
   const primary = signedIn
     ? { href: '/overview', label: 'Open dashboard' }
-    : { href: '/sign-in', label: 'Hire Nova' };
+    : { href: '/#waitlist', label: 'Join the beta' };
 
   return (
     <header

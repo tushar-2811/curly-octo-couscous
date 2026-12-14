@@ -35,6 +35,11 @@ export interface OrganizationsTable {
   settings: Generated<Json<SettingsDocument>>;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** Off switch: while set, its AI employees take on no new work (reason shown to people). */
+  ai_paused_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  ai_paused_reason: string | null;
+  /** Most model tokens its AI employees may use in a calendar month; null: no limit. */
+  monthly_token_limit: ColumnType<string | null, number | null | undefined, number | null>;
 }
 
 export type MemberType = 'human' | 'ai';
@@ -690,6 +695,34 @@ export interface ColleagueQuestionsTable {
 export type ColleagueQuestionStatus = 'open' | 'answered' | 'expired' | 'failed';
 export type ColleagueQuestion = Selectable<ColleagueQuestionsTable>;
 
+/** Someone who asked for private beta access on the website. */
+export interface BetaWaitlistTable {
+  id: Generated<string>;
+  email: string;
+  name: string;
+  company: string;
+  role: string | null;
+  team_size: BetaTeamSize | null;
+  use_case: string | null;
+  source: string | null;
+  status: Generated<'requested' | 'approved' | 'declined'>;
+  requested_at: Generated<Date>;
+  decided_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  updated_at: Generated<Date>;
+}
+
+export type BetaTeamSize = '1-10' | '11-50' | '51-200' | '201-1000' | '1000+';
+export type BetaWaitlistEntry = Selectable<BetaWaitlistTable>;
+
+/** Who may register an organization while sign-up is invite-only: an email or a domain. */
+export interface BetaAccessTable {
+  id: Generated<string>;
+  kind: 'email' | 'domain';
+  value: string;
+  note: string | null;
+  created_at: Generated<Date>;
+}
+
 export type PullRequestState = 'open' | 'merged' | 'closed';
 export type PullRequestRow = Selectable<PullRequestsTable>;
 
@@ -735,6 +768,8 @@ export interface Database {
   'knowledge.memory_sources': MemorySourcesTable;
   'knowledge.conversation_digests': ConversationDigestsTable;
   'platform.audit_logs': AuditLogsTable;
+  'platform.beta_waitlist': BetaWaitlistTable;
+  'platform.beta_access': BetaAccessTable;
   'platform.outbox_events': OutboxEventsTable;
 }
 

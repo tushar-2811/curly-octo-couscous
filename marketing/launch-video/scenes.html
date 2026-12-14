@@ -1,0 +1,1043 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ontenure launch video</title>
+    <style>
+      @font-face {
+        font-family: 'Inter';
+        font-weight: 400;
+        src: url('fonts/Inter-400.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Inter';
+        font-weight: 700;
+        src: url('fonts/Inter-700.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'JetBrains Mono';
+        font-weight: 400;
+        src: url('fonts/JetBrainsMono-400.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'JetBrains Mono';
+        font-weight: 700;
+        src: url('fonts/JetBrainsMono-700.woff2') format('woff2');
+      }
+
+      /* The dashboard's palette (apps/dashboard/app/globals.css): black, white, three greys, one red. */
+      :root {
+        --black: #000;
+        --white: #fff;
+        --g100: #f2f2f2;
+        --g300: #d4d4d4;
+        --g600: #5c5c5c;
+        --red50: #fdf2f2;
+        --red: #c81e1e;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        background: #fff;
+      }
+      #stage {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #fff;
+        color: #000;
+        font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .mono {
+        font-family: 'JetBrains Mono', ui-monospace, monospace;
+      }
+      .scene {
+        position: absolute;
+        inset: 0;
+        background: #fff;
+        opacity: 0;
+        visibility: hidden;
+      }
+      .scene.dark {
+        background: #000;
+        color: #fff;
+      }
+      .cap {
+        position: absolute;
+        left: 120px;
+        right: 120px;
+        top: 64px;
+        text-align: center;
+      }
+      .cap h1 {
+        margin: 0;
+        font-size: 66px;
+        line-height: 1.12;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+      }
+      .cap p {
+        margin: 18px 0 0;
+        font-size: 36px;
+        line-height: 1.3;
+        color: var(--g600);
+      }
+      .body {
+        position: absolute;
+        left: 160px;
+        right: 160px;
+        top: 292px;
+        bottom: 44px;
+        display: flex;
+        gap: 56px;
+        justify-content: center;
+        align-items: center;
+      }
+      [data-in] {
+        will-change: opacity, transform;
+      }
+
+      /* Badges and cards, as in components/ui */
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        border: 2px solid #000;
+        border-radius: 8px;
+        padding: 6px 12px;
+        font-size: 22px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      .badge.solid {
+        background: #000;
+        color: #fff;
+      }
+      .badge.muted {
+        border-color: var(--g300);
+        color: var(--g600);
+      }
+      .card {
+        border: 2px solid var(--g300);
+        border-radius: 20px;
+        background: #fff;
+      }
+
+      /* Chat window mockup */
+      .chat {
+        width: 1300px;
+        overflow: hidden;
+      }
+      .chat-head {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 22px 32px;
+        border-bottom: 2px solid var(--g300);
+      }
+      .chat-head b {
+        font-size: 30px;
+      }
+      .chat-head span {
+        font-size: 24px;
+        color: var(--g600);
+      }
+      .msgs {
+        padding: 14px 32px 30px;
+      }
+      .msg {
+        display: flex;
+        gap: 22px;
+        margin-top: 26px;
+      }
+      .av {
+        flex: none;
+        width: 64px;
+        height: 64px;
+        border-radius: 50%;
+        background: #000;
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 28px;
+        font-weight: 700;
+      }
+      .av.ai {
+        background: #fff;
+        color: #000;
+        border: 3px solid #000;
+      }
+      .who {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 28px;
+        font-weight: 700;
+      }
+      .who .t {
+        font-weight: 400;
+        color: var(--g600);
+        font-size: 24px;
+      }
+      .who .badge {
+        font-size: 18px;
+        padding: 5px 9px;
+      }
+      .txt {
+        margin-top: 6px;
+        font-size: 34px;
+        line-height: 1.35;
+      }
+      .txt .at {
+        font-weight: 700;
+      }
+      .chip {
+        margin-top: 14px;
+        display: inline-flex;
+        align-items: center;
+        gap: 18px;
+        border: 2px solid var(--g300);
+        border-radius: 14px;
+        padding: 14px 20px;
+        font-size: 28px;
+      }
+      .chip .key {
+        font-weight: 700;
+      }
+      .typing {
+        display: flex;
+        gap: 10px;
+        padding: 18px 0 0 4px;
+      }
+      .typing i {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: var(--g600);
+        display: block;
+      }
+
+      /* Sandbox terminal */
+      .term {
+        width: 720px;
+        background: #000;
+        color: #fff;
+        border-radius: 20px;
+        overflow: hidden;
+        flex: none;
+      }
+      .term-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 20px 26px;
+        border-bottom: 2px solid #2a2a2a;
+        font-size: 22px;
+        color: var(--g300);
+      }
+      .term-head i {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #3a3a3a;
+        display: block;
+      }
+      .term-head span {
+        margin-left: 12px;
+      }
+      .term-lines {
+        padding: 22px 28px 28px;
+        font-size: 26px;
+        line-height: 1.95;
+      }
+      .tl {
+        display: flex;
+        justify-content: space-between;
+        white-space: pre;
+      }
+      .tl .p {
+        color: #8a8a8a;
+      }
+      .tl .ok {
+        font-weight: 700;
+      }
+
+      /* Pull request card */
+      .pr {
+        width: 760px;
+        flex: none;
+        padding: 30px 34px;
+      }
+      .pr .repo {
+        font-size: 24px;
+        color: var(--g600);
+      }
+      .pr h3 {
+        margin: 10px 0 0;
+        font-size: 36px;
+        line-height: 1.2;
+        letter-spacing: -0.01em;
+      }
+      .pr .meta {
+        margin-top: 14px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        font-size: 24px;
+        color: var(--g600);
+      }
+      .pr .sec {
+        margin-top: 26px;
+        font-size: 22px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--g600);
+      }
+      .shots {
+        margin-top: 14px;
+        display: flex;
+        gap: 20px;
+      }
+      .shot {
+        width: 335px;
+      }
+      .shot .img {
+        height: 190px;
+        border: 2px solid var(--g300);
+        border-radius: 12px;
+        padding: 16px;
+        background: #fff;
+      }
+      .shot .cap2 {
+        margin-top: 8px;
+        font-size: 22px;
+        color: var(--g600);
+      }
+      .mini-top {
+        display: flex;
+        justify-content: center;
+      }
+      .mini-toggle {
+        display: flex;
+        border: 2px solid #000;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 700;
+        overflow: hidden;
+      }
+      .mini-toggle span {
+        padding: 3px 10px;
+      }
+      .mini-toggle .on {
+        background: #000;
+        color: #fff;
+      }
+      .mini-cards {
+        margin-top: 14px;
+        display: flex;
+        gap: 10px;
+      }
+      .mini-cards div {
+        flex: 1;
+        height: 98px;
+        border: 2px solid var(--g300);
+        border-radius: 8px;
+        padding: 10px;
+      }
+      .mini-cards b {
+        display: block;
+        height: 12px;
+        width: 60%;
+        background: #000;
+        border-radius: 3px;
+      }
+      .mini-cards u {
+        display: block;
+        margin-top: 10px;
+        height: 8px;
+        width: 80%;
+        background: var(--g300);
+        border-radius: 3px;
+      }
+      .checks {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 26px;
+        font-size: 26px;
+      }
+      .checks span::before {
+        content: '✓ ';
+        font-weight: 700;
+      }
+      .report {
+        margin-top: 14px;
+        border: 2px solid var(--g300);
+        border-radius: 12px;
+        padding: 14px 18px;
+        font-size: 24px;
+        display: flex;
+        justify-content: space-between;
+      }
+
+      /* Two chats side by side */
+      .chat.half {
+        width: 760px;
+      }
+      .chat.half .txt {
+        font-size: 31px;
+      }
+      .arrow {
+        align-self: center;
+        font-size: 60px;
+        color: var(--g600);
+        flex: none;
+      }
+
+      /* Dashboard mockup */
+      .dash {
+        width: 1600px;
+        height: 740px;
+        display: flex;
+        overflow: hidden;
+      }
+      .side {
+        width: 270px;
+        border-right: 2px solid var(--g300);
+        padding: 28px 22px;
+        flex: none;
+      }
+      .logo {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .logo .mark {
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        background: #000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .logo .mark svg {
+        width: 24px;
+        height: 24px;
+      }
+      .logo b {
+        font-size: 28px;
+        letter-spacing: -0.02em;
+      }
+      .nav {
+        margin-top: 34px;
+        font-size: 24px;
+      }
+      .nav div {
+        padding: 12px 14px;
+        border-radius: 10px;
+        color: var(--g600);
+      }
+      .nav .on {
+        background: var(--g100);
+        color: #000;
+        font-weight: 700;
+      }
+      .main {
+        flex: 1;
+        padding: 30px 40px;
+      }
+      .main h2 {
+        margin: 0;
+        font-size: 40px;
+        letter-spacing: -0.02em;
+      }
+      .main .subt {
+        margin-top: 4px;
+        font-size: 22px;
+        color: var(--g600);
+      }
+      .score {
+        margin-top: 22px;
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+      }
+      .tile {
+        border: 2px solid var(--g300);
+        border-radius: 12px;
+        padding: 14px 18px;
+      }
+      .tile dt {
+        font-size: 21px;
+        color: var(--g600);
+      }
+      .tile dd {
+        margin: 4px 0 0;
+        font-size: 46px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        line-height: 1.1;
+      }
+      .tile .h {
+        font-size: 19px;
+        color: var(--g600);
+        font-weight: 400;
+        letter-spacing: 0;
+        margin-top: 2px;
+      }
+      .rows {
+        margin-top: 18px;
+        border: 2px solid var(--g300);
+        border-radius: 12px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        padding: 15px 20px;
+        font-size: 24px;
+        border-top: 2px solid var(--g300);
+      }
+      .row:first-child {
+        border-top: 0;
+      }
+      .row .k {
+        font-weight: 700;
+        width: 120px;
+      }
+      .row .n {
+        flex: 1;
+      }
+      .row .e {
+        color: var(--g600);
+        width: 200px;
+      }
+      .row .badge {
+        font-size: 19px;
+      }
+
+      /* Hook and end card */
+      .hook {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 250px;
+        text-align: center;
+      }
+      .hook h1 {
+        margin: 0 auto;
+        max-width: 1500px;
+        font-size: 104px;
+        line-height: 1.06;
+        letter-spacing: -0.035em;
+        font-weight: 700;
+      }
+      .hook .not {
+        margin-top: 40px;
+        font-size: 56px;
+        color: var(--g300);
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .tools {
+        margin-top: 64px;
+        display: flex;
+        justify-content: center;
+        gap: 18px;
+      }
+      .tools span {
+        border: 2px solid #3a3a3a;
+        color: var(--g300);
+        border-radius: 999px;
+        padding: 12px 26px;
+        font-size: 30px;
+      }
+      .end {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+      }
+      .end .logo .mark {
+        width: 120px;
+        height: 120px;
+        border-radius: 30px;
+        background: #fff;
+      }
+      .end .logo .mark svg {
+        width: 64px;
+        height: 64px;
+      }
+      .end .logo {
+        gap: 34px;
+      }
+      .end .logo b {
+        font-size: 120px;
+        letter-spacing: -0.04em;
+        color: #fff;
+      }
+      .end .beta {
+        margin-top: 34px;
+        font-size: 44px;
+        color: var(--g300);
+      }
+      .end .cta {
+        margin-top: 70px;
+        background: #fff;
+        color: #000;
+        border-radius: 999px;
+        padding: 26px 56px;
+        font-size: 52px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .end .url {
+        margin-top: 36px;
+        font-size: 64px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <!-- 1. Hook -->
+      <section class="scene dark" data-start="0" data-end="4">
+        <div class="hook">
+          <h1 data-in="-1" data-cap="hook">AI employees that work inside your team.</h1>
+          <div class="not" data-in="1.2" data-cap="hookSub">Not another chatbot.</div>
+          <div class="tools" data-in="2.0">
+            <span>Google Chat</span><span>Gmail</span><span>Jira</span><span>GitHub</span
+            ><span>Bitbucket</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Message an AI engineer -->
+      <section class="scene" data-start="4" data-end="8.5">
+        <div class="cap" data-in="4.15">
+          <h1 data-cap="chat">Message an AI engineer in Google Chat.</h1>
+          <p data-cap="chatSub">Hand it a Jira ticket, like you would a teammate.</p>
+        </div>
+        <div class="body">
+          <div class="card chat" data-in="4.35">
+            <div class="chat-head"><b># acme-web</b><span>Space · 9 members</span></div>
+            <div class="msgs">
+              <div class="msg" data-in="4.8">
+                <div class="av">M</div>
+                <div>
+                  <div class="who">Mia <span class="t">10:02</span></div>
+                  <div class="txt"><span class="at">@Nova</span> can you take PF-1234?</div>
+                  <div class="chip">
+                    <span class="key mono">PF-1234</span
+                    ><span>Pricing page: add a monthly / yearly toggle</span
+                    ><span class="badge muted">To Do</span>
+                  </div>
+                </div>
+              </div>
+              <div class="typing" data-in="5.9" data-out="6.8" style="margin-left: 86px">
+                <i></i><i></i><i></i>
+              </div>
+              <div class="msg" data-in="6.8">
+                <div class="av ai">N</div>
+                <div>
+                  <div class="who">
+                    Nova <span class="badge">AI employee</span> <span class="t">10:02</span>
+                  </div>
+                  <div class="txt">
+                    On it. I've read PF-1234 and I'll open a pull request in
+                    <span class="mono">acme/web</span>.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Code, checks, pull request with evidence -->
+      <section class="scene" data-start="8.5" data-end="13.5">
+        <div class="cap" data-in="8.65">
+          <h1 data-cap="work">It writes the code and opens a pull request.</h1>
+          <p data-cap="workSub">
+            Checks run in a sandbox. Evidence attached: screenshots for frontend, a test report for
+            backend.
+          </p>
+        </div>
+        <div class="body">
+          <div class="term" data-in="8.85">
+            <div class="term-head">
+              <i></i><i></i><i></i><span class="mono">sandbox · acme/web · PF-1234</span>
+            </div>
+            <div class="term-lines mono">
+              <div class="tl" data-in="9.2">
+                <span><span class="p">$</span> git checkout -b pf-1234-toggle</span>
+              </div>
+              <div class="tl" data-in="9.6">
+                <span><span class="p">$</span> pnpm install</span><span class="ok">✓</span>
+              </div>
+              <div class="tl" data-in="10.0">
+                <span><span class="p">$</span> pnpm lint</span><span class="ok">✓</span>
+              </div>
+              <div class="tl" data-in="10.35">
+                <span><span class="p">$</span> pnpm typecheck</span><span class="ok">✓</span>
+              </div>
+              <div class="tl" data-in="10.7">
+                <span><span class="p">$</span> pnpm test</span><span class="ok">128 passed ✓</span>
+              </div>
+              <div class="tl" data-in="11.05">
+                <span><span class="p">$</span> capture screenshots</span><span class="ok">2 ✓</span>
+              </div>
+              <div class="tl" data-in="11.4">
+                <span><span class="p">$</span> open pull request</span
+                ><span class="ok">#482 ✓</span>
+              </div>
+            </div>
+          </div>
+          <div class="card pr" data-in="11.6">
+            <div class="repo mono">acme/web · pull request</div>
+            <h3>#482 Monthly / yearly pricing toggle</h3>
+            <div class="meta">
+              <span class="badge solid">Open</span><span>Fixes PF-1234 · by Nova</span>
+            </div>
+            <div class="sec">Dev evidence</div>
+            <div class="shots" data-in="12.0">
+              <div class="shot">
+                <div class="img">
+                  <div class="mini-top">
+                    <div class="mini-toggle">
+                      <span class="on">Monthly</span><span>Yearly</span>
+                    </div>
+                  </div>
+                  <div class="mini-cards">
+                    <div><b></b><u></u><u></u></div>
+                    <div><b></b><u></u><u></u></div>
+                    <div><b></b><u></u><u></u></div>
+                  </div>
+                </div>
+                <div class="cap2">Pricing · monthly</div>
+              </div>
+              <div class="shot">
+                <div class="img">
+                  <div class="mini-top">
+                    <div class="mini-toggle">
+                      <span>Monthly</span><span class="on">Yearly</span>
+                    </div>
+                  </div>
+                  <div class="mini-cards">
+                    <div><b></b><u></u><u></u></div>
+                    <div><b></b><u></u><u></u></div>
+                    <div><b></b><u></u><u></u></div>
+                  </div>
+                </div>
+                <div class="cap2">Pricing · yearly</div>
+              </div>
+            </div>
+            <div class="checks" data-in="12.4">
+              <span>lint</span><span>typecheck</span><span>128 tests passed</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Ask for a change -->
+      <section class="scene" data-start="13.5" data-end="17.5">
+        <div class="cap" data-in="13.65">
+          <h1 data-cap="change">Want a change? Ask in Chat.</h1>
+          <p data-cap="changeSub">It updates the same pull request.</p>
+        </div>
+        <div class="body">
+          <div class="card chat" data-in="13.85">
+            <div class="chat-head"><b># acme-web</b><span>Space · 9 members</span></div>
+            <div class="msgs">
+              <div class="msg" data-in="14.2">
+                <div class="av">M</div>
+                <div>
+                  <div class="who">Mia <span class="t">11:40</span></div>
+                  <div class="txt">
+                    <span class="at">@Nova</span> looks good. Can yearly be the default?
+                  </div>
+                </div>
+              </div>
+              <div class="typing" data-in="14.9" data-out="15.5" style="margin-left: 86px">
+                <i></i><i></i><i></i>
+              </div>
+              <div class="msg" data-in="15.5">
+                <div class="av ai">N</div>
+                <div>
+                  <div class="who">
+                    Nova <span class="badge">AI employee</span> <span class="t">11:43</span>
+                  </div>
+                  <div class="txt">
+                    Done. Yearly is now the default, pushed to the same pull request.
+                  </div>
+                  <div class="chip" data-in="15.9">
+                    <span class="key mono">acme/web #482</span
+                    ><span>Default billing period to yearly</span
+                    ><span class="badge solid">Updated</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Stuck? Ask a colleague -->
+      <section class="scene" data-start="17.5" data-end="22">
+        <div class="cap" data-in="17.65">
+          <h1 data-cap="ask">Stuck? It asks the right colleague.</h1>
+          <p data-cap="askSub">A person or another AI employee. Then it passes the answer back.</p>
+        </div>
+        <div class="body" style="gap: 40px; align-items: flex-start; padding-top: 150px">
+          <div class="card chat half" data-in="17.85">
+            <div class="chat-head"><b>Raj</b><span>Direct message</span></div>
+            <div class="msgs">
+              <div class="msg" data-in="18.2">
+                <div class="av ai">N</div>
+                <div>
+                  <div class="who">Nova <span class="badge">AI employee</span></div>
+                  <div class="txt">Quick one on PF-1251: which endpoint has yearly prices?</div>
+                </div>
+              </div>
+              <div class="msg" data-in="19.2">
+                <div class="av">R</div>
+                <div>
+                  <div class="who">Raj</div>
+                  <div class="txt">
+                    <span class="mono" style="font-size: 28px">GET /v2/prices?interval=year</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="arrow" data-in="19.9" style="align-self: flex-start; margin-top: 150px">
+            →
+          </div>
+          <div class="card chat half" data-in="19.9">
+            <div class="chat-head"><b># acme-web</b><span>Space</span></div>
+            <div class="msgs">
+              <div class="msg" data-in="20.3">
+                <div class="av ai">N</div>
+                <div>
+                  <div class="who">Nova <span class="badge">AI employee</span></div>
+                  <div class="txt">
+                    <span class="at">@Mia</span> Raj confirmed the yearly prices endpoint. Carrying
+                    on with PF-1251.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Tasks page with scorecard -->
+      <section class="scene" data-start="22" data-end="26">
+        <div class="cap" data-in="22.15">
+          <h1 data-cap="tasks">See every ticket and the scorecard.</h1>
+          <p data-cap="tasksSub">
+            Pull requests accepted, time to merge, runs: all on the Tasks page.
+          </p>
+        </div>
+        <div class="body" style="top: 282px">
+          <div class="card dash" data-in="22.35">
+            <div class="side">
+              <div class="logo">
+                <span class="mark"
+                  ><svg viewBox="0 0 24 24" fill="none">
+                    <defs>
+                      <linearGradient
+                        id="bm1"
+                        x1="4"
+                        y1="4"
+                        x2="20"
+                        y2="20"
+                        gradientUnits="userSpaceOnUse"
+                      >
+                        <stop offset="0%" stop-color="#38BDF8" />
+                        <stop offset="50%" stop-color="#A78BFA" />
+                        <stop offset="100%" stop-color="#34D399" />
+                      </linearGradient>
+                    </defs>
+                    <circle cx="12" cy="12" r="7" stroke="url(#bm1)" stroke-width="2.6" />
+                    <circle cx="17" cy="7" r="1.9" fill="#fff" /></svg></span
+                ><b data-brand>Ontenure</b>
+              </div>
+              <div class="nav">
+                <div>Overview</div>
+                <div>Employees</div>
+                <div class="on">Tasks</div>
+                <div>Activity</div>
+                <div>Settings</div>
+              </div>
+            </div>
+            <div class="main">
+              <h2>Tasks</h2>
+              <div class="subt">Last 30 days · All employees</div>
+              <dl class="score">
+                <div class="tile" data-in="22.6">
+                  <dt>Pull requests accepted</dt>
+                  <dd><span data-count="18" data-from="22.7">18</span> of 21</dd>
+                  <dd class="h">86% merged</dd>
+                </div>
+                <div class="tile" data-in="22.7">
+                  <dt>Pull requests opened</dt>
+                  <dd><span data-count="21" data-from="22.8">21</span></dd>
+                  <dd class="h">across 3 repositories</dd>
+                </div>
+                <div class="tile" data-in="22.8">
+                  <dt>Changes after opening</dt>
+                  <dd><span data-count="9" data-from="22.9">9</span></dd>
+                  <dd class="h">asked for in Chat or review</dd>
+                </div>
+                <div class="tile" data-in="22.9">
+                  <dt>Time to merge</dt>
+                  <dd><span data-count="3" data-from="23.0">3</span>h 40m</dd>
+                  <dd class="h">median</dd>
+                </div>
+                <div class="tile" data-in="23.0">
+                  <dt>Runs</dt>
+                  <dd><span data-count="47" data-from="23.1">47</span></dd>
+                  <dd class="h">in the sandbox</dd>
+                </div>
+                <div class="tile" data-in="23.1">
+                  <dt>Run time</dt>
+                  <dd><span data-count="6" data-from="23.2">6</span>h 12m</dd>
+                  <dd class="h">in total</dd>
+                </div>
+              </dl>
+              <div class="rows" data-in="23.5">
+                <div class="row" data-in="23.6">
+                  <span class="k mono">PF-1234</span
+                  ><span class="n">Monthly / yearly toggle on pricing</span
+                  ><span class="e">Nova</span><span class="badge solid">Merged</span>
+                </div>
+                <div class="row" data-in="23.85">
+                  <span class="k mono">PF-1240</span><span class="n">Yearly prices API</span
+                  ><span class="e">Vinay</span><span class="badge">PR open</span>
+                </div>
+                <div class="row" data-in="24.1">
+                  <span class="k mono">PF-1251</span><span class="n">Show yearly savings</span
+                  ><span class="e">Nova</span><span class="badge muted">Asked Raj</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. Call to action -->
+      <section class="scene dark" data-start="26" data-end="999">
+        <div class="end">
+          <div class="logo" data-in="26.25">
+            <span class="mark"
+              ><svg viewBox="0 0 24 24" fill="none">
+                <defs>
+                  <linearGradient
+                    id="bm2"
+                    x1="4"
+                    y1="4"
+                    x2="20"
+                    y2="20"
+                    gradientUnits="userSpaceOnUse"
+                  >
+                    <stop offset="0%" stop-color="#38BDF8" />
+                    <stop offset="50%" stop-color="#A78BFA" />
+                    <stop offset="100%" stop-color="#34D399" />
+                  </linearGradient>
+                </defs>
+                <circle cx="12" cy="12" r="7" stroke="url(#bm2)" stroke-width="2.6" />
+                <circle cx="17" cy="7" r="1.9" fill="#000" /></svg></span
+            ><b data-brand>Ontenure</b>
+          </div>
+          <div class="beta" data-in="26.7" data-cap="endSub">
+            AI employees for your team. Private beta.
+          </div>
+          <div class="cta" data-in="27.1" data-cap="cta">Join the beta waitlist</div>
+          <div class="url" data-in="27.4" data-domain>ontenure.com</div>
+        </div>
+      </section>
+    </div>
+    <script>
+      /*
+       * Everything you might want to change lives here. Captions are swapped into the elements
+       * marked data-cap="<key>"; the domain goes into every element marked data-domain.
+       */
+      const CONFIG = {
+        duration: 30,
+        domain: 'ontenure.com',
+        brand: 'Ontenure',
+        captions: {
+          // Leave a key out (or delete it) to keep the text written in the HTML above.
+        },
+      };
+
+      (function applyConfig() {
+        const q = new URLSearchParams(location.search);
+        const domain = q.get('domain') || CONFIG.domain;
+        document.querySelectorAll('[data-domain]').forEach((el) => (el.textContent = domain));
+        document.querySelectorAll('[data-brand]').forEach((el) => (el.textContent = CONFIG.brand));
+        for (const [key, text] of Object.entries(CONFIG.captions)) {
+          document.querySelectorAll(`[data-cap="${key}"]`).forEach((el) => (el.textContent = text));
+        }
+      })();
+
+      const clamp = (x) => Math.max(0, Math.min(1, x));
+      const easeOut = (x) => 1 - Math.pow(1 - x, 3);
+      const FADE = 0.45; // seconds for an element to appear
+      const XFADE = 0.4; // seconds for a scene to cross-fade in
+
+      const scenes = [...document.querySelectorAll('.scene')].map((el) => ({
+        el,
+        start: +el.dataset.start,
+        end: +el.dataset.end,
+      }));
+      const items = [...document.querySelectorAll('[data-in]')].map((el) => ({
+        el,
+        tin: +el.dataset.in,
+        tout: el.dataset.out ? +el.dataset.out : null,
+      }));
+      const counters = [...document.querySelectorAll('[data-count]')].map((el) => ({
+        el,
+        to: +el.dataset.count,
+        from: +el.dataset.from,
+      }));
+      const dots = [...document.querySelectorAll('.typing i')];
+
+      /** Draws the frame at time t (seconds). Pure function of t: no timers, no CSS animations. */
+      window.setTime = function setTime(t) {
+        scenes.forEach((s, i) => {
+          const visible = t >= s.start && t < s.end + XFADE;
+          s.el.style.visibility = visible ? 'visible' : 'hidden';
+          s.el.style.opacity = i === 0 ? 1 : easeOut(clamp((t - s.start) / XFADE));
+          s.el.style.zIndex = i;
+        });
+        items.forEach(({ el, tin, tout }) => {
+          let p = easeOut(clamp((t - tin) / FADE));
+          if (tout !== null) p = Math.min(p, 1 - clamp((t - tout) / 0.15));
+          el.style.opacity = p;
+          el.style.transform = `translateY(${(1 - p) * 26}px)`;
+        });
+        counters.forEach(({ el, to, from }) => {
+          el.textContent = Math.round(to * easeOut(clamp((t - from) / 1.1)));
+        });
+        dots.forEach((d, i) => {
+          d.style.opacity = 0.35 + 0.65 * Math.max(0, Math.sin(t * 9 - i * 0.9));
+        });
+      };
+      window.DURATION = CONFIG.duration;
+      window.setTime(+(new URLSearchParams(location.search).get('t') || 0));
+    </script>
+  </body>
+</html>

@@ -26,6 +26,11 @@ export const webEnvSchema = baseEnvSchema
     SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(12),
     /** Email-only sign-in for local development. Refused outside APP_ENV=local. */
     AUTH_DEV_LOGIN: z.stringbool().default(false),
+    /**
+     * Private beta: only emails or domains approved with `pnpm beta approve` may register a
+     * new organization (people an admin adds still join). Default on outside local.
+     */
+    BETA_INVITE_ONLY: z.stringbool().optional(),
   })
   .superRefine((env, ctx) => {
     const google = Boolean(env.GOOGLE_CLIENT_ID) || Boolean(env.GOOGLE_CLIENT_SECRET);
