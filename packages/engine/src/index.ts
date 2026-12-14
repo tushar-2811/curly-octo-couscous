@@ -302,3 +302,11 @@ export {
   workGuidance,
   type PersonaInput,
 } from './voice';
+
+export {
+  listTasks,
+  type Scorecard,
+  type Task,
+  type TaskPullRequest,
+  type TaskState,
+} from './tasks';

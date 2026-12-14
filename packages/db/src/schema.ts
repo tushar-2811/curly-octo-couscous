@@ -641,6 +641,8 @@ export interface PullRequestsTable {
   revisions: Generated<number>;
   checked_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   error: ColumnType<string | null, string | null | undefined, string | null>;
+  /** When it was merged or closed. */
+  closed_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
