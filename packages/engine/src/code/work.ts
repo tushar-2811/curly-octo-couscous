@@ -93,7 +93,13 @@ export interface WorkDeps {
   evidence?: EvidenceSettings | null;
 }
 
-export type QueueResult = { sessionId: string } | { reason: string };
+export type QueueResult =
+  | {
+      sessionId: string;
+      /** The open pull request the work updates, when it builds on one. */
+      pullRequestUrl?: string;
+    }
+  | { reason: string };
 
 /** Queue ticket work for a message. Called by the ticket action plan. */
 export async function queueTicketWork(
@@ -227,6 +233,7 @@ export async function queueTicketWork(
         { key: input.issueKey, pr: openPr.url, session_id: row.id },
         'asked again about a ticket with an open pull request: updating that pull request',
       );
+      return { sessionId: row.id, pullRequestUrl: openPr.url };
     }
     return { sessionId: row.id };
   });

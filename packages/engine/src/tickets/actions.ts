@@ -128,7 +128,7 @@ export type WorkQueue = (input: {
   issueKey: string;
   request: string;
   repoHints: string[];
-}) => Promise<{ sessionId: string } | { reason: string }>;
+}) => Promise<{ sessionId: string; pullRequestUrl?: string } | { reason: string }>;
 
 export interface TicketActionRequest {
   orgId: string;
@@ -683,7 +683,10 @@ async function perform(
             repoHints: request.repoHints ?? [],
           });
     if (r && 'reason' in r) return skip(r.reason);
-    return { ...done(summaryOf(kind, issue.key, '')), ...(r ? { sessionId: r.sessionId } : {}) };
+    const summary = r?.pullRequestUrl
+      ? `started updating your open pull request for ${issue.key} (${r.pullRequestUrl}) with what was asked, on the same branch (you will post here when it's pushed)`
+      : summaryOf(kind, issue.key, '');
+    return { ...done(summary), ...(r ? { sessionId: r.sessionId } : {}) };
   }
 
   if (kind === 'assign') {
