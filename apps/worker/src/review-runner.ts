@@ -1,6 +1,7 @@
-import type { Database, Kysely } from '@aiw/db';
+import { withTenant, type Database, type Kysely } from '@aiw/db';
 import { checkPullRequest, openPullRequests, type ReviewDeps } from '@aiw/engine';
 import type { Logger } from '@aiw/logger';
+import { trackEvent } from '@aiw/platform';
 import { type Client, WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
 
 /**
@@ -68,12 +69,56 @@ export class ReviewRunner {
           pullRequestId: pr.id,
         });
         if (r.action === 'revise') await this.startRevision(pr.org_id, r.sessionId);
+        if (r.action !== 'none') await this.recordEvent(pr.org_id, pr.id, r);
       } catch (err) {
         this.deps.logger.error(
           { err, org_id: pr.org_id, pull_request_id: pr.id },
           'checking a pull request for review comments failed',
         );
       }
+    }
+  }
+
+  /** pr_merged / pr_closed_unmerged once per pull request; pr_revision_requested per revision. */
+  private async recordEvent(
+    orgId: string,
+    pullRequestId: string,
+    r: Awaited<ReturnType<typeof checkPullRequest>>,
+  ): Promise<void> {
+    try {
+      const pr = await withTenant(this.deps.db, orgId, (trx) =>
+        trx
+          .selectFrom('conversations.pull_requests')
+          .select(['employee_id', 'host', 'revisions', 'created_at'])
+          .where('id', '=', pullRequestId)
+          .executeTakeFirst(),
+      );
+      if (!pr) return;
+      const base = { source: 'worker' as const, orgId, employeeId: pr.employee_id };
+      if (r.action === 'closed') {
+        await trackEvent(this.deps.db, {
+          ...base,
+          name: r.state === 'merged' ? 'pr_merged' : 'pr_closed_unmerged',
+          dedupeKey: `pr_closed:${pullRequestId}`,
+          properties: {
+            host: pr.host,
+            revisions: pr.revisions,
+            hours_open: Math.round((Date.now() - pr.created_at.getTime()) / 36e5),
+          },
+        });
+      } else if (r.action === 'revise') {
+        await trackEvent(this.deps.db, {
+          ...base,
+          name: 'pr_revision_requested',
+          dedupeKey: `pr_revision_requested:${r.sessionId}`,
+          properties: { host: pr.host, comments: r.comments, revision: pr.revisions },
+        });
+      }
+    } catch (err) {
+      this.deps.logger.warn(
+        { err, org_id: orgId, pull_request_id: pullRequestId },
+        'could not record a pull request event',
+      );
     }
   }
 

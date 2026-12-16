@@ -12,6 +12,8 @@
  *   pnpm beta resume <org domain|all>
  *   pnpm beta limit <org domain> <tokens|none>     monthly model token limit
  *
+ *   pnpm beta events [days]                        product funnel: events and organizations
+ *
  * Approving doesn't email anyone: tell them yourself that they can sign in.
  */
 import { baseEnvSchema, databaseEnvSchema, loadConfig } from '@aiw/config';
@@ -124,6 +126,33 @@ async function main(): Promise<number> {
           ? `Revoked ${target}. Organizations already created keep working.`
           : `${target} had no access.`,
       );
+      return 0;
+    }
+
+    if (command === 'events') {
+      const days = Number(target || '30');
+      if (!Number.isInteger(days) || days < 1 || days > 366) {
+        out('Use: pnpm beta events [days]  (1–366, default 30)');
+        return 2;
+      }
+      const r = await sql<{ name: string; events: string; orgs: string; last: Date }>`
+        select name, count(*) as events, count(distinct org_id) as orgs, max(occurred_at) as last
+        from platform.product_events
+        where occurred_at > now() - make_interval(days => ${days})
+        group by name
+        order by count(*) desc
+      `.execute(db);
+      const pending = await sql<{ n: string }>`
+        select count(*) as n from platform.product_events where forwarded_at is null
+      `.execute(db);
+      out(`Product events, last ${days} days (events · organizations · latest):`);
+      if (r.rows.length === 0) out('  none yet');
+      for (const row of r.rows) {
+        out(
+          `  ${row.name.padEnd(28)} ${row.events.padStart(7)} · ${row.orgs.padStart(4)} · ${row.last.toISOString().slice(0, 16).replace('T', ' ')}`,
+        );
+      }
+      out(`Not yet sent to Google Analytics: ${pending.rows[0]?.n ?? '0'}`);
       return 0;
     }
 

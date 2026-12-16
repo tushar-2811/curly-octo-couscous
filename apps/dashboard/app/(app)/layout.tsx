@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
+import { AnalyticsIdentity } from '@/components/analytics/analytics';
 import { AppShell } from '@/components/app-shell';
 import { RetryButton } from '@/components/retry-button';
 import { ErrorState } from '@/components/ui/states';
@@ -35,6 +36,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       user={{ name: me.member.display_name, email: me.user.email }}
       canAudit={me.member.role === 'admin' || me.member.role === 'security_admin'}
     >
+      <AnalyticsIdentity memberId={me.member.id} orgId={me.organization.id} role={me.member.role} />
       {children}
     </AppShell>
   );

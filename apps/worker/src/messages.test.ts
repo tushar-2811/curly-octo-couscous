@@ -115,6 +115,20 @@ describe.skipIf(!url)('message processing in the worker', () => {
     });
     const again = await activities.processInboundMessage({ orgId: ctx.orgId, messageId: m.id });
     expect(again).toMatchObject({ action: 'reply', replies: 1, alreadyDecided: true });
+
+    // One product event for the message, however often it runs, with no content in it.
+    const events = await db
+      .selectFrom('platform.product_events')
+      .select(['name', 'employee_id', 'properties'])
+      .where('dedupe_key', '=', `message_handled:${m.id}`)
+      .execute();
+    expect(events).toEqual([
+      {
+        name: 'message_handled',
+        employee_id: nova.id,
+        properties: { channel: 'simulated', action: 'reply', replies: 1, work_queued: 0 },
+      },
+    ]);
   });
 
   it('asks Temporal to retry when the model is down, and not when the message is missing', async () => {

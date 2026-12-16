@@ -21,6 +21,18 @@ export const workerEnvSchema = baseEnvSchema
     MESSAGE_SWEEP_SECONDS: z.coerce.number().int().min(10).max(3600).default(120),
     /** A conversation quiet this long gets its facts extracted. */
     FACT_QUIET_MINUTES: z.coerce.number().int().min(1).max(1440).default(10),
+    /**
+     * Google Analytics 4: product events are forwarded with the Measurement Protocol when
+     * both are set (GA → Admin → Data streams → Measurement Protocol API secrets).
+     */
+    GA_MEASUREMENT_ID: z
+      .string()
+      .trim()
+      .regex(/^G-[A-Z0-9]{4,20}$/, 'Use the measurement id, e.g. G-ABC123XYZ')
+      .optional(),
+    GA_API_SECRET: z.string().trim().min(10).optional(),
+    /** How often stored product events are sent to Google Analytics. */
+    ANALYTICS_FORWARD_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
   });
 
 export type WorkerConfig = z.infer<typeof workerEnvSchema>;

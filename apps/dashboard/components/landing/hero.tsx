@@ -47,7 +47,10 @@ export function Hero({ signedIn }: { signedIn: boolean }) {
   useTicker(!paused && !reduced, STEP_MS, () => setCurrent((c) => (c + 1) % STEPS.length));
 
   return (
-    <section className="bg-hairline-grid relative border-b border-gray-300 pt-28 pb-20 sm:pt-36">
+    <section
+      data-track-view="hero"
+      className="bg-hairline-grid relative border-b border-gray-300 pt-28 pb-20 sm:pt-36"
+    >
       <div className="mx-auto max-w-5xl px-4 text-center sm:px-6">
         <div className="animate-rise mb-8 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-gray-300 bg-[#fafafa] px-3.5 py-1.5">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
@@ -84,6 +87,9 @@ export function Hero({ signedIn }: { signedIn: boolean }) {
         >
           <Link
             href={signedIn ? '/employees' : '#waitlist'}
+            data-track="cta_click"
+            data-track-location="hero"
+            data-track-label={signedIn ? 'open_employees' : 'request_access'}
             className="group inline-flex items-center gap-2 rounded-full bg-black px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-gray-600"
           >
             {signedIn ? 'Go to your AI employees' : 'Request beta access'}
@@ -94,6 +100,9 @@ export function Hero({ signedIn }: { signedIn: boolean }) {
           </Link>
           <a
             href="#how-it-works"
+            data-track="cta_click"
+            data-track-location="hero"
+            data-track-label="watch_nova"
             className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-6 py-3 text-sm font-semibold transition-colors hover:border-gray-600 hover:bg-[#fafafa]"
           >
             Watch Nova work

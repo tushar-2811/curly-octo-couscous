@@ -1,4 +1,5 @@
 import type { Database, Kysely } from '@aiw/db';
+import { pseudonym, trackEvent } from '@aiw/platform';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AuthDeps } from '../auth';
@@ -83,6 +84,22 @@ export function registerBetaRoutes(app: FastifyInstance, deps: AuthDeps): void {
         },
         'beta access requested',
       );
+      try {
+        await trackEvent(deps.db, {
+          name: 'waitlist_joined',
+          source: 'web',
+          // Once per person, however often they send the form.
+          dedupeKey: `waitlist_joined:${pseudonym(email)}`,
+          properties: {
+            team_size: values.team_size,
+            source: values.source ?? 'direct',
+            has_use_case: Boolean(values.use_case),
+          },
+        });
+      } catch (err) {
+        // Analytics never costs someone their place on the list.
+        request.log.warn({ err, waitlist_id: row.id }, 'could not record the waitlist event');
+      }
       return reply.status(202).send({ status: row.status });
     },
   );

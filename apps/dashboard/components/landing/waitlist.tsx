@@ -1,12 +1,14 @@
 'use client';
 
 import { CheckCircle2 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { useRef, useState, type FormEvent } from 'react';
 import { FormAlert } from '@/components/form-alert';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { SelectField } from '@/components/ui/select-field';
 import { TextareaField } from '@/components/ui/textarea-field';
+import { track } from '@/lib/analytics';
 import { clientFetch } from '@/lib/client-api';
 import { useFormErrors } from '@/lib/use-form-errors';
 
@@ -29,6 +31,7 @@ function source(): string | undefined {
 /** The private beta waitlist form. */
 export function Waitlist() {
   const [sending, setSending] = useState(false);
+  const started = useRef(false);
   const [done, setDone] = useState<string | null>(null);
   const errors = useFormErrors();
 
@@ -54,6 +57,7 @@ export function Waitlist() {
           source: source(),
           website: value('website'),
         },
+        analytics: { team_size: value('team_size'), source: source() ?? 'direct' },
       });
       setDone(value('email') ?? '');
     } catch (err) {
@@ -64,7 +68,11 @@ export function Waitlist() {
   }
 
   return (
-    <section id="waitlist" className="scroll-mt-20 border-b border-gray-300 bg-[#fafafa] py-24">
+    <section
+      id="waitlist"
+      data-track-view="waitlist"
+      className="scroll-mt-20 border-b border-gray-300 bg-[#fafafa] py-24"
+    >
       <div className="mx-auto grid max-w-5xl gap-10 px-4 sm:px-6 lg:grid-cols-[1fr_1.2fr]">
         <div>
           <p className="text-xs font-semibold tracking-widest text-gray-600 uppercase">
@@ -95,7 +103,15 @@ export function Waitlist() {
               </div>
             </div>
           ) : (
-            <form onSubmit={submit} noValidate className="grid gap-4 sm:grid-cols-2">
+            <form
+              onSubmit={submit}
+              onFocus={() => {
+                if (!started.current) track('waitlist_start');
+                started.current = true;
+              }}
+              noValidate
+              className="grid gap-4 sm:grid-cols-2"
+            >
               {errors.alert && (
                 <div className="sm:col-span-2">
                   <FormAlert
@@ -164,6 +180,17 @@ export function Waitlist() {
                 <Button type="submit" loading={sending} className="w-full sm:w-auto">
                   {sending ? 'Sending…' : 'Request beta access'}
                 </Button>
+                <p className="mt-3 text-xs text-gray-600">
+                  By requesting access you agree to our{' '}
+                  <Link href="/terms" className="underline underline-offset-2 hover:text-black">
+                    Terms
+                  </Link>{' '}
+                  and{' '}
+                  <Link href="/privacy" className="underline underline-offset-2 hover:text-black">
+                    Privacy Policy
+                  </Link>
+                  .
+                </p>
               </div>
             </form>
           )}

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { TrackOnMount } from '@/components/analytics/analytics';
 import { redirect } from 'next/navigation';
 import { FormAlert } from '@/components/form-alert';
 import { RetryButton } from '@/components/retry-button';
@@ -80,6 +81,9 @@ export default async function SignInPage({
       <h1 className="text-xl font-semibold tracking-tight">Sign in</h1>
       <p className="mt-1 text-sm text-gray-600">Manage your organization’s AI employees.</p>
       <div className="mt-8 space-y-6">
+        {signInError && errorCode && (
+          <TrackOnMount event="login_failed" params={{ error_code: errorCode.slice(0, 40) }} />
+        )}
         {signInError && (
           <FormAlert
             title={signInError.title}
@@ -90,6 +94,8 @@ export default async function SignInPage({
         {methods.google ? (
           <a
             href={`/api/v1/auth/google/start?next=${encodeURIComponent(next)}`}
+            data-track="login_start"
+            data-track-method="google"
             className="flex h-9 w-full items-center justify-center rounded-md border border-black bg-black text-sm font-medium text-white hover:bg-gray-600"
           >
             Continue with Google
@@ -111,6 +117,17 @@ export default async function SignInPage({
           Ontenure is in private beta. New companies need an invite:{' '}
           <Link href="/#waitlist" className="underline underline-offset-2 hover:text-black">
             request access
+          </Link>
+          .
+        </p>
+        <p className="text-xs text-gray-600">
+          By signing in you agree to the{' '}
+          <Link href="/terms" className="underline underline-offset-2 hover:text-black">
+            Terms
+          </Link>{' '}
+          and{' '}
+          <Link href="/privacy" className="underline underline-offset-2 hover:text-black">
+            Privacy Policy
           </Link>
           .
         </p>

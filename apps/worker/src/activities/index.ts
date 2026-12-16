@@ -21,6 +21,7 @@ import {
   type WorkOutcome,
 } from '@aiw/engine';
 import type { Logger } from '@aiw/logger';
+import { trackEvent, type ProductEvent } from '@aiw/platform';
 import { ApplicationFailure } from '@temporalio/common';
 import { Context } from '@temporalio/activity';
 import { continueOnboarding } from '@aiw/workforce';
@@ -63,6 +64,65 @@ export function createActivities(deps: ActivityDeps) {
     if (!deps.db) throw new Error('Database is not configured for this worker');
     return deps.db;
   };
+  /** Product analytics; a failure is logged and never fails the activity. */
+  const record = async (event: Omit<ProductEvent, 'source'>) => {
+    if (!deps.db) return;
+    try {
+      await trackEvent(deps.db, { ...event, source: 'worker' });
+    } catch (err) {
+      deps.logger.warn({ err, event: event.name }, 'could not record a product event');
+    }
+  };
+  /** ticket_work_finished: how a piece of ticket work ended, once per session. */
+  const recordWorkOutcome = async (
+    input: { orgId: string; sessionId: string },
+    outcome: WorkOutcome,
+  ) => {
+    if (!deps.db) return;
+    try {
+      const session = await withTenant(deps.db, input.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select([
+            'employee_id',
+            'host',
+            'rounds',
+            'duration_ms',
+            'started_at',
+            'finished_at',
+            'continues',
+            'pull_request_id',
+          ])
+          .where('id', '=', input.sessionId)
+          .executeTakeFirst(),
+      );
+      if (!session) return;
+      const seconds =
+        session.started_at && session.finished_at
+          ? Math.round((session.finished_at.getTime() - session.started_at.getTime()) / 1000)
+          : null;
+      await record({
+        name: 'ticket_work_finished',
+        orgId: input.orgId,
+        employeeId: session.employee_id,
+        dedupeKey: `ticket_work_finished:${input.sessionId}`,
+        properties: {
+          status: outcome.status,
+          pr_opened: Boolean(outcome.prUrl),
+          kind: session.pull_request_id ? 'revision' : session.continues ? 'answered' : 'new',
+          host: session.host,
+          rounds: session.rounds,
+          seconds,
+        },
+      });
+    } catch (err) {
+      deps.logger.warn(
+        { err, session_id: input.sessionId },
+        'could not record ticket work outcome',
+      );
+    }
+  };
+
   return {
     async ping(message: string): Promise<string> {
       deps.logger.info({ message }, 'ping activity');
@@ -125,6 +185,20 @@ export function createActivities(deps: ActivityDeps) {
           input.orgId,
           input.messageId,
         );
+        if (!result.alreadyDecided && result.message.status !== 'failed') {
+          await record({
+            name: 'message_handled',
+            orgId: input.orgId,
+            employeeId: result.message.employee_id,
+            dedupeKey: `message_handled:${input.messageId}`,
+            properties: {
+              channel: result.message.source,
+              action: result.decision.action,
+              replies: result.replies.length,
+              work_queued: result.workIds.length,
+            },
+          });
+        }
         if (result.message.status === 'failed') {
           throw ApplicationFailure.retryable(
             result.message.last_error ?? 'Message processing failed',
@@ -185,7 +259,9 @@ export function createActivities(deps: ActivityDeps) {
         }
       }, 20_000);
       try {
-        return await runTicketWork(deps.work, input);
+        const outcome = await runTicketWork(deps.work, input);
+        await recordWorkOutcome(input, outcome);
+        return outcome;
       } finally {
         clearInterval(beat);
       }

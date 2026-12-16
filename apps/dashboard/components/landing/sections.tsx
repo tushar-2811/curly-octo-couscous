@@ -13,6 +13,7 @@ import {
   Palette,
 } from 'lucide-react';
 import Link from 'next/link';
+import { CookieSettingsLink } from '@/components/analytics/cookie-settings-link';
 import { LiveDot } from './header';
 import { BRAND, Logo } from './icons';
 import { Reveal } from './reveal';
@@ -52,7 +53,11 @@ const GUARDRAILS = [
 
 export function Guardrails() {
   return (
-    <section id="guardrails" className="scroll-mt-16 border-b border-gray-300 bg-[#fafafa] py-24">
+    <section
+      id="guardrails"
+      data-track-view="guardrails"
+      className="scroll-mt-16 border-b border-gray-300 bg-[#fafafa] py-24"
+    >
       <div className="mx-auto max-w-5xl px-4 sm:px-6">
         <Reveal className="mx-auto mb-14 max-w-2xl text-center">
           <span className="font-mono text-xs font-semibold tracking-widest text-gray-600 uppercase">
@@ -101,7 +106,11 @@ const NEXT_ROLES = [
 
 export function Roles({ signedIn }: { signedIn: boolean }) {
   return (
-    <section id="roles" className="scroll-mt-16 border-b border-gray-300 bg-white py-24">
+    <section
+      id="roles"
+      data-track-view="roles"
+      className="scroll-mt-16 border-b border-gray-300 bg-white py-24"
+    >
       <div className="mx-auto max-w-5xl px-4 sm:px-6">
         <Reveal className="mx-auto mb-14 max-w-2xl text-center">
           <span className="font-mono text-xs font-semibold tracking-widest text-gray-600 uppercase">
@@ -146,6 +155,9 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
               </div>
               <Link
                 href={signedIn ? '/employees' : '#waitlist'}
+                data-track="cta_click"
+                data-track-location="roles_frontend"
+                data-track-label={signedIn ? 'open_employees' : 'join_beta'}
                 className="group mt-8 inline-flex w-fit items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-gray-100"
               >
                 {signedIn ? 'Open your AI employees' : 'Join the beta'}
@@ -179,6 +191,9 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
                 </div>
                 <Link
                   href={signedIn ? '/employees' : '#waitlist'}
+                  data-track="cta_click"
+                  data-track-location="roles_backend"
+                  data-track-label={signedIn ? 'open_employees' : 'join_beta'}
                   className="group inline-flex w-fit items-center gap-1.5 text-sm font-semibold text-black"
                 >
                   {signedIn ? 'Open your AI employees' : 'Join the beta'}
@@ -216,7 +231,7 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
 
 export function ClosingCta({ signedIn }: { signedIn: boolean }) {
   return (
-    <section className="border-b border-gray-300 bg-[#fafafa] py-24">
+    <section data-track-view="closing" className="border-b border-gray-300 bg-[#fafafa] py-24">
       <div className="mx-auto max-w-5xl px-4 sm:px-6">
         <Reveal>
           <div className="bg-night-grid rounded-3xl border border-black bg-black p-10 text-center text-white sm:p-16">
@@ -230,6 +245,9 @@ export function ClosingCta({ signedIn }: { signedIn: boolean }) {
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               <Link
                 href={signedIn ? '/overview' : '/sign-in'}
+                data-track="cta_click"
+                data-track-location="closing"
+                data-track-label={signedIn ? 'open_dashboard' : 'get_started'}
                 className="group inline-flex items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-semibold text-black transition-colors hover:bg-gray-100"
               >
                 {signedIn ? 'Open dashboard' : 'Get started'}
@@ -240,6 +258,9 @@ export function ClosingCta({ signedIn }: { signedIn: boolean }) {
               </Link>
               <a
                 href="#how-it-works"
+                data-track="cta_click"
+                data-track-location="closing"
+                data-track-label="watch_nova"
                 className="inline-flex items-center gap-2 rounded-full border border-white/20 px-6 py-3 text-sm font-semibold text-white transition-colors hover:border-white/50"
               >
                 Watch Nova work
@@ -264,21 +285,28 @@ export function Footer() {
           aria-label="Footer"
           className="flex flex-wrap items-center gap-6 text-xs font-medium text-gray-600"
         >
-          <a href="#tools" className="hover:text-black">
+          <Link href="/#tools" className="hover:text-black">
             Your tools
-          </a>
-          <a href="#how-it-works" className="hover:text-black">
+          </Link>
+          <Link href="/#how-it-works" className="hover:text-black">
             How it works
-          </a>
-          <a href="#guardrails" className="hover:text-black">
+          </Link>
+          <Link href="/#guardrails" className="hover:text-black">
             Guardrails
-          </a>
-          <a href="#roles" className="hover:text-black">
+          </Link>
+          <Link href="/#roles" className="hover:text-black">
             Roles
-          </a>
+          </Link>
           <Link href="/sign-in" className="hover:text-black">
             Sign in
           </Link>
+          <Link href="/terms" className="hover:text-black">
+            Terms
+          </Link>
+          <Link href="/privacy" className="hover:text-black">
+            Privacy
+          </Link>
+          <CookieSettingsLink className="hover:text-black" label="Cookie settings" />
         </nav>
         <div className="text-xs text-gray-600">
           © {new Date().getFullYear()} {BRAND}

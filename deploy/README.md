@@ -143,3 +143,30 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs -f --sin
 
 Logs are JSON, one line per event, with `request_id`, `org_id` and `member_id`. Each
 container keeps 100 MB of logs.
+
+## 9. Analytics (Google Analytics 4)
+
+Optional: without it, product events are still stored (`pnpm beta events`). The full event
+list is in [docs/analytics.md](../docs/analytics.md).
+
+1. In [Google Analytics](https://analytics.google.com), create a property for ontenure.com and
+   a **Web** data stream for `https://ontenure.com`. Copy its measurement id (`G-…`).
+2. In the data stream: **Measurement Protocol API secrets → Create**. Copy the secret.
+3. Put both in `deploy/.env` (`GA_MEASUREMENT_ID`, `GA_API_SECRET`). Then rebuild the dashboard,
+   because the id is built in, and restart the worker:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build dashboard worker
+   ```
+
+4. In GA → Admin, to match the Privacy Policy:
+   - **Data collection**: Google signals **off**.
+   - **Data retention**: event data **14 months**.
+5. Mark these as **key events**: `generate_lead`, `sign_up`, `employee_hired`, `tool_connected`,
+   `ticket_work_finished`, `pr_merged`.
+6. Register **custom dimensions** (Admin → Custom definitions), event-scoped unless noted:
+   `location`, `label`, `section`, `action`, `error_code`, `tool`, `role_key`, `status`,
+   `channel`, `event_source`, `org_id`, `employee_id`, and user-scoped `org_id` and `member_role`.
+
+Check it: open the site, allow analytics in the banner, and watch GA → Reports → Realtime. The
+worker logs `product events forwarded to Google Analytics` every minute while events flow.

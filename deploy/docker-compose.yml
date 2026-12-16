@@ -117,6 +117,8 @@ services:
       dockerfile: apps/dashboard/Dockerfile
       args:
         API_URL: http://web:4000
+        # Google Analytics in the browser (empty: off). Fixed at build time.
+        NEXT_PUBLIC_GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-}
     image: ontenure/dashboard:latest
     restart: unless-stopped
     depends_on:

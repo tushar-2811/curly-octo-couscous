@@ -39,7 +39,11 @@ const RIGHT = [
 
 export function Tools() {
   return (
-    <section id="tools" className="scroll-mt-16 border-b border-gray-300 bg-[#fafafa] py-24">
+    <section
+      id="tools"
+      data-track-view="tools"
+      className="scroll-mt-16 border-b border-gray-300 bg-[#fafafa] py-24"
+    >
       <div className="mx-auto max-w-5xl px-4 sm:px-6">
         <Reveal className="mx-auto mb-14 max-w-2xl text-center">
           <span className="font-mono text-xs font-semibold tracking-widest text-gray-600 uppercase">

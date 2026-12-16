@@ -2,6 +2,7 @@
 
 import { ArrowRight, Menu, X } from 'lucide-react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { BRAND, Logo } from './icons';
 
@@ -15,6 +16,8 @@ const SECTIONS = [
 /** Fixed top bar: brand, section links that follow the scroll, and the way in. */
 export function LandingHeader({ signedIn }: { signedIn: boolean }) {
   const [open, setOpen] = useState(false);
+  // Section links point at the landing page from other pages (the legal pages).
+  const base = usePathname() === '/' ? '' : '/';
   const [active, setActive] = useState('');
   const [scrolled, setScrolled] = useState(false);
 
@@ -49,7 +52,7 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
           </Link>
           <span className="hidden h-4 w-px bg-gray-300 sm:block" />
           <a
-            href="#how-it-works"
+            href={`${base}#how-it-works`}
             className="hidden items-center gap-2 rounded-md border border-gray-300 bg-[#fafafa] px-2.5 py-1 hover:border-gray-600 sm:inline-flex"
           >
             <LiveDot />
@@ -64,7 +67,7 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
           {SECTIONS.map((s) => (
             <a
               key={s.id}
-              href={`#${s.id}`}
+              href={`${base}#${s.id}`}
               aria-current={active === s.id ? 'true' : undefined}
               className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
                 active === s.id
@@ -88,6 +91,9 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
           )}
           <Link
             href={primary.href}
+            data-track="cta_click"
+            data-track-location="header"
+            data-track-label={signedIn ? 'open_dashboard' : 'join_beta'}
             className="inline-flex items-center gap-1.5 rounded-lg bg-black px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-gray-600 sm:px-4 sm:text-sm"
           >
             {primary.label}
@@ -110,7 +116,7 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
           {SECTIONS.map((s) => (
             <a
               key={s.id}
-              href={`#${s.id}`}
+              href={`${base}#${s.id}`}
               onClick={() => setOpen(false)}
               className="block rounded-lg px-3 py-2 text-sm font-medium text-gray-600 hover:bg-[#fafafa] hover:text-black"
             >

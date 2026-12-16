@@ -31,6 +31,7 @@ import { NativeConnection, Runtime, Worker } from '@temporalio/worker';
 import { createActivities } from './activities';
 import { loadWorkerConfig } from './config';
 import { ActivityLoggingInterceptor, createTemporalLogger } from './logging';
+import { forwardProductEvents } from './analytics';
 import { sweepConversations, sweepMessages } from './sweep';
 
 const config = loadWorkerConfig();
@@ -321,6 +322,35 @@ const sweep = async () => {
 };
 const sweepTimer = setInterval(() => void sweep(), config.MESSAGE_SWEEP_SECONDS * 1000);
 
+// Product events go to Google Analytics when it is set up; they are stored either way.
+const ga =
+  config.GA_MEASUREMENT_ID && config.GA_API_SECRET
+    ? { measurementId: config.GA_MEASUREMENT_ID, apiSecret: config.GA_API_SECRET }
+    : null;
+let forwarding = false;
+const forwardEvents = async () => {
+  if (!ga || forwarding) return;
+  forwarding = true;
+  try {
+    await forwardProductEvents({ db, ga, logger });
+  } catch (err) {
+    logger.error({ err }, 'forwarding product events failed');
+  } finally {
+    forwarding = false;
+  }
+};
+const analyticsTimer = ga
+  ? setInterval(() => void forwardEvents(), config.ANALYTICS_FORWARD_SECONDS * 1000)
+  : undefined;
+if (ga) {
+  logger.info(
+    { every_s: config.ANALYTICS_FORWARD_SECONDS },
+    'product events go to Google Analytics',
+  );
+} else {
+  logger.info('Google Analytics is not set up: product events are stored only');
+}
+
 const googleIntake =
   chatSettings && broker && google
     ? new GoogleRunner({
@@ -374,6 +404,7 @@ reviewWatcher?.start();
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     clearInterval(sweepTimer);
+    clearInterval(analyticsTimer);
     void googleIntake?.stop();
     void ticketIntake?.stop();
     void reviewWatcher?.stop();
@@ -394,6 +425,7 @@ try {
   process.exitCode = 1;
 } finally {
   clearInterval(sweepTimer);
+  clearInterval(analyticsTimer);
   await clientConnection.close();
   await connection.close();
   await db.destroy();

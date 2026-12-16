@@ -9,7 +9,9 @@ WORKDIR /app
 
 FROM base AS build
 ARG API_URL=http://web:4000
-ENV API_URL=${API_URL} NEXT_TELEMETRY_DISABLED=1
+# Google Analytics 4 measurement id for the browser (G-…); empty leaves analytics off.
+ARG NEXT_PUBLIC_GA_MEASUREMENT_ID=
+ENV API_URL=${API_URL} NEXT_PUBLIC_GA_MEASUREMENT_ID=${NEXT_PUBLIC_GA_MEASUREMENT_ID} NEXT_TELEMETRY_DISABLED=1
 COPY . .
 RUN pnpm install --frozen-lockfile --ignore-scripts --filter @aiw/dashboard... \
  && pnpm --filter @aiw/dashboard build

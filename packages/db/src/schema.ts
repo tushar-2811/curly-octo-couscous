@@ -723,6 +723,21 @@ export interface BetaAccessTable {
   created_at: Generated<Date>;
 }
 
+/** A product analytics event (see packages/platform/src/events.ts). */
+export interface ProductEventsTable {
+  id: Generated<string>;
+  name: string;
+  occurred_at: Generated<Date>;
+  source: 'web' | 'worker';
+  org_id: string | null;
+  member_id: string | null;
+  employee_id: string | null;
+  properties: Json<Record<string, string | number | boolean>>;
+  dedupe_key: string | null;
+  forwarded_at: Date | null;
+  forward_attempts: Generated<number>;
+}
+
 export type PullRequestState = 'open' | 'merged' | 'closed';
 export type PullRequestRow = Selectable<PullRequestsTable>;
 
@@ -770,6 +785,7 @@ export interface Database {
   'platform.audit_logs': AuditLogsTable;
   'platform.beta_waitlist': BetaWaitlistTable;
   'platform.beta_access': BetaAccessTable;
+  'platform.product_events': ProductEventsTable;
   'platform.outbox_events': OutboxEventsTable;
 }
 
