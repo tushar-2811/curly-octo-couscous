@@ -4,7 +4,7 @@ export type Allowance =
   | { allowed: true; used: number; limit: number | null }
   | {
       allowed: false;
-      reason: 'paused' | 'limit_reached' | 'employee_suspended';
+      reason: 'paused' | 'limit_reached';
       used: number;
       limit: number | null;
       /** One plain sentence for logs, the inbox and the person who asked. */
@@ -31,11 +31,10 @@ export async function tokensUsedThisMonth(trx: Tx, orgId: string): Promise<numbe
 
 /**
  * May the organization's AI employees start new work (a model call, a coding run)? No when
- * its AI work is paused, or this month's token limit is used up; and, given an employee, when
- * that employee is suspended or terminated. Checked before work starts, so a run already
- * going finishes; the limit can be passed by at most that run.
+ * its AI work is paused, or this month's token limit is used up. Checked before work
+ * starts, so a run already going finishes; the limit can be passed by at most that run.
  */
-export async function aiAllowance(trx: Tx, orgId: string, employeeId?: string): Promise<Allowance> {
+export async function aiAllowance(trx: Tx, orgId: string): Promise<Allowance> {
   const org = await trx
     .selectFrom('workforce.organizations')
     .select(['ai_paused_at', 'ai_paused_reason', 'monthly_token_limit'])
@@ -60,31 +59,6 @@ export async function aiAllowance(trx: Tx, orgId: string, employeeId?: string): 
       limit,
       explanation: `This month's AI usage limit is reached (${used.toLocaleString('en-US')} of ${limit.toLocaleString('en-US')} tokens)`,
     };
-  }
-  if (employeeId) {
-    const employee = await trx
-      .selectFrom('workforce.members')
-      .select(['display_name', 'status', 'suspension_reason'])
-      .where('id', '=', employeeId)
-      .executeTakeFirst();
-    if (employee && (employee.status === 'suspended' || employee.status === 'terminated')) {
-      const why =
-        employee.status === 'terminated'
-          ? 'was terminated'
-          : employee.suspension_reason === 'manual'
-            ? 'is suspended by an admin'
-            : employee.suspension_reason === 'token_invalid' ||
-                employee.suspension_reason === 'identity_revoked'
-              ? 'is suspended until its Google account is linked again'
-              : `is suspended (${(employee.suspension_reason ?? 'unknown').replaceAll('_', ' ')})`;
-      return {
-        allowed: false,
-        reason: 'employee_suspended',
-        used,
-        limit,
-        explanation: `${employee.display_name} ${why}`,
-      };
-    }
   }
   return { allowed: true, used, limit };
 }

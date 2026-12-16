@@ -185,10 +185,6 @@ describe.skipIf(!url)('processing messages', () => {
       monthly_token_limit?: number | null;
     }) =>
       db.updateTable('workforce.organizations').set(values).where('id', '=', ctx.orgId).execute();
-    const setNova = (values: {
-      status: Member['status'];
-      suspension_reason: Member['suspension_reason'];
-    }) => db.updateTable('workforce.members').set(values).where('id', '=', nova.id).execute();
     const before = llm.requests.length;
     try {
       await setOrg({ ai_paused_at: new Date(), ai_paused_reason: 'beta check' });
@@ -208,19 +204,8 @@ describe.skipIf(!url)('processing messages', () => {
         /This month's AI usage limit is reached \(\d[\d,]* of 0 tokens\)/,
       );
       expect(llm.requests.length).toBe(before);
-
-      // A suspended employee takes on no work either, and says why.
-      await setOrg({ monthly_token_limit: 50_000_000 });
-      await setNova({ status: 'suspended', suspension_reason: 'manual' });
-      const held = await receive({ mentions: [`nova@${domain}`] });
-      const h = await processMessage({ db, llm, logger: silent }, ctx.orgId, held.message.id);
-      expect(h.decision.action).toBe('remember');
-      expect(h.decision.reasons[0]).toContain('Nova is suspended by an admin');
-      expect(h.replies).toHaveLength(0);
-      expect(llm.requests.length).toBe(before);
     } finally {
       await setOrg({ ai_paused_at: null, ai_paused_reason: null, monthly_token_limit: 50_000_000 });
-      await setNova({ status: nova.status, suspension_reason: null });
     }
   });
 

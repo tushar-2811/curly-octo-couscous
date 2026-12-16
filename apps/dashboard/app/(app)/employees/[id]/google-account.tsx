@@ -277,13 +277,6 @@ function Linked({
         )}
       </div>
 
-      {identity.connection_status === 'reauth_required' && (
-        <FormAlert
-          title="Google stopped accepting this account"
-          detail={`Its password changed, access was removed, or the account was suspended. ${employee.display_name} ${employee.status === 'suspended' ? 'is suspended' : 'can’t read or send anything'} until it is linked again: disconnect it, then link it again.`}
-        />
-      )}
-
       {chat?.configured && (
         <ChatLine chat={chat} granted={identity.granted_scopes.includes(CHAT_READ)} />
       )}
@@ -324,9 +317,7 @@ function Linked({
               <span className="font-semibold text-red-600">Disconnect {identity.email}?</span>{' '}
               {employee.status === 'active'
                 ? 'The employee is suspended and its work pauses until an account is linked again.'
-                : employee.status === 'suspended' && employee.suspension_reason !== 'manual'
-                  ? 'Then link the account again to bring the employee back.'
-                  : 'Onboarding goes back to waiting for a Google account.'}{' '}
+                : 'Onboarding goes back to waiting for a Google account.'}{' '}
               We revoke our access at Google. The Google account itself, and the employee’s profile
               and history, are not deleted.
             </span>

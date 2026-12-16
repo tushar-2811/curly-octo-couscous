@@ -629,10 +629,7 @@ stored in it yet.
 AI employee states (`workforce/src/lifecycle.ts`): `draft` → `external_identity_pending` →
 `identity_connected` → `integrations_pending` → `permissions_configured` →
 `environment_ready` → `active`, with `onboarding_failed`, `suspended` and `terminated`.
-Once its required tools are connected, onboarding walks the employee on to `active`. A
-suspended or terminated employee takes on no work (`aiAllowance` with the employee). When
-Google refuses its token, the employee is suspended (`token_invalid`); disconnecting and
-linking the account again brings it back. Every change goes through `transition`, which refuses moves the diagram does not allow and
+Every change goes through `transition`, which refuses moves the diagram does not allow and
 writes an audit entry.
 
 ### 19.2 Platform tools reach the right workflow

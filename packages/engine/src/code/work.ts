@@ -147,7 +147,7 @@ export async function claimWorkSlot(
       .where('id', '=', input.sessionId)
       .executeTakeFirst();
     if (!session || session.status !== 'queued') return 'go';
-    if (!(await aiAllowance(trx, input.orgId, session.employee_id)).allowed) return 'go';
+    if (!(await aiAllowance(trx, input.orgId)).allowed) return 'go';
     const profile = await trx
       .selectFrom('workforce.ai_profiles')
       .select('max_concurrency')
@@ -598,11 +598,10 @@ export async function runTicketWork(
       notify: false,
     };
   }
-  // Guardrail: paused, this month's token limit used up, or the employee suspended. Not
-  // started; the request says why.
+  // Guardrail: paused, or this month's token limit used up. Not started; the request says why.
   if (session.status === 'queued') {
     const allowance = await withTenant(deps.db, input.orgId, (trx) =>
-      aiAllowance(trx, input.orgId, session.employee_id),
+      aiAllowance(trx, input.orgId),
     );
     if (!allowance.allowed) {
       log.warn(

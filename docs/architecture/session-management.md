@@ -149,7 +149,7 @@ conditional update.
 | Docker stops during a run                              | `failed`: "the machine I run code on (Docker on the worker) stopped running"                   |
 | The agent asks a question                              | `waiting`. The checkout and containers are deleted. The answer starts a new run                |
 | The pull request is merged or closed during a revision | Nothing is pushed; the pull request is told                                                    |
-| The employee is suspended or terminated                | Running work finishes; queued work is not started                                              |
+| The employee is suspended or terminated                | Running work is not interrupted                                                                |
 | Model or Codex version changes                         | No effect: no thread is kept between runs                                                      |
 
 ---

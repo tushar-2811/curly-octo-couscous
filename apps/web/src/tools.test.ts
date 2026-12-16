@@ -288,7 +288,7 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     expect(res.statusCode).toBe(201);
     expect(res.json().tool).toMatchObject({ kind: 'git_host', account_name: 'Nova (Bitbucket)' });
     const d = await detail();
-    expect(d.employee.status).toBe('active');
+    expect(d.employee.status).toBe('permissions_configured');
     expect(d.onboarding.checks.find((c: { key: string }) => c.key === 'git_host')).toMatchObject({
       label: 'Bitbucket or GitHub',
       status: 'passed',
@@ -307,7 +307,7 @@ describe.skipIf(!url)('tools API (integrations during onboarding)', () => {
     );
     const system = { orgId, actorMemberId: null, requestId: null };
     expect(await withTenant(db, orgId, (trx) => continueOnboarding(trx, system, employeeId))).toBe(
-      'active',
+      'permissions_configured',
     );
   });
 

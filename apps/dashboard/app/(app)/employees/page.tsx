@@ -1,7 +1,6 @@
 import { Bot, Plus } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AccountAlerts } from '@/components/employees/account-alerts';
 import { FormAlert } from '@/components/form-alert';
 import { LoadError } from '@/components/load-error';
 import { PageHeader } from '@/components/page-header';
@@ -74,9 +73,6 @@ export default async function EmployeesPage({
     <>
       {header}
       {linkAlert}
-      <div className="mb-6 empty:hidden">
-        <AccountAlerts employees={employees} isAdmin={isAdmin} />
-      </div>
       {visible.length === 0 ? (
         <EmptyState
           icon={Bot}

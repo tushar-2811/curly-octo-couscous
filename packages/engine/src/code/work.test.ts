@@ -1660,38 +1660,4 @@ describe.skipIf(!url)('ticket work', () => {
         .execute();
     }
   });
-
-  it('starts no work for a suspended employee, and says why', async () => {
-    containers = new FakeContainers();
-    agent = new FakeAgent();
-    tracker = new FakeTracker();
-    host = new FakeHost();
-    const { sessionId } = await queue('@Nova please fix PF-1');
-    const setStatus = (status: Member['status'], reason: Member['suspension_reason']) =>
-      db
-        .updateTable('workforce.members')
-        .set({ status, suspension_reason: reason })
-        .where('id', '=', nova.id)
-        .execute();
-    await setStatus('suspended', 'token_invalid');
-    try {
-      expect(await claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId })).toBe('go');
-      const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
-      expect(out).toMatchObject({ status: 'failed', prUrl: null });
-      expect(containers.runs).toHaveLength(0);
-      const row = await withTenant(db, ctx.orgId, (trx) =>
-        trx
-          .selectFrom('conversations.code_sessions')
-          .select(['status', 'error'])
-          .where('id', '=', sessionId)
-          .executeTakeFirstOrThrow(),
-      );
-      expect(row).toEqual({
-        status: 'failed',
-        error: 'Nova is suspended until its Google account is linked again',
-      });
-    } finally {
-      await setStatus(nova.status, null);
-    }
-  });
 });

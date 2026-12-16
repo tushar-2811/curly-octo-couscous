@@ -218,43 +218,4 @@ describe.skipIf(!url)('linking Google accounts', () => {
     );
     await expect(request(draft.id)).rejects.toMatchObject({ code: 'invalid_state' });
   });
-
-  it('frees an employee suspended for its Google account to be linked again; a manual suspension stays', async () => {
-    const setup = async (email: string, sub: string) => {
-      const bot = await hire(email);
-      const req = await inOrg(async (trx) => consumeLinkRequest(trx, await request(bot.id)));
-      const saved = await inOrg((trx) =>
-        saveLinkedIdentity(trx, ctx, req, google({ email, sub }), null),
-      );
-      return { bot, identityId: saved.id };
-    };
-    const suspend = (id: string, reason: 'token_invalid' | 'manual') =>
-      inOrg((trx) =>
-        trx
-          .updateTable('workforce.members')
-          .set({ status: 'suspended', suspension_reason: reason })
-          .where('id', '=', id)
-          .execute(),
-      );
-
-    const lost = await setup(`lost@${domain}`, `sub-${run}-lost`);
-    await suspend(lost.bot.id, 'token_invalid');
-    await inOrg((trx) =>
-      disconnectIdentity(trx, ctx, admin, lost.bot.id, lost.identityId, 'manual'),
-    );
-    expect(await inOrg((trx) => getEmployee(trx, lost.bot.id))).toMatchObject({
-      status: 'external_identity_pending',
-      suspension_reason: null,
-    });
-
-    const held = await setup(`held@${domain}`, `sub-${run}-held`);
-    await suspend(held.bot.id, 'manual');
-    await inOrg((trx) =>
-      disconnectIdentity(trx, ctx, admin, held.bot.id, held.identityId, 'manual'),
-    );
-    expect(await inOrg((trx) => getEmployee(trx, held.bot.id))).toMatchObject({
-      status: 'suspended',
-      suspension_reason: 'manual',
-    });
-  });
 });

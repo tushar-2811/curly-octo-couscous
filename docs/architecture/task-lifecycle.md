@@ -253,7 +253,7 @@ A priority order and a queue position message are planned, not built yet.
 | Two tasks in the same repository                        | Separate branches. Conflicts are left to the pull request review                               |
 | Asked again about a ticket with an open pull request    | The new run builds on that pull request's branch                                               |
 | Asked again after the pull request was merged or closed | A follow-up on a branch of its own                                                             |
-| Employee suspended                                      | Admin action, or Google refusing its token. New work is not started; running work finishes     |
+| Employee suspended                                      | Admin action (`POST /v1/employees/:id/suspend`). Running work is not interrupted               |
 | Organization paused or token limit reached              | New work is refused before it starts. A run already going finishes                             |
 
 Task dependencies and rebasing onto the target branch are planned, not built yet.
