@@ -12,7 +12,8 @@ Cloudflare (DNS, TLS, tunnel)
 
 ## What you need
 
-- A server: Ubuntu 24.04, 4 vCPU, 16 GB RAM, 160 GB disk (e.g. Hetzner CCX23 or CPX41).
+- A server: Ubuntu 24.04, 4 vCPU, 16 GB RAM, 160 GB disk or more. The plan is a Hostinger
+  KVM 4 (4 vCPU, 16 GB RAM, 200 GB NVMe): choose plain Ubuntu 24.04 and add an SSH key.
   Each piece of ticket work runs containers with 2 CPUs and 4 GB, so this fits about two at
   a time.
 - `ontenure.com` on Cloudflare (nameservers moved to Cloudflare).
