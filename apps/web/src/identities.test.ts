@@ -31,7 +31,7 @@ class FakeGoogle implements GoogleOAuth {
     this.lastNonce = p.nonce;
     const u = new URL('https://accounts.google.test/auth');
     u.searchParams.set('state', p.state);
-    u.searchParams.set('login_hint', p.loginHint);
+    u.searchParams.set('login_hint', p.loginHint ?? '');
     u.searchParams.set('scope', p.scopes.join(' '));
     return u.toString();
   }

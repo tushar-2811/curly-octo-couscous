@@ -1,5 +1,7 @@
 'use client';
 
+import { track } from './analytics';
+
 type Level = 'error' | 'warn' | 'info';
 
 interface ClientEvent {
@@ -56,6 +58,7 @@ export function reportClientError(
   error: Error & { digest?: string },
   context?: Record<string, string | number | boolean>,
 ): void {
+  track('exception', { description: (error.name || 'Error').slice(0, 100), fatal: false });
   reportClientEvent({
     level: 'error',
     message: error.message || error.name || 'Unknown error',

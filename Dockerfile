@@ -22,10 +22,26 @@ COPY apps/egress/package.json apps/egress/
 COPY packages/config/package.json packages/config/
 COPY packages/logger/package.json packages/logger/
 COPY packages/db/package.json packages/db/
-RUN pnpm install --prod --frozen-lockfile --ignore-scripts \
+COPY packages/engine/package.json packages/engine/
+COPY packages/platform/package.json packages/platform/
+COPY packages/workforce/package.json packages/workforce/
+# A flat node_modules: the bundles include our packages (engine, workforce…), whose own npm
+# dependencies must resolve from apps/*/dist too.
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted \
       --filter @aiw/web... --filter @aiw/worker... --filter @aiw/egress...
 
+# Operations image (deploy/): the whole workspace with dev tools, for `pnpm db:migrate` and
+# `pnpm beta` on the server. Never serves traffic.
+FROM build AS tools
+ENV NODE_ENV=production LOG_FORMAT=json
+USER node
+
 FROM base AS runtime
+# The worker runs git (checkouts) and the Docker CLI (work containers, via the host's socket).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates openssh-client \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
 ENV NODE_ENV=production LOG_FORMAT=json ROLE=web
 COPY --from=prod-deps /app ./
 COPY --from=build /app/apps/web/dist apps/web/dist

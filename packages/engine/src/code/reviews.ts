@@ -128,7 +128,12 @@ export async function checkPullRequest(
     withTenant(deps.db, input.orgId, (trx) =>
       trx
         .updateTable('conversations.pull_requests')
-        .set({ ...values, checked_at: now, updated_at: now })
+        .set({
+          ...values,
+          ...(values.state ? { closed_at: now } : {}),
+          checked_at: now,
+          updated_at: now,
+        })
         .where('id', '=', pr.id)
         .execute(),
     );

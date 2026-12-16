@@ -9,3 +9,6 @@ docs
 coverage
 apps/worker/workflow-bundle.js
 **/.next-dev
+.claude
+marketing
+deploy/.env*

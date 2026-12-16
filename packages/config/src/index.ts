@@ -71,6 +71,19 @@ export const aiEnvSchema = z.object({
   /** Limits for each work container. */
   WORK_CPUS: z.coerce.number().min(0.5).max(16).default(2),
   WORK_MEMORY_MB: z.coerce.number().int().min(512).max(32768).default(4096),
+  /**
+   * The Docker network for installing dependencies (the only step with network). On a
+   * server, use one that can reach the internet but not this machine's services or the cloud
+   * metadata address (deploy/README.md sets up `aiw-work`).
+   */
+  WORK_NETWORK: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/, 'Use a Docker network name')
+    .refine((v) => v !== 'host' && v !== 'none' && !v.startsWith('container:'), {
+      message: 'Use a bridge network, not host, none or another container',
+    })
+    .default('bridge'),
   /** How often open pull requests are checked for review comments. */
   REVIEW_POLL_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
   /** How long reviewers must be quiet before their comments are addressed. */

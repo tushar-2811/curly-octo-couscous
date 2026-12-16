@@ -10,6 +10,7 @@ import { SecretBox, storeSecret, type ActorContext } from '@aiw/platform';
 import { addPerson, hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recordInbound } from '../messages';
+import { listTasks } from '../tasks';
 import type {
   RichText,
   Ticket,
@@ -28,7 +29,13 @@ import {
 import { LocalSandbox, type CheckoutRequest, type Sandbox } from './sandbox';
 import { checkPullRequest, type ReviewDeps } from './reviews';
 import type { CodeHostClient, NewPullRequest, PullRequestComment, PullRequestState } from './types';
-import { queueTicketWork, resumeTicketWork, runTicketWork, type WorkDeps } from './work';
+import {
+  claimWorkSlot,
+  queueTicketWork,
+  resumeTicketWork,
+  runTicketWork,
+  type WorkDeps,
+} from './work';
 
 const url = process.env.TEST_DATABASE_URL;
 const silent = createLogger({
@@ -321,7 +328,21 @@ describe.skipIf(!url)('ticket work', () => {
     ...over,
   });
 
-  async function queue(body: string, source: 'google_chat' | 'simulated' = 'google_chat') {
+  /** New work on PF-1 (fresh: earlier tests' pull requests for it are set aside). */
+  async function queue(
+    body: string,
+    source: 'google_chat' | 'simulated' = 'google_chat',
+    fresh = true,
+  ) {
+    if (fresh) {
+      await withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('conversations.pull_requests')
+          .set({ issue_key: null })
+          .where('issue_key', '=', 'PF-1')
+          .execute(),
+      );
+    }
     const { message } = await withTenant(db, ctx.orgId, (trx) =>
       recordInbound(trx, {
         orgId: ctx.orgId,
@@ -556,6 +577,39 @@ describe.skipIf(!url)('ticket work', () => {
     const again = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
     expect(again).toMatchObject({ status: 'done', notify: false });
     expect(host.opened).toHaveLength(1);
+  });
+
+  it('does not start work while the organization is paused', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    const { sessionId } = await queue('@Nova please fix PF-1');
+    const setPaused = (at: Date | null) =>
+      db
+        .updateTable('workforce.organizations')
+        .set({ ai_paused_at: at, ai_paused_reason: at ? 'beta check' : null })
+        .where('id', '=', ctx.orgId)
+        .execute();
+    await setPaused(new Date());
+    try {
+      const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
+      expect(out).toMatchObject({ status: 'failed', prUrl: null });
+      expect(containers.runs).toHaveLength(0);
+      const row = await withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select(['status', 'error'])
+          .where('id', '=', sessionId)
+          .executeTakeFirstOrThrow(),
+      );
+      expect(row).toEqual({
+        status: 'failed',
+        error: 'AI work is paused for this organization (beta check)',
+      });
+    } finally {
+      await setPaused(null);
+    }
   });
 
   it('does not require a check that already failed before the change', async () => {
@@ -1124,6 +1178,121 @@ describe.skipIf(!url)('ticket work', () => {
     expect(await check(2100)).toEqual({ action: 'none', why: 'not open' });
   });
 
+  it('builds on the open pull request when asked again, and follows up a merged one on a new branch', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    host.nextPr = '60';
+    const first = await queue('@Nova please do PF-1');
+    expect(
+      await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: first.sessionId }),
+    ).toMatchObject({
+      status: 'done',
+    });
+    const opened = sh(bare, 'rev-parse', 'refs/heads/feature/PF-1-nova');
+    const evidenceBefore = tracker.comments.length;
+
+    // More detail in the conversation: a revision of that pull request, not the work again.
+    const again = await queue('@Nova it should return 4, not 2', 'google_chat', false);
+    const revision = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.code_sessions as s')
+        .innerJoin('conversations.pull_requests as p', 'p.id', 's.pull_request_id')
+        .select(['p.number', 's.work_branch'])
+        .where('s.id', '=', again.sessionId)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(revision).toEqual({ number: '60', work_branch: 'feature/PF-1-nova' });
+    agent.turn = (dir) => {
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 4;\n');
+      return { summary: '- `widget` returns 4 now', done: true, files: ['widget.ts'] };
+    };
+    const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: again.sessionId });
+    expect(out).toMatchObject({
+      status: 'done',
+      prUrl: 'https://bitbucket.org/htds/web/pull-requests/60',
+      notify: true,
+    });
+    expect(agent.prompts.at(-1)).toContain('Mia Wong asked you for more changes');
+    expect(agent.prompts.at(-1)).toContain('build on it, never start over');
+    // On top of the first change, on the same pull request; no new pull request.
+    const head = sh(bare, 'rev-parse', 'refs/heads/feature/PF-1-nova');
+    expect(sh(bare, 'rev-parse', `${head}^`)).toBe(opened);
+    expect(sh(bare, 'log', '-1', '--format=%s', head)).toBe('PF-1: changes asked for by Mia Wong');
+    expect(host.opened).toHaveLength(1);
+    expect(host.replies.at(-1)).toContain(
+      `Mia Wong asked me for more changes, so I pushed ${head.slice(0, 7)}`,
+    );
+    // No second "ready for review" comment on the ticket (at most the revision's evidence);
+    // the conversation hears it's updated.
+    expect(tracker.comments.length - evidenceBefore).toBeLessThanOrEqual(1);
+    expect(
+      tracker.comments
+        .slice(evidenceBefore)
+        .map((c) => text(c.body))
+        .join(''),
+    ).not.toContain('pull request');
+    const update = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.outbound_messages')
+        .select(['kind', 'body'])
+        .where('in_reply_to', '=', again.message.id)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(update.kind).toBe('update');
+    expect(update.body).toContain('https://bitbucket.org/htds/web/pull-requests/60');
+    expect(update.body).toContain('`widget` returns 4 now');
+
+    // Merged: the next request is a follow-up on a branch of its own, and says so.
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .updateTable('conversations.pull_requests')
+        .set({ state: 'merged' })
+        .where('number', '=', '60')
+        .execute(),
+    );
+    host.nextPr = '61';
+    agent.turn = (dir) => {
+      writeFileSync(join(dir, 'widget.ts'), '/** The widget. */\nexport const widget = () => 4;\n');
+      return { summary: '- Documented `widget`', done: true, files: ['widget.ts'] };
+    };
+    const later = await queue('@Nova add a docstring to it too', 'google_chat', false);
+    const follow = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: later.sessionId });
+    expect(follow).toMatchObject({
+      status: 'done',
+      prUrl: 'https://bitbucket.org/htds/web/pull-requests/61',
+    });
+    expect(host.opened).toHaveLength(2);
+    expect(host.opened[1]!.source).toBe('feature/PF-1-nova-2');
+    expect(host.opened[1]!.description).toContain('Follow-up to #60, which was merged.');
+    expect(agent.prompts.at(-1)).toContain('(#60) was already merged');
+
+    // On the Tasks page: one ticket, in review on its newest pull request; the scorecard counts
+    // the merged one with its change after opening.
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .updateTable('conversations.pull_requests')
+        .set({ closed_at: new Date(Date.now() + 2 * 3_600_000) })
+        .where('number', '=', '60')
+        .execute(),
+    );
+    const { tasks, scorecard } = await withTenant(db, ctx.orgId, (trx) =>
+      listTasks(trx, { days: 7, employeeId: nova.id }),
+    );
+    const task = tasks.find((t) => t.issue_key === 'PF-1')!;
+    expect(task).toMatchObject({
+      state: 'in_review',
+      pull_requests: 2,
+      pull_request: { number: '61', state: 'open', revisions: 0 },
+    });
+    expect(task.runs).toBeGreaterThanOrEqual(3);
+    expect(scorecard.pull_requests.merged).toBeGreaterThanOrEqual(1);
+    expect(scorecard.revisions_per_merged).toBeGreaterThan(0);
+    expect(scorecard.median_hours_to_merge).not.toBeNull();
+    expect(scorecard.runs.total).toBeGreaterThanOrEqual(3);
+  });
+
   it('gives the coding agent its own Figma account, and leaves the design to it', async () => {
     containers = new FakeContainers();
     agent = new FakeAgent();
@@ -1384,5 +1553,111 @@ describe.skipIf(!url)('ticket work', () => {
       repoHints: [],
     });
     expect(r).toEqual({ reason: 'you reached your limit of 2 pieces of ticket work a day' });
+  });
+
+  it('runs no more sessions at once than its limit, and frees the slot when one ends', async () => {
+    const profile = (values: { max_concurrency?: number; max_open_tasks?: number }) =>
+      db
+        .updateTable('workforce.ai_profiles')
+        .set(values)
+        .where('member_id', '=', nova.id)
+        .execute();
+    const status = (id: string) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select('status')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow(),
+      ).then((r) => r.status);
+    const end = (id: string) =>
+      db
+        .updateTable('conversations.code_sessions')
+        .set({ status: 'done' })
+        .where('id', '=', id)
+        .execute();
+    // Earlier tests' sessions are over.
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'failed' })
+      .where('employee_id', '=', nova.id)
+      .where('status', 'in', ['queued', 'running', 'waiting'])
+      .execute();
+    await profile({ max_concurrency: 1 });
+    try {
+      const a = await queue('@Nova please fix PF-1');
+      const b = await queue('@Nova and this part of PF-1 too');
+      const claim = (sessionId: string) => claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId });
+      expect(await claim(a.sessionId)).toBe('claimed');
+      expect(await status(a.sessionId)).toBe('running');
+      expect(await claim(b.sessionId)).toBe('busy');
+      expect(await status(b.sessionId)).toBe('queued');
+      // A session already claimed is simply run.
+      expect(await claim(a.sessionId)).toBe('go');
+      await end(a.sessionId);
+      expect(await claim(b.sessionId)).toBe('claimed');
+      await end(b.sessionId);
+    } finally {
+      await profile({ max_concurrency: 2 });
+    }
+  });
+
+  it('takes no new ticket past its open ticket limit, but keeps working on the ones it has', async () => {
+    await db
+      .updateTable('workforce.ai_profiles')
+      .set({ max_open_tasks: 1 })
+      .where('member_id', '=', nova.id)
+      .execute();
+    try {
+      const { sessionId } = await queue('@Nova please fix PF-1');
+      const ask = async (issueKey: string) => {
+        const { message } = await withTenant(db, ctx.orgId, (trx) =>
+          recordInbound(trx, {
+            orgId: ctx.orgId,
+            employeeId: nova.id,
+            source: 'google_chat',
+            externalId: `w-${run}-open-${++n}`,
+            threadKey: null,
+            spaceName: 'spaces/eng',
+            spaceType: 'space',
+            senderEmail: `mia@${domain}`,
+            senderName: 'Mia Wong',
+            subject: null,
+            body: `please fix ${issueKey}`,
+            mentions: [],
+            to: [],
+            cc: [],
+            sentAt: new Date(),
+          }),
+        );
+        return queueTicketWork(deps(), {
+          orgId: ctx.orgId,
+          employeeId: nova.id,
+          messageId: message.id,
+          issueKey,
+          request: `please fix ${issueKey}`,
+          repoHints: [],
+        });
+      };
+      expect(await ask('PF-3')).toEqual({
+        reason:
+          'you already have 1 ticket in progress (your limit is 1); ask them to send this again once one of those is merged or closed',
+      });
+      // More work on the ticket it already has is not a new ticket.
+      expect(await ask('PF-1')).toHaveProperty('sessionId');
+      await db
+        .updateTable('conversations.code_sessions')
+        .set({ status: 'failed' })
+        .where('employee_id', '=', nova.id)
+        .where('status', 'in', ['queued', 'running', 'waiting'])
+        .execute();
+      expect(sessionId).toBeTruthy();
+    } finally {
+      await db
+        .updateTable('workforce.ai_profiles')
+        .set({ max_open_tasks: 6 })
+        .where('member_id', '=', nova.id)
+        .execute();
+    }
   });
 });

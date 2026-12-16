@@ -1,5 +1,6 @@
 'use client';
 
+import { trackApiCall, type EventParams } from './analytics';
 import { reportClientEvent } from './client-log';
 
 /** A failed browser-side API call, with per-field messages for forms. */
@@ -21,16 +22,19 @@ export class ClientApiError extends Error {
  * Browser fetch to the API through the dashboard's /api/v1 proxy (same origin, so the
  * session cookie is sent). Sends X-Request-Id, turns problem responses into
  * ClientApiError with field errors, and reports unexpected failures to the server logs.
+ * Calls that change something are also product analytics events (lib/analytics.ts);
+ * `analytics` adds parameters to that event.
  */
 export async function clientFetch<T>(
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; analytics?: EventParams } = {},
 ): Promise<T> {
   const requestId = crypto.randomUUID();
+  const method = init.method ?? 'GET';
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
-      method: init.method ?? 'GET',
+      method,
       headers: {
         accept: 'application/json',
         'x-request-id': requestId,
@@ -46,6 +50,7 @@ export async function clientFetch<T>(
       request_id: requestId,
       context: { path },
     });
+    trackApiCall(method, path, { ok: false, status: 0, code: 'network_error' });
     throw new ClientApiError(
       0,
       'network_error',
@@ -56,6 +61,7 @@ export async function clientFetch<T>(
     );
   }
 
+  if (response.ok) trackApiCall(method, path, { ok: true }, init.analytics);
   if (response.status === 204) return undefined as T;
   const body = (await response.json().catch(() => undefined)) as
     Record<string, unknown> | undefined;
@@ -77,6 +83,7 @@ export async function clientFetch<T>(
     typeof body?.request_id === 'string' ? body.request_id : requestId,
     fieldErrors,
   );
+  trackApiCall(method, path, { ok: false, status: error.status, code: error.code });
   if (response.status >= 500) {
     reportClientEvent({
       level: 'error',

@@ -62,4 +62,31 @@ export class SessionCodec {
       return undefined;
     }
   }
+
+  /** A short-lived signed value for a sign-in in progress (state, nonce, PKCE verifier). */
+  async signFlow(data: Record<string, string>, minutes: number): Promise<string> {
+    return new SignJWT({ ...data })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt()
+      .setIssuer('aiw')
+      .setAudience('aiw-sign-in')
+      .setExpirationTime(`${minutes}m`)
+      .sign(this.key);
+  }
+
+  /** The flow's values, or undefined when tampered with or expired. */
+  async verifyFlow(token: string): Promise<Record<string, string> | undefined> {
+    try {
+      const { payload } = await jwtVerify(token, this.key, {
+        issuer: 'aiw',
+        audience: 'aiw-sign-in',
+        algorithms: ['HS256'],
+      });
+      return Object.fromEntries(
+        Object.entries(payload).filter((e): e is [string, string] => typeof e[1] === 'string'),
+      );
+    } catch {
+      return undefined;
+    }
+  }
 }

@@ -282,6 +282,13 @@ function Entry({ entry, employeeName }: { entry: InboxEntry; employeeName: strin
   );
 }
 
+const QUESTION_STATUS: Record<NonNullable<InboxReply['question']>['status'], string> = {
+  open: 'waiting for their answer',
+  answered: 'answered, passed on',
+  expired: 'no answer in time',
+  failed: 'could not be asked',
+};
+
 const REPLY_STATUS: Record<InboxReply['status'], string> = {
   draft: 'Draft, not sent (test message)',
   queued: 'Waiting to send',
@@ -324,14 +331,26 @@ function Reply({ reply: r, name }: { reply: InboxReply; name: string }) {
     <div>
       <p className="text-xs text-gray-600">
         <span className="font-medium text-black">{name}</span>
-        {r.kind === 'ack' ? ' · first note' : r.kind === 'update' ? ' · later update' : ''} ·{' '}
-        {REPLY_STATUS[r.status]}
+        {r.kind === 'ack'
+          ? ' · first note'
+          : r.kind === 'update'
+            ? ' · later update'
+            : r.kind === 'ask'
+              ? ` · asked ${r.question?.colleague ?? 'a colleague'} in a direct chat`
+              : ''}{' '}
+        · {REPLY_STATUS[r.status]}
+        {r.question ? ` · ${QUESTION_STATUS[r.question.status]}` : ''}
         {r.answered ? ` · ${ANSWERED[r.answered]}` : ''}
         {r.latency_ms !== null ? ` · ${(r.latency_ms / 1000).toFixed(1)} s` : ''}
       </p>
       {failed ? (
         <p role="alert" className="mt-0.5 text-sm font-semibold text-red-600">
-          Error: {r.error_code ? (ERROR_LABELS[r.error_code] ?? r.error_code) : r.body}
+          Error:{' '}
+          {r.kind === 'ask' && r.question?.error
+            ? `The question couldn't be sent: ${r.question.error}.`
+            : r.error_code
+              ? (ERROR_LABELS[r.error_code] ?? r.error_code)
+              : r.body}
         </p>
       ) : (
         <>

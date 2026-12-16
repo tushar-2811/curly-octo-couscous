@@ -53,6 +53,15 @@ Web interfaces: what people see and use. Screens, layout, the design, accessibil
 behaves on small screens. Describe a change the way a user would see it ("the empty state on
 the orders page") before the code behind it.
 
+## Backend (layer 3)
+
+Services, APIs and data. Correctness, tests, migrations, and what a change means for the
+people and systems that call it. Describe a change by its effect ("orders now load in one
+request") before the code behind it.
+
+The full-stack and QA engineer roles have their own focus in the role templates. They are not
+available to hire yet.
+
 ## Fixed messages
 
 Status updates about ticket work are fill-in templates (`voice/engineering.ts`), not written
@@ -63,15 +72,15 @@ So they don't read like a robot, most have two or three phrasings. The one used 
 the ticket or message, so the same piece of work always gets the same wording (and tests stay
 stable), while different tickets read a little differently.
 
-| Moment                                                                       | Where it goes                                     |
-| ---------------------------------------------------------------------------- | ------------------------------------------------- |
-| Pull request ready                                                           | Ticket comment, chat update                       |
-| Review comments addressed / answered                                         | Pull request comment                              |
-| Needs one answer to go on                                                    | Ticket comment, chat update, pull request comment |
-| Couldn't finish                                                              | Ticket comment, chat update, pull request comment |
-| Pull request closed while revising                                           | Pull request comment                              |
-| Dev evidence (in `code/evidence.ts`, for Jira markup)                        | Ticket comment with screenshots                   |
-| "On it" before slow lookups, and the fallback when no reply could be written | Chat                                              |
+| Moment                                                                       | Where it goes                                                                         |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Pull request ready                                                           | Ticket comment, chat update                                                           |
+| Review comments addressed / answered                                         | Pull request comment                                                                  |
+| Needs one answer to go on                                                    | Ticket comment, chat update, pull request comment                                     |
+| Couldn't finish                                                              | Ticket comment, chat update, pull request comment                                     |
+| Pull request closed while revising                                           | Pull request comment                                                                  |
+| Dev evidence (in `code/evidence.ts`, for Jira markup)                        | Ticket comment: screenshots (frontend) or a report of tests and API changes (backend) |
+| "On it" before slow lookups, and the fallback when no reply could be written | Chat                                                                                  |
 
 Example, a pull request ready on the ticket:
 

@@ -23,7 +23,17 @@ interface Ready {
   /** The status the ticket was moved to, if it was. */
   moved: string | null;
   seed: string;
+  /** An earlier pull request for the ticket this one follows up. */
+  followUp?: { number: string; state: 'merged' | 'closed' } | null;
 }
+
+/** "This follows up #70, which was merged." */
+const followUpLine = (f: Ready['followUp']) =>
+  f
+    ? f.state === 'merged'
+      ? `This follows up #${f.number}, which was merged.`
+      : `This replaces #${f.number}, which was closed without merging.`
+    : '';
 
 /** On the ticket: the pull request is open. */
 export function prReadyComment(
@@ -38,6 +48,7 @@ export function prReadyComment(
     `This is ready for review: ${r.url}`,
   ]);
   const tail = [
+    followUpLine(r.followUp),
     checksLine(r.checks),
     r.moved ? `I've moved the ticket to ${r.moved}.` : '',
     r.evidence === 'screenshots'
@@ -61,7 +72,11 @@ export function prReadyUpdate(r: Ready): string {
     `${r.key} is done and waiting for review: ${r.url}`,
   ]);
   const summary = r.summary.split('\n').slice(0, 6).join('\n');
-  const tail = [checksLine(r.checks), r.moved ? `The ticket's in ${r.moved} now.` : '']
+  const tail = [
+    followUpLine(r.followUp),
+    checksLine(r.checks),
+    r.moved ? `The ticket's in ${r.moved} now.` : '',
+  ]
     .filter(Boolean)
     .join(' ');
   return [head, summary ? `What I changed:\n${summary}` : '', tail].filter(Boolean).join('\n\n');
@@ -74,6 +89,8 @@ export function revisionReply(r: {
   summary: string;
   checks: string[];
   seed: string;
+  /** Asked for in a conversation by this person, not in review comments. */
+  askedBy?: string;
 }): string {
   if (!r.commit) {
     return [
@@ -85,6 +102,15 @@ export function revisionReply(r: {
     ].join('\n\n');
   }
   const sha = r.commit.slice(0, 7);
+  if (r.askedBy) {
+    return [
+      `${r.askedBy} asked me for more changes, so I pushed ${sha}:`,
+      r.summary,
+      checksLine(r.checks),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
   return [
     pick(r.seed, [
       `Thanks for the review. I pushed ${sha} with the changes:`,
@@ -130,6 +156,38 @@ export function couldNotFinish(r: {
     case 'chat':
       return `I couldn't finish ${r.key}: ${r.why}. I've left the details on the ticket.`;
   }
+}
+
+/** In the conversation that asked for more changes: its pull request is updated. */
+export function revisionUpdate(r: {
+  key: string;
+  url: string;
+  commit: string | null;
+  summary: string;
+  checks: string[];
+  seed: string;
+}): string {
+  const summary = r.summary.split('\n').slice(0, 6).join('\n');
+  if (!r.commit) {
+    return [`No code change was needed for that on ${r.key}: ${r.url}`, summary]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  return [
+    pick(r.seed, [
+      `I've updated the pull request for ${r.key}: ${r.url}`,
+      `Done. The ${r.key} pull request has the changes now: ${r.url}`,
+    ]),
+    summary ? `What I changed:\n${summary}` : '',
+    checksLine(r.checks),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** In the conversation that asked for more changes: they couldn't be made. */
+export function revisionFailedUpdate(r: { key: string; url: string; why: string }): string {
+  return `I couldn't make those changes to the ${r.key} pull request: ${r.why}. The details are on the pull request: ${r.url}`;
 }
 
 /** On the pull request: it was merged or closed while the review changes were being made. */

@@ -4,6 +4,7 @@ import { createLogger } from '@aiw/logger';
 import type { ActorContext } from '@aiw/platform';
 import { addPerson, hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { followUpOverdueQuestions, remindColleagues } from './channels/delivery';
 import { LlmError, type StructuredLlm, type StructuredRequest } from './llm';
 import { listInbox, recordInbound, type InboundInput } from './messages';
 import { processMessage } from './process';
@@ -175,6 +176,37 @@ describe.skipIf(!url)('processing messages', () => {
     expect(again.alreadyDecided).toBe(true);
     expect(again.replies).toHaveLength(2);
     expect(llm.requests).toHaveLength(2);
+  });
+
+  it('takes on no model work while paused or over the monthly token limit', async () => {
+    const setOrg = (values: {
+      ai_paused_at?: Date | null;
+      ai_paused_reason?: string | null;
+      monthly_token_limit?: number | null;
+    }) =>
+      db.updateTable('workforce.organizations').set(values).where('id', '=', ctx.orgId).execute();
+    const before = llm.requests.length;
+    try {
+      await setOrg({ ai_paused_at: new Date(), ai_paused_reason: 'beta check' });
+      const paused = await receive({ mentions: [`nova@${domain}`] });
+      const p = await processMessage({ db, llm, logger: silent }, ctx.orgId, paused.message.id);
+      expect(p.decision.action).toBe('remember');
+      expect(p.decision.reasons[0]).toContain(
+        'AI work is paused for this organization (beta check)',
+      );
+      expect(p.replies).toHaveLength(0);
+
+      await setOrg({ ai_paused_at: null, ai_paused_reason: null, monthly_token_limit: 0 });
+      const over = await receive({ mentions: [`nova@${domain}`] });
+      const o = await processMessage({ db, llm, logger: silent }, ctx.orgId, over.message.id);
+      expect(o.decision.action).toBe('remember');
+      expect(o.decision.reasons[0]).toMatch(
+        /This month's AI usage limit is reached \(\d[\d,]* of 0 tokens\)/,
+      );
+      expect(llm.requests.length).toBe(before);
+    } finally {
+      await setOrg({ ai_paused_at: null, ai_paused_reason: null, monthly_token_limit: 50_000_000 });
+    }
   });
 
   it('answers an email in one signed reply, without a "looking into it" email', async () => {
@@ -643,6 +675,217 @@ describe.skipIf(!url)('processing messages', () => {
     llm.next.push(social);
     const r3 = await processMessage({ db, llm, logger: silent }, ctx.orgId, fromMia.message.id);
     expect(r3.decision.action).toBe('reply');
+  });
+
+  it('asks a colleague who would know, passes their answer on, and follows up when none comes', async () => {
+    const raj = await inOrg((trx) =>
+      addPerson(trx, ctx, admin, {
+        displayName: 'Raj',
+        email: `raj@${domain}`,
+        title: 'Release manager',
+        role: 'member',
+        orgUnitId: null,
+        managerId: null,
+      }),
+    );
+    const question = (body: string) => receive({ spaceType: 'direct', body });
+    const asks = (q: string) => ({
+      reply: "I don't know yet, I'm checking with Raj and will come back to you.",
+      answered: 'no',
+      used_sources: [],
+      ask: { colleague: 'Raj', question: q },
+    });
+    const classified = answer({ addressed_to_me: 'direct_message', needs: [] });
+
+    // Without Google Chat it can't ask anyone, so no one is offered.
+    const before = await question('When does WEB-12 ship?');
+    llm.next.push(classified);
+    const r0 = await processMessage({ db, llm, logger: silent }, ctx.orgId, before.message.id);
+    expect(r0.replies.map((r) => r.kind)).toEqual(['reply']);
+    expect(llm.requests.at(-1)!.input).not.toContain('Colleagues you can ask');
+
+    await inOrg((trx) =>
+      trx
+        .insertInto('workforce.external_identities')
+        .values({
+          org_id: ctx.orgId,
+          member_id: nova.id,
+          provider: 'google_workspace',
+          provider_user_id: `nova-${run}`,
+          email_address: `nova@${domain}`,
+          hosted_domain: domain,
+          granted_scopes: ['https://www.googleapis.com/auth/chat.messages.create'],
+          credential_ref: null,
+          connected_at: new Date(),
+          created_at: new Date(),
+          updated_at: new Date(),
+          last_verified_at: null,
+          last_error: null,
+          disconnected_at: null,
+          created_by: null,
+        })
+        .execute(),
+    );
+
+    const asked = await question('When does WEB-12 ship?');
+    llm.next.push(classified);
+    llm.replies.push(asks('Mia is asking when WEB-12 ships. Do you know?'));
+    const r1 = await processMessage({ db, llm, logger: silent }, ctx.orgId, asked.message.id);
+    const prompt = llm.requests.at(-1)!.input;
+    expect(prompt).toContain('Colleagues you can ask');
+    expect(prompt).toContain('- Raj (Release manager)');
+    // Never itself or the person it is answering.
+    expect(prompt).not.toMatch(/- (Nova|Mia) \(/);
+    expect(r1.replies.map((r) => [r.kind, r.status])).toEqual([
+      ['reply', 'draft'],
+      ['ask', 'draft'],
+    ]);
+    const ask = r1.replies[1]!;
+    expect(ask.body).toBe('Mia is asking when WEB-12 ships. Do you know?');
+    const open = await inOrg((trx) =>
+      trx
+        .selectFrom('conversations.colleague_questions')
+        .selectAll()
+        .where('outbound_id', '=', ask.id)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(open).toMatchObject({
+      colleague_id: raj.id,
+      message_id: asked.message.id,
+      status: 'open',
+    });
+
+    // Sent in a direct chat with Raj; Raj answers there.
+    await inOrg((trx) =>
+      trx
+        .updateTable('conversations.colleague_questions')
+        .set({ space_name: 'spaces/dm-raj', asked_at: new Date() })
+        .where('id', '=', open.id)
+        .execute(),
+    );
+    const calls = llm.requests.length;
+    const reply = await receive({
+      senderEmail: `raj@${domain}`,
+      senderName: 'Raj',
+      spaceName: 'spaces/dm-raj',
+      spaceType: 'direct',
+      body: 'It ships on Friday.',
+    });
+    llm.replies.push({
+      reply: 'Raj says WEB-12 ships on Friday.',
+      answered: 'yes',
+      used_sources: [1],
+    });
+    const r2 = await processMessage({ db, llm, logger: silent }, ctx.orgId, reply.message.id);
+    // Passed on without classifying it and without replying to Raj.
+    expect(llm.requests.length).toBe(calls + 1);
+    expect(llm.requests.at(-1)!.input).toContain(
+      'Raj answered in a direct chat: It ships on Friday.',
+    );
+    expect(r2.decision.action).toBe('remember');
+    expect(r2.decision.reasons[0]).toContain('passed on to Mia');
+    expect(r2.replies).toEqual([]);
+    const after = await inOrg((trx) =>
+      Promise.all([
+        trx
+          .selectFrom('conversations.colleague_questions')
+          .select(['status', 'answer', 'answer_message_id'])
+          .where('id', '=', open.id)
+          .executeTakeFirstOrThrow(),
+        trx
+          .selectFrom('conversations.outbound_messages')
+          .select(['kind', 'body', 'status'])
+          .where('in_reply_to', '=', asked.message.id)
+          .orderBy('id')
+          .execute(),
+      ]),
+    );
+    expect(after[0]).toEqual({
+      status: 'answered',
+      answer: 'It ships on Friday.',
+      answer_message_id: reply.message.id,
+    });
+    expect(after[1].at(-1)).toEqual({
+      kind: 'update',
+      body: 'Raj says WEB-12 ships on Friday.',
+      status: 'draft',
+    });
+
+    // Asked again, and Raj never answers: Mia hears so after the wait.
+    const later = await question('And WEB-13?');
+    llm.next.push(classified);
+    llm.replies.push(asks('Mia is asking about WEB-13. Do you know?'));
+    const r3 = await processMessage({ db, llm, logger: silent }, ctx.orgId, later.message.id);
+    const second = r3.replies.find((r) => r.kind === 'ask')!;
+    // Halfway through the wait, Raj is reminded once, in the same chat.
+    await inOrg((trx) =>
+      trx
+        .updateTable('conversations.colleague_questions')
+        .set({ space_name: 'spaces/dm-raj', asked_at: new Date(Date.now() - 3 * 3_600_000) })
+        .where('outbound_id', '=', second.id)
+        .execute(),
+    );
+    await remindColleagues({ db, senders: {}, logger: silent });
+    await remindColleagues({ db, senders: {}, logger: silent });
+    const reminded = await inOrg((trx) =>
+      Promise.all([
+        trx
+          .selectFrom('conversations.colleague_questions')
+          .select(['status', 'reminded_at', 'reminder_outbound_id'])
+          .where('outbound_id', '=', second.id)
+          .executeTakeFirstOrThrow(),
+        trx
+          .selectFrom('conversations.outbound_messages')
+          .select(['id', 'kind', 'body'])
+          .where('in_reply_to', '=', later.message.id)
+          .where('kind', '=', 'ask')
+          .orderBy('id')
+          .execute(),
+      ]),
+    );
+    expect(reminded[0].status).toBe('open');
+    expect(reminded[0].reminded_at).not.toBeNull();
+    expect(reminded[1]).toHaveLength(2);
+    expect(reminded[1][1]!.id).toBe(reminded[0].reminder_outbound_id);
+    expect(reminded[1][1]!.body).toBe(
+      'Hi Raj, following up on my question from earlier: "Mia is asking about WEB-13. Do you know?" Someone is waiting on the answer, so even a short reply helps.',
+    );
+    await inOrg((trx) =>
+      trx
+        .updateTable('conversations.colleague_questions')
+        .set({ asked_at: new Date(Date.now() - 5 * 3_600_000) })
+        .where('outbound_id', '=', second.id)
+        .execute(),
+    );
+    await followUpOverdueQuestions({ db, senders: {}, logger: silent });
+    const expired = await inOrg((trx) =>
+      Promise.all([
+        trx
+          .selectFrom('conversations.colleague_questions')
+          .select('status')
+          .where('outbound_id', '=', second.id)
+          .executeTakeFirstOrThrow(),
+        trx
+          .selectFrom('conversations.outbound_messages')
+          .select(['kind', 'body'])
+          .where('in_reply_to', '=', later.message.id)
+          .orderBy('id')
+          .execute(),
+      ]),
+    );
+    expect(expired[0].status).toBe('expired');
+    expect(expired[1].at(-1)).toMatchObject({ kind: 'update' });
+    expect(expired[1].at(-1)!.body).toContain("Raj hasn't got back to me yet");
+
+    // Someone not on the list is never asked.
+    const odd = await question('Who owns billing?');
+    llm.next.push(classified);
+    llm.replies.push({
+      ...asks('Do you know?'),
+      ask: { colleague: 'Someone Else', question: 'Hi?' },
+    });
+    const r4 = await processMessage({ db, llm, logger: silent }, ctx.orgId, odd.message.id);
+    expect(r4.replies.map((r) => r.kind)).toEqual(['reply']);
   });
 
   it('declines outsiders without calling the model, and audits it', async () => {

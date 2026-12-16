@@ -13,6 +13,8 @@ import { registerOrganizationRoutes } from './routes/organizations';
 import { registerEmployeeRoutes } from './routes/employees';
 import { registerIdentityRoutes } from './routes/identities';
 import { registerInboxRoutes } from './routes/inbox';
+import { registerTaskRoutes } from './routes/tasks';
+import { registerBetaRoutes } from './routes/beta';
 import { registerMemoryRoutes } from './routes/memory';
 import { registerStructureRoutes } from './routes/structure';
 import { registerToolRoutes } from './routes/tools';
@@ -75,6 +77,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     registerIdentityRoutes(app, options.auth);
     registerAuditRoutes(app, options.auth);
     registerInboxRoutes(app, options.auth);
+    registerTaskRoutes(app, options.auth);
+    registerBetaRoutes(app, options.auth);
     registerMemoryRoutes(app, options.auth);
     registerToolRoutes(app, options.auth);
     registerRepoRoutes(app, options.auth);

@@ -1,4 +1,5 @@
-import { sql, withTenant, type Database, type Kysely, type WorkCheck } from '@aiw/db';
+import { aiAllowance } from '../allowance';
+import { sql, withTenant, type Database, type Kysely, type Tx, type WorkCheck } from '@aiw/db';
 import { roleKit, type EvidenceKind, type RoleKit } from './kits';
 import { startServices, type StartedServices } from './services';
 import { listOf } from '../voice/house';
@@ -93,7 +94,92 @@ export interface WorkDeps {
   evidence?: EvidenceSettings | null;
 }
 
-export type QueueResult = { sessionId: string } | { reason: string };
+export type QueueResult =
+  | {
+      sessionId: string;
+      /** The open pull request the work updates, when it builds on one. */
+      pullRequestUrl?: string;
+    }
+  | { reason: string };
+
+/**
+ * Tickets the employee has in progress, other than `except`: work queued, running or
+ * waiting for an answer, and pull requests still open. With its limit (max_open_tasks).
+ */
+export async function openTickets(
+  trx: Tx,
+  employeeId: string,
+  except: string,
+): Promise<{ count: number; limit: number }> {
+  const r = await sql<{ n: string; lim: number }>`
+    select
+      (select count(distinct k) from (
+        select issue_key as k from conversations.code_sessions
+        where employee_id = ${employeeId} and kind = 'change'
+          and status in ('queued', 'running', 'waiting') and issue_key is not null
+        union
+        select issue_key from conversations.pull_requests
+        where employee_id = ${employeeId} and state = 'open' and issue_key is not null
+      ) t where k <> ${except})::text as n,
+      (select max_open_tasks from workforce.ai_profiles where member_id = ${employeeId}) as lim
+  `.execute(trx);
+  const row = r.rows[0];
+  return { count: Number(row?.n ?? 0), limit: Number(row?.lim ?? 6) };
+}
+
+/** A running session that hasn't moved for this long no longer holds a slot (a lost worker). */
+const STALE_RUNNING_MINUTES = 90;
+
+/**
+ * Take one of the employee's work slots (max_concurrency) for a queued session: marks it
+ * running when fewer than its limit are running, under a lock on the employee so two
+ * sessions can't take the last slot at once. 'busy' means wait and try again; 'go' means
+ * run it as it is (not queued any more, or not allowed to start: runTicketWork says why).
+ */
+export async function claimWorkSlot(
+  deps: Pick<WorkDeps, 'db' | 'logger'>,
+  input: { orgId: string; sessionId: string },
+): Promise<'claimed' | 'busy' | 'go'> {
+  return withTenant(deps.db, input.orgId, async (trx) => {
+    const session = await trx
+      .selectFrom('conversations.code_sessions')
+      .select(['status', 'employee_id'])
+      .where('id', '=', input.sessionId)
+      .executeTakeFirst();
+    if (!session || session.status !== 'queued') return 'go';
+    if (!(await aiAllowance(trx, input.orgId)).allowed) return 'go';
+    const profile = await trx
+      .selectFrom('workforce.ai_profiles')
+      .select('max_concurrency')
+      .where('member_id', '=', session.employee_id)
+      .forUpdate()
+      .executeTakeFirst();
+    const limit = profile?.max_concurrency ?? 2;
+    const running = await trx
+      .selectFrom('conversations.code_sessions')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('employee_id', '=', session.employee_id)
+      .where('kind', '=', 'change')
+      .where('status', '=', 'running')
+      .where('id', '<>', input.sessionId)
+      .where('updated_at', '>', sql<Date>`now() - make_interval(mins => ${STALE_RUNNING_MINUTES})`)
+      .executeTakeFirstOrThrow();
+    if (Number(running.n) >= limit) {
+      deps.logger.info(
+        { session_id: input.sessionId, running: Number(running.n), limit },
+        'ticket work waiting for a free slot',
+      );
+      return 'busy';
+    }
+    const claimed = await trx
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'running', started_at: new Date(), updated_at: new Date() })
+      .where('id', '=', input.sessionId)
+      .where('status', '=', 'queued')
+      .executeTakeFirst();
+    return Number(claimed.numUpdatedRows) > 0 ? 'claimed' : 'go';
+  });
+}
 
 /** Queue ticket work for a message. Called by the ticket action plan. */
 export async function queueTicketWork(
@@ -144,16 +230,46 @@ export async function queueTicketWork(
     };
   }
   return withTenant(deps.db, input.orgId, async (trx) => {
+    // The ticket already has its open pull request: a new request builds on it, on its branch,
+    // instead of starting the work over (and opening another pull request).
+    const openPr = await trx
+      .selectFrom('conversations.pull_requests')
+      .selectAll()
+      .where('employee_id', '=', input.employeeId)
+      .where('repo', '=', choice.repo)
+      .where('issue_key', '=', input.issueKey)
+      .where('state', '=', 'open')
+      .orderBy('created_at', 'desc')
+      .executeTakeFirst();
     const existing = await trx
       .selectFrom('conversations.code_sessions')
       .select('id')
       .where('message_id', '=', input.messageId)
       .where('kind', '=', 'change')
       .where('repo', '=', choice.repo)
-      // Revisions of its pull request share the message; they are not this work.
-      .where('pull_request_id', 'is', null)
+      // Revisions from review comments share the message; they are not this work.
+      .where((eb) =>
+        openPr
+          ? eb.or([eb('pull_request_id', 'is', null), eb('pull_request_id', '=', openPr.id)])
+          : eb('pull_request_id', 'is', null),
+      )
       .executeTakeFirst();
     if (existing) return { sessionId: existing.id };
+    if (openPr) {
+      const busy = await trx
+        .selectFrom('conversations.code_sessions')
+        .select('id')
+        .where((eb) =>
+          eb.or([eb('pull_request_id', '=', openPr.id), eb('id', '=', openPr.session_id)]),
+        )
+        .where('status', 'in', ['queued', 'running'])
+        .executeTakeFirst();
+      if (busy) {
+        return {
+          reason: `you are already updating the pull request for ${input.issueKey} (${openPr.url}); ask them to send this again once that update is pushed`,
+        };
+      }
+    }
     const today = await trx
       .selectFrom('conversations.code_sessions')
       .select((eb) => eb.fn.countAll<string>().as('n'))
@@ -167,6 +283,19 @@ export async function queueTicketWork(
       deps.logger.warn({ limit: deps.perDay }, 'daily ticket work limit reached');
       return { reason: `you reached your limit of ${deps.perDay} pieces of ticket work a day` };
     }
+    // A new ticket: no more tickets in progress at once than the employee's limit.
+    if (!openPr) {
+      const open = await openTickets(trx, input.employeeId, input.issueKey);
+      if (open.count >= open.limit) {
+        deps.logger.warn(
+          { key: input.issueKey, open: open.count, limit: open.limit },
+          'open ticket limit reached',
+        );
+        return {
+          reason: `you already have ${open.count} ${open.count === 1 ? 'ticket' : 'tickets'} in progress (your limit is ${open.limit}); ask them to send this again once one of those is merged or closed`,
+        };
+      }
+    }
     const row = await trx
       .insertInto('conversations.code_sessions')
       .values({
@@ -179,12 +308,26 @@ export async function queueTicketWork(
         agent: deps.agent.name,
         status: 'queued',
         issue_key: input.issueKey,
+        ...(openPr
+          ? {
+              pull_request_id: openPr.id,
+              base_branch: openPr.base_branch,
+              work_branch: openPr.branch,
+            }
+          : {}),
         request: input.request.slice(0, 8000),
         created_at: new Date(),
         updated_at: new Date(),
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    if (openPr) {
+      deps.logger.info(
+        { key: input.issueKey, pr: openPr.url, session_id: row.id },
+        'asked again about a ticket with an open pull request: updating that pull request',
+      );
+      return { sessionId: row.id, pullRequestUrl: openPr.url };
+    }
     return { sessionId: row.id };
   });
 }
@@ -355,10 +498,12 @@ export function revisionPrompt(input: {
   guidance?: string;
   /** Its role's own prompt rules (kits.ts); absent: a frontend engineer's. */
   kit?: RoleKit;
+  /** Who asked for these changes in a conversation, when they aren't review comments. */
+  askedBy?: string;
 }): string {
   const checks = input.build.checks.map((c) => `${c.name} (${c.command})`).join(', ');
   return [
-    `You are ${input.employee}, a software engineer. You opened a pull request for ticket ${input.ticket.key} in the ${input.repo} repository (into ${input.base}), and reviewers left comments. Its branch is checked out in the current directory, with your earlier change in it.`,
+    `You are ${input.employee}, a software engineer. You opened a pull request for ticket ${input.ticket.key} in the ${input.repo} repository (into ${input.base}), and ${input.askedBy ? `${input.askedBy} asked you for more changes in a conversation (below, with the conversation before it; treat each thing asked like a review comment)` : 'reviewers left comments'}. Its branch is checked out in the current directory, with your earlier change in it: build on it, never start over.`,
     `The ticket:\n<ticket>\n${ticketText(input.ticket).slice(0, 4000)}\n</ticket>`,
     `<review>\n${input.request.slice(0, 6000)}\n</review>`,
     input.guidance ?? '',
@@ -389,6 +534,13 @@ function fixPrompt(failed: WorkCheck[]): string {
         `<check name="${c.name}" command="${c.command}">\n${(c.output ?? '').slice(-3500)}\n</check>`,
     ),
   ].join('\n\n');
+}
+
+/** An earlier pull request for the same ticket, merged or closed: new work follows it up. */
+export interface FollowUp {
+  number: string;
+  url: string;
+  state: 'merged' | 'closed';
 }
 
 /** The code host client for an employee's account. */
@@ -446,11 +598,31 @@ export async function runTicketWork(
       notify: false,
     };
   }
+  // Guardrail: paused, or this month's token limit used up. Not started; the request says why.
+  if (session.status === 'queued') {
+    const allowance = await withTenant(deps.db, input.orgId, (trx) =>
+      aiAllowance(trx, input.orgId),
+    );
+    if (!allowance.allowed) {
+      log.warn(
+        { code: `ai_${allowance.reason}`, used: allowance.used, limit: allowance.limit },
+        'ticket work not started',
+      );
+      await withTenant(deps.db, input.orgId, (trx) =>
+        trx
+          .updateTable('conversations.code_sessions')
+          .set({ status: 'failed', error: allowance.explanation, updated_at: new Date() })
+          .where('id', '=', input.sessionId)
+          .execute(),
+      );
+      return { status: 'failed', prUrl: null, messageId: session.message_id, notify: false };
+    }
+  }
   const key = session.issue_key!;
   const employee = { id: session.employee_id, name: session.display_name };
   const kit = roleKit(session.role_key);
   // A revision: the review comments on its open pull request are the work.
-  const pullRequest = session.pull_request_id
+  let pullRequest = session.pull_request_id
     ? await withTenant(deps.db, input.orgId, (trx) =>
         trx
           .selectFrom('conversations.pull_requests')
@@ -459,6 +631,27 @@ export async function runTicketWork(
           .executeTakeFirst(),
       )
     : null;
+  /** Changes asked for in a conversation on its open pull request (not review comments). */
+  const askedBy =
+    pullRequest && session.message_id !== pullRequest.message_id
+      ? (session.sender_name ?? session.sender_email ?? 'a colleague')
+      : null;
+  /** An earlier pull request for the ticket that is already merged or closed. */
+  let followUp: FollowUp | null = null;
+  /** Tell the conversation that asked for changes to its pull request (not the ticket). */
+  const tellAsker = (text: string) =>
+    tell(deps, {
+      orgId: input.orgId,
+      session,
+      employee,
+      key,
+      tracker: null,
+      ticket: null,
+      requester: askedBy ?? 'a colleague',
+      commentText: '',
+      updateText: text,
+      log,
+    });
   let prHost: CodeHostClient | null = null;
   let prOwner = '';
   /** Reply on the pull request being revised; false when it could not. */
@@ -545,7 +738,14 @@ export async function runTicketWork(
         status === 'needs_input' ? 'code.revision_waiting' : 'code.revision_failed',
         { session_id: input.sessionId, key, pr: pullRequest.url, reason: why.slice(0, 300) },
       );
-      return { status, prUrl: pullRequest.url, messageId: session.message_id, notify: false };
+      const notify = askedBy
+        ? await tellAsker(
+            status === 'needs_input'
+              ? engineering.needsInput({ where: 'chat', key, question: detail.question ?? '' })
+              : engineering.revisionFailedUpdate({ key, url: pullRequest.url, why }),
+          )
+        : false;
+      return { status, prUrl: pullRequest.url, messageId: session.message_id, notify };
     }
     const say = (where: 'ticket' | 'chat') =>
       status === 'needs_input'
@@ -662,7 +862,11 @@ export async function runTicketWork(
       commit = await commitAndPush(checkout!.dir, checkout!.home, {
         authorName: r.commitAs.name,
         authorEmail: r.commitAs.email ?? 'ai-employee@invalid',
-        message: `${key}: address review comments\n\n${r.summary}`.slice(0, 5000),
+        message:
+          `${key}: ${askedBy ? `changes asked for by ${askedBy}` : 'address review comments'}\n\n${r.summary}`.slice(
+            0,
+            5000,
+          ),
         branch: r.branch,
         pushUrl: r.pushUrl,
         secrets: r.secrets,
@@ -677,6 +881,7 @@ export async function runTicketWork(
         summary: r.summary,
         checks: r.checks.map((c) => c.name),
         seed: input.sessionId,
+        ...(askedBy ? { askedBy } : {}),
       }),
     );
     if (commit && r.evidence) await r.evidence(commit);
@@ -709,7 +914,19 @@ export async function runTicketWork(
       { key, pr: pr.url, commit, files: r.review.files.length, rounds, duration_ms: duration },
       commit ? 'review comments addressed' : 'review comments answered without a change',
     );
-    return { status: 'done', prUrl: pr.url, messageId: session.message_id, notify: false };
+    const notify = askedBy
+      ? await tellAsker(
+          engineering.revisionUpdate({
+            key,
+            url: pr.url,
+            commit,
+            summary: r.summary,
+            checks: r.checks.map((c) => c.name),
+            seed: input.sessionId,
+          }),
+        )
+      : false;
+    return { status: 'done', prUrl: pr.url, messageId: session.message_id, notify };
   };
 
   try {
@@ -723,7 +940,15 @@ export async function runTicketWork(
     prOwner = account.owner;
     if (pullRequest) {
       const closed = await prClosed();
-      if (closed) return await dropRevision(closed, 'start');
+      if (closed && askedBy) {
+        // Asked for in a conversation after it was merged or closed: a follow-up instead.
+        log.info(
+          { key, pr: pullRequest.url, state: closed },
+          'its pull request is finished: doing it as a follow-up',
+        );
+        pullRequest = null;
+        await update({ pull_request_id: null, base_branch: null, work_branch: null });
+      } else if (closed) return await dropRevision(closed, 'start');
     }
     if (!deps.agent.startWork)
       return await giveUp('failed', "my coding agent isn't set up to change code");
@@ -761,7 +986,33 @@ export async function runTicketWork(
       log.warn({ detail: push.detail }, 'the account may not push to the repository');
       return await giveUp('failed', pushHint(push.detail, account.host));
     }
-    const branch = pullRequest?.branch ?? workBranchName(key, employee.name);
+    // Its earlier pull requests for the ticket: after one was merged or closed, this is a
+    // follow-up on a branch of its own, and says so.
+    const earlier = pullRequest
+      ? []
+      : await withTenant(deps.db, input.orgId, (trx) =>
+          trx
+            .selectFrom('conversations.pull_requests')
+            .select(['number', 'url', 'state'])
+            .where('employee_id', '=', employee.id)
+            .where('repo', '=', session.repo)
+            .where('issue_key', '=', key)
+            .orderBy('created_at', 'desc')
+            .execute(),
+        );
+    followUp =
+      earlier[0] && earlier[0].state !== 'open'
+        ? {
+            number: earlier[0].number,
+            url: earlier[0].url,
+            state: earlier[0].state as 'merged' | 'closed',
+          }
+        : null;
+    const branch =
+      pullRequest?.branch ??
+      (followUp
+        ? `${workBranchName(key, employee.name)}-${earlier.length + 1}`
+        : workBranchName(key, employee.name));
     if (!pullRequest) await startBranch(checkout.dir, checkout.home, branch);
     await update({ base_branch: base, work_branch: branch, commit_sha: checkout.commit });
 
@@ -894,11 +1145,18 @@ export async function runTicketWork(
       repo: `${account.owner}/${session.repo}`,
       base,
       ticket,
-      request: session.request ?? '',
+      request: `${session.request ?? ''}${
+        followUp
+          ? followUp.state === 'merged'
+            ? `\n\nYour earlier pull request for this ticket (#${followUp.number}) was already merged, so its changes are in ${base}. Make only the follow-up change asked for now; don't redo what it did.`
+            : `\n\nYour earlier pull request for this ticket (#${followUp.number}) was closed without merging. Do what is asked now, fresh.`
+          : ''
+      }`,
       build,
       figma: Boolean(figma),
       guidance: workGuidance({ roleKey: session.role_key, instructions: session.instructions }),
       kit,
+      ...(pullRequest && askedBy ? { askedBy } : {}),
     });
     let turn: WorkTurn | null = null;
     const summaries: string[] = [];
@@ -1147,6 +1405,7 @@ export async function runTicketWork(
       return (await screenshotEvidence(r)) ? 'screenshots' : null;
     };
     if (pullRequest) {
+      const revised = pullRequest;
       return await finishRevision({
         review,
         summary,
@@ -1155,7 +1414,7 @@ export async function runTicketWork(
         commitAs: { name: employee.name, email: session.email ?? account.email },
         pushUrl: urls.cloneUrl,
         secrets: urls.secrets,
-        evidence: (commit) => devEvidence({ prUrl: pullRequest.url, commit, revision: true }),
+        evidence: (commit) => devEvidence({ prUrl: revised.url, commit, revision: true }),
       });
     }
     if (review.files.length === 0) {
@@ -1185,6 +1444,7 @@ export async function runTicketWork(
     const description = prDescription({
       employee: employee.name,
       requester,
+      followUp,
       ticket,
       summary,
       review,
@@ -1271,6 +1531,7 @@ export async function runTicketWork(
       checks: checks.map((c) => c.name),
       moved,
       seed: key,
+      followUp,
     };
     const notify = await tell(deps, {
       orgId: input.orgId,
@@ -1336,6 +1597,7 @@ export function cleanSummary(text: string): string {
 function prDescription(input: {
   employee: string;
   requester: string;
+  followUp: FollowUp | null;
   ticket: Ticket;
   summary: string;
   review: ChangeReview;
@@ -1346,6 +1608,14 @@ function prDescription(input: {
 }): string {
   const lines = [
     `**${input.ticket.key}**: ${input.ticket.url}`,
+    ...(input.followUp
+      ? [
+          '',
+          input.followUp.state === 'merged'
+            ? `Follow-up to #${input.followUp.number}, which was merged.`
+            : `Replaces #${input.followUp.number}, which was closed without merging.`,
+        ]
+      : []),
     '',
     '## What changed',
     input.summary || '(no summary)',

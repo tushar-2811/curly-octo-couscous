@@ -6,6 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Tx } from '@aiw/db';
+import { eventFromAudit, trackEvent } from './events';
 
 /** Who is acting and for which request; passed from the API layer into module code. */
 export interface ActorContext {
@@ -73,6 +74,9 @@ export async function recordAudit(trx: Tx, ctx: ActorContext, entry: AuditEntry)
       details_uri: null,
     })
     .execute();
+  // The funnel's steps are audited changes; record the product event in the same transaction.
+  const event = eventFromAudit(ctx, entry);
+  if (event) await trackEvent(trx, event);
 }
 
 export async function emitEvent(trx: Tx, ctx: ActorContext, event: DomainEvent): Promise<void> {
@@ -103,3 +107,11 @@ export async function recordChange(
 }
 export { deleteSecret, readSecret, SecretBox, storeSecret } from './secrets';
 export { auditFacets, searchAudit, type AuditFilter } from './audit-query';
+export {
+  cleanProperties,
+  eventFromAudit,
+  pseudonym,
+  trackEvent,
+  type EventValue,
+  type ProductEvent,
+} from './events';

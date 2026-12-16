@@ -35,6 +35,11 @@ export interface OrganizationsTable {
   settings: Generated<Json<SettingsDocument>>;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** Off switch: while set, its AI employees take on no new work (reason shown to people). */
+  ai_paused_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  ai_paused_reason: string | null;
+  /** Most model tokens its AI employees may use in a calendar month; null: no limit. */
+  monthly_token_limit: ColumnType<string | null, number | null | undefined, number | null>;
 }
 
 export type MemberType = 'human' | 'ai';
@@ -332,7 +337,8 @@ export interface OutboundMessagesTable {
   org_id: string;
   employee_id: string;
   in_reply_to: string;
-  kind: 'reply' | 'ack' | 'update';
+  /** ask: a question to a colleague, sent in a direct chat with them (colleague_questions). */
+  kind: 'reply' | 'ack' | 'update' | 'ask';
   body: string;
   status: Generated<OutboundStatus>;
   answered: 'yes' | 'partly' | 'no' | null;
@@ -640,6 +646,8 @@ export interface PullRequestsTable {
   revisions: Generated<number>;
   checked_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   error: ColumnType<string | null, string | null | undefined, string | null>;
+  /** When it was merged or closed. */
+  closed_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -658,6 +666,79 @@ export interface TicketRequestsTable {
   started_by: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+}
+
+/**
+ * A question an AI employee asked a colleague because it couldn't answer something itself.
+ * The answer goes back to the conversation of `message_id`.
+ */
+export interface ColleagueQuestionsTable {
+  id: Generated<string>;
+  org_id: string;
+  employee_id: string;
+  colleague_id: string;
+  message_id: string;
+  /** The 'ask' outbound message that carries the question. */
+  outbound_id: string;
+  question: string;
+  status: Generated<ColleagueQuestionStatus>;
+  /** The direct chat it was asked in, once sent. */
+  space_name: ColumnType<string | null, string | null | undefined, string | null>;
+  asked_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  answer_message_id: ColumnType<string | null, string | null | undefined, string | null>;
+  answer: ColumnType<string | null, string | null | undefined, string | null>;
+  error: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The 'ask' message that reminds the colleague, halfway through the wait (at most one). */
+  reminder_outbound_id: ColumnType<string | null, string | null | undefined, string | null>;
+  reminded_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export type ColleagueQuestionStatus = 'open' | 'answered' | 'expired' | 'failed';
+export type ColleagueQuestion = Selectable<ColleagueQuestionsTable>;
+
+/** Someone who asked for private beta access on the website. */
+export interface BetaWaitlistTable {
+  id: Generated<string>;
+  email: string;
+  name: string;
+  company: string;
+  role: string | null;
+  team_size: BetaTeamSize | null;
+  use_case: string | null;
+  source: string | null;
+  status: Generated<'requested' | 'approved' | 'declined'>;
+  requested_at: Generated<Date>;
+  decided_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  updated_at: Generated<Date>;
+}
+
+export type BetaTeamSize = '1-10' | '11-50' | '51-200' | '201-1000' | '1000+';
+export type BetaWaitlistEntry = Selectable<BetaWaitlistTable>;
+
+/** Who may register an organization while sign-up is invite-only: an email or a domain. */
+export interface BetaAccessTable {
+  id: Generated<string>;
+  kind: 'email' | 'domain';
+  value: string;
+  note: string | null;
+  created_at: Generated<Date>;
+}
+
+/** A product analytics event (see packages/platform/src/events.ts). */
+export interface ProductEventsTable {
+  id: Generated<string>;
+  name: string;
+  occurred_at: Generated<Date>;
+  source: 'web' | 'worker';
+  org_id: string | null;
+  member_id: string | null;
+  employee_id: string | null;
+  properties: Json<Record<string, string | number | boolean>>;
+  dedupe_key: string | null;
+  forwarded_at: Date | null;
+  forward_attempts: Generated<number>;
 }
 
 export type PullRequestState = 'open' | 'merged' | 'closed';
@@ -697,6 +778,7 @@ export interface Database {
   'conversations.code_sessions': CodeSessionsTable;
   'conversations.pull_requests': PullRequestsTable;
   'conversations.ticket_requests': TicketRequestsTable;
+  'conversations.colleague_questions': ColleagueQuestionsTable;
   'conversations.ticket_actions': TicketActionsTable;
   'conversations.ticket_cursors': TicketCursorsTable;
   'knowledge.memory_items': MemoryItemsTable;
@@ -704,6 +786,9 @@ export interface Database {
   'knowledge.memory_sources': MemorySourcesTable;
   'knowledge.conversation_digests': ConversationDigestsTable;
   'platform.audit_logs': AuditLogsTable;
+  'platform.beta_waitlist': BetaWaitlistTable;
+  'platform.beta_access': BetaAccessTable;
+  'platform.product_events': ProductEventsTable;
   'platform.outbox_events': OutboxEventsTable;
 }
 

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "migrate": "tsx src/migrate.ts",
+    "beta": "tsx src/beta.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

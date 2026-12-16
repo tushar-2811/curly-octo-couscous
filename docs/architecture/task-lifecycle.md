@@ -1,556 +1,401 @@
 # Task Lifecycle
 
-Status: **Approved** 2026-11-23 (decisions in [core-orchestrator-design.md §17](core-orchestrator-design.md)) · Part of the Core Orchestrator design set. Labels and source abbreviations are defined in [core-orchestrator-design.md §0](core-orchestrator-design.md).
+Updated 16 Dec 2026 to match the code.
+
+Part of the Core Orchestrator design set. The first version of this document (approved
+23 Nov 2026) was a design written before the code. This version describes what is built.
+Where the design planned something that is not built, it says "Planned, not built yet".
+Where the team decided against it, it says so. Labels are explained in
+[core-orchestrator-design.md §0](core-orchestrator-design.md).
 
 **Covers:**
 
-- Responsibility 4: planning and execution lifecycle.
-- Responsibility 6: multiple tasks for one employee.
-- Responsibility 9: failures, retries, timeouts and interrupted sessions.
-- Responsibility 10: the PR review feedback loop.
-- The QA hand-off.
+- How a request for ticket work becomes a pull request.
+- Several pieces of work for one employee.
+- Failures, retries and time limits.
+- The pull request review loop.
+- QA hand-off (not built).
 
 ---
 
 ## 1. Principles
 
-**[Existing]**
+What holds in the code:
 
-- One TaskWorkflow per task (`task-{id}`). Temporal owns progress; `tasks.state` is a projection (AR SB-4).
-- One execution at a time per task. One task per branch (REF §A).
-- The agent never decides what happens next; it returns a result. The workflow decides (TA §1).
-- Waiting costs nothing: no sandbox runs while the task waits for people (PRD FR-COL-1).
-- Hand back rather than ship weak work (PRD §4).
+- **A task is a ticket.** An employee works only from a Jira ticket. Its branch is named after
+  the ticket (`feature/PF-12-nova`). A request without a ticket gets a reply asking for one
+  (`conversations.ticket_requests`).
+- **Each run is recorded.** Every piece of ticket work is one row in
+  `conversations.code_sessions` (`kind = 'change'`). It runs in one Temporal workflow,
+  `ticket-work-{sessionId}`, so it never runs twice at once.
+- **Waiting costs nothing.** A run that needs an answer ends with status `waiting`. No
+  checkout, container or agent stays alive while people answer.
+- **No person approves the work.** The employee opens the pull request on its own. Automatic
+  guardrails keep it safe (§5). People review the pull request in their normal code review
+  and merge it themselves. The employee never merges.
+- **Ask rather than guess.** When the ticket is unclear, the agent changes nothing and asks one
+  question.
 
-**[Proposed]**
-
-- **Finish before start.** Work that brings an open PR closer to merge is admitted ahead of new work. Why: reviewers are already waiting, and every open PR adds coordination cost for humans.
-- **Every state has an exit timer.** A task is never waiting without a scheduled reminder, escalation or watchdog.
+Not built: "finish before start" priority classes, and an exit timer on every waiting state.
+Planned, not built yet.
 
 ---
 
-## 2. Task state machine
+## 2. Task states
 
-### 2.1 Canonical states [Proposed, Resolves C-3]
+### 2.1 What exists [Built]
 
-| State                | Meaning                                                                      | Sandbox running? | Holds an execution slot? |
-| -------------------- | ---------------------------------------------------------------------------- | ---------------- | ------------------------ |
-| `requested`          | Created, acknowledged, owner set                                             | No               | No                       |
-| `checking_readiness` | Context being assembled; readiness check running                             | No               | No                       |
-| `clarifying`         | Waiting on one or more **blocking** consultations, before or during the work | No               | No                       |
-| `queued`             | An execution is waiting for capacity (any kind)                              | No               | No (waiting for one)     |
-| `planning`           | Plan execution running (read-only)                                           | Yes              | Yes                      |
-| `awaiting_approval`  | Waiting for a plan or action approval                                        | No               | No                       |
-| `building`           | Build or fix execution running                                               | Yes              | Yes                      |
-| `in_review`          | PR open; waiting for CI, reviews or merge                                    | No               | No                       |
-| `in_qa`              | Handed to QA; waiting for the result                                         | No               | No                       |
-| `done`               | Completion criteria met                                                      | No               | No                       |
-| `paused`             | A manager paused it, or the employee was suspended                           | No               | No                       |
-| `blocked`            | An external dependency is unavailable (outage, Phase 4 dependency)           | No               | No                       |
-| `handed_back`        | Returned to the requester with analysis (terminal unless retried)            | No               | No                       |
-| `cancelled`          | Cancelled by an authorized person (terminal)                                 | No               | No                       |
+There is no `tasks` table and no task state machine. The Tasks page (`/tasks`,
+`GET /v1/tasks`, `packages/engine/src/tasks.ts`) derives tasks when it is read. One task is
+one employee, one repository and one ticket. Its state comes from the newest run and the
+newest pull request:
 
-### 2.2 Mapping from the existing documents
+| State       | Meaning                                             | Comes from                                                        |
+| ----------- | --------------------------------------------------- | ----------------------------------------------------------------- |
+| `working`   | A run is queued or running                          | Latest `code_sessions.status` is `queued`, `running` or `resumed` |
+| `waiting`   | The agent asked a question and waits for the answer | Latest status is `waiting`                                        |
+| `in_review` | Its pull request is open                            | Latest `pull_requests.state` is `open`                            |
+| `merged`    | Its pull request was merged                         | `pull_requests.state = 'merged'`                                  |
+| `closed`    | Its pull request was closed without merging         | `pull_requests.state = 'closed'`                                  |
+| `failed`    | The last run stopped without a pull request         | Latest status is `failed`                                         |
+| `done`      | The last run finished                               | Latest status is `done`, no pull request found                    |
 
-| Existing                                                     | Source | Canonical                                                                                |
-| ------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------------------- |
-| `requested`, `assigned`                                      | TA §9  | `requested` (the owner is set at creation, so `assigned` is redundant; see core doc C-9) |
-| `checking_readiness ⇄ clarifying`                            | TA §9  | Unchanged; `clarifying` is now also reachable from `building` (REF §C)                   |
-| "Extra tasks wait in queued"                                 | REF §A | `queued` (new task state)                                                                |
-| `awaiting_approval`, `building ⇄ in_review`, `in_qa`, `done` | TA §9  | Unchanged                                                                                |
-| `handed_back`, `blocked`, `cancelled`                        | TA §9  | Unchanged; `paused` added                                                                |
-| Intake, PolicyCheck, Context, Readiness                      | WD 8   | `requested` → `checking_readiness`                                                       |
-| Executing, Verifying, WaitingDependency                      | WD 8   | `building`, `in_review`, `blocked`                                                       |
+The page also shows a scorecard: pull requests opened, merged and closed, acceptance rate,
+revisions per merged pull request, median hours to merge, runs and why they failed.
 
-### 2.3 State diagram
+### 2.2 Run statuses
+
+`code_sessions.status` is one of `queued`, `running`, `waiting`, `resumed`, `done`, `failed`.
+`resumed` marks a waiting run whose answer arrived; the run that carries on is a new row
+linked by `continues` and `continued_by`.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> requested
-  requested --> checking_readiness: acknowledged
-  checking_readiness --> clarifying: underspecified
-  clarifying --> checking_readiness: answers received (pre-build)
-  checking_readiness --> queued: ready, plan needed
-  queued --> planning: capacity granted (plan)
-  planning --> awaiting_approval: plan approval required
-  awaiting_approval --> queued: approved
-  planning --> queued: plan accepted, no approval
-  queued --> building: capacity granted (build or fix)
-  building --> clarifying: blocking question
-  clarifying --> queued: answers received (mid-build)
-  building --> in_review: result ok, PR published
-  in_review --> queued: review changes, CI failure, conflict
-  in_review --> in_qa: approved, CI green, QA required
-  in_qa --> queued: QA failed
-  in_review --> done: criteria met
-  in_qa --> done: QA passed and criteria met
-  building --> queued: crash, retry with resume
-  checking_readiness --> blocked: required source down
-  blocked --> checking_readiness: source back
+  [*] --> queued: ticket action "work", a review comment, or an answer
+  queued --> running: TicketWorkWorkflow starts
+  running --> done: pull request opened or updated
+  running --> waiting: the agent asked a question
+  running --> failed: could not finish, limits, setup missing
+  waiting --> resumed: an answer arrived
+  resumed --> [*]: a new queued run carries on
   done --> [*]
-  note right of building
-    From any non-terminal state:
-    paused, handed_back, cancelled.
-    paused returns to the previous state on resume.
-  end note
+  failed --> [*]
 ```
 
-**Why `queued` sits in front of every execution, rather than once per task:** capacity is held only while a sandbox runs (§5). A task that comes back from review needs a slot again. Showing `queued` honestly tells the PM why nothing is happening.
+### 2.3 The planned states
 
-**Why `clarifying` is reused mid-build, not a new `waiting_on_human`:** the meaning is the same (blocked on a person's answer). Reusing it keeps metrics like "time spent clarifying" and the dashboard filters simple. The consultation records tell you whether it was before or during the build.
+The design's 14 states (`requested`, `checking_readiness`, `clarifying`, `queued`,
+`planning`, `awaiting_approval`, `building`, `in_review`, `in_qa`, `done`, `paused`,
+`blocked`, `handed_back`, `cancelled`) are not built. `awaiting_approval` was dropped:
+AI employees act on their own, with automatic guardrails, and no approval step.
 
 ---
 
 ## 3. The lifecycle, phase by phase
 
-### 3.1 End-to-end sequence (PF-3106, happy path with one question and one review round)
+### 3.1 End-to-end sequence [Built]
+
+PF-3106 asked for in Google Chat, one review round:
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor PM
   actor REV as Reviewer
-  participant TW as TaskWorkflow
-  participant KN as Knowledge (context)
-  participant ADM as Admission
-  participant EW as ExecutionWorkflow
-  participant RT as runtime + Agent SDK
-  participant CW as ConsultationWorkflow
-  participant BRK as Brokers
-  participant GH as GitHub
+  participant MW as MessageWorkflow
+  participant ENG as engine (process, ticket actions)
+  participant TW as TicketWorkWorkflow
+  participant CX as Codex (worker host)
+  participant DK as Docker containers
+  participant GH as GitHub or Bitbucket
+  participant JI as Jira
+  participant RR as Review watcher
 
-  TW->>BRK: ack in thread
-  TW->>KN: assembleContext(task, purpose=readiness)
-  KN-->>TW: bundle-v1 + manifest
-  TW->>TW: readiness check (model call, no tools)
-  TW->>ADM: admit(plan)
-  ADM-->>TW: admitted
-  TW->>EW: start exec (kind=plan, session=new)
-  EW->>RT: Start
-  RT-->>EW: plan.json, checkpoint
-  EW-->>TW: result completed + plan
-  TW->>BRK: post plan summary in thread
-  TW->>ADM: admit(build)
-  TW->>EW: start exec (kind=build, session=resume)
-  RT->>EW: toolCall ask_question (blocking)
-  EW-->>TW: question raised
-  TW->>CW: start consultation (asked = PM)
-  EW->>RT: checkpoint and stop (status blocked)
-  CW->>BRK: question in thread
-  PM-->>CW: answer (routed by intake)
-  CW-->>TW: completed with answer
-  TW->>KN: rebuild bundle-v2 (adds answer)
-  TW->>ADM: admit(build)
-  TW->>EW: start exec (kind=build, session=resume, instruction="answer: …")
-  RT-->>EW: result completed, commits, tests, evidence
-  TW->>BRK: push branch, open PR, Jira comment and transition, thread summary
-  BRK->>GH: push, create PR
-  GH-->>TW: ciStatusChanged success
-  REV->>GH: review: changes requested (3 comments)
-  GH-->>TW: reviewSubmitted
-  TW->>TW: debounce, classify comments
-  TW->>ADM: admit(fix, high priority)
-  TW->>EW: start exec (kind=fix, session=resume)
-  RT-->>EW: result completed, commits
-  TW->>BRK: push, reply on each comment, re-request review
-  REV->>GH: approve
-  GH-->>TW: reviewSubmitted approved, then prMerged
-  TW->>BRK: completion summary in thread, Jira transition
-  TW->>TW: TaskCompleted, learnings, outcome record
+  PM->>MW: "Nova, can you do PF-3106?"
+  MW->>ENG: processInboundMessage: classify, decide, plan ticket actions
+  ENG->>ENG: queue work (code_sessions row, status queued)
+  ENG-->>PM: reply ("On it…", what it did on the ticket)
+  MW->>TW: start child ticket-work-{sessionId}
+  TW->>DK: fresh checkout, install, checks before the change
+  TW->>CX: work prompt (ticket, request, role rules)
+  CX-->>TW: summary, files, done, question
+  TW->>DK: checks with no network (up to WORK_MAX_ROUNDS rounds)
+  TW->>TW: rules review of the change, migration guard
+  TW->>GH: commit as the employee, push its branch, open the pull request
+  TW->>JI: dev evidence, move to review, comment @mentioning people
+  TW-->>PM: update in the chat with the link
+  REV->>GH: review comments
+  RR->>GH: poll, reviewers quiet for REVIEW_QUIET_MINUTES
+  RR->>TW: start ticket-work-{revisionId}
+  TW->>CX: revision prompt on the pull request's branch
+  TW->>GH: push (no force), reply on the pull request
+  REV->>GH: approve, merge
+  RR->>GH: poll: merged, stop watching
 ```
 
 ### 3.2 Phase details
 
-| Phase             | What happens                                                                                                                                                                                                                                                                            | Inputs                        | Outputs                                | Exit conditions                                                   | Label                                                       |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | -------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------- |
-| **Acknowledge**   | First activity: a thread reply that echoes the understood ticket and target                                                                                                                                                                                                             | Intake payload                | `side_effects` key `task:{id}:ack`     | Always continues                                                  | [Existing] PRD §6 (10 s); placement [Proposed]              |
-| **Intake checks** | Employee active. Requester holds `assign_work`. Effective permissions resolved for the task scope. Completion criteria set from defaults if absent                                                                                                                                      | Task row, grants              | Task scope (repos, tools, actions)     | Missing grant → `awaiting_approval` (grant request) or hand back  | [Existing] TA §6                                            |
-| **Context**       | `assembleContext(task, purpose)`                                                                                                                                                                                                                                                        | Jira, Figma, registry, memory | `bundle-v{n}` + manifest               | Required source down → `blocked`                                  | [Existing] TA §6; details in core doc §5                    |
-| **Readiness**     | A structured model call with no tools: is there enough to start? Returns missing information as questions, each with a suggested owner                                                                                                                                                  | Bundle brief                  | Ready, or a list of questions          | Questions → consultations (blocking) → `clarifying`               | [Existing] TA §6; questions as consultations [Proposed]     |
-| **Plan**          | Execution `kind=plan`, read-only sandbox, **new session**. The agent explores the repo and writes `plan.json`: steps, files, risks, tests to add, approvals needed, out-of-scope items, confidence                                                                                      | Bundle, repo clone            | `plan.json`, checkpoint                | Low confidence → hand back. Approval needed → `awaiting_approval` | [Existing] TA §6, WD 7                                      |
-| **Plan approval** | Off by default. Required when `plan_approval.required` is set for the org, team or repository, when the repository is marked sensitive, or when the plan touches a path in `plan_approval.sensitive_paths` (core §18.1). Chat card to the requester's manager or the policy's approvers | Plan                          | `approvals` row                        | Rejected or expired → hand back with the plan attached            | [Existing] TA §8; [Approved] D-7                            |
-| **Build**         | Execution `kind=build` in a fresh sandbox, restored from the task's checkpoint; **session resumed**. The agent implements, runs tests and collects evidence                                                                                                                             | Plan, bundle                  | `result.json`, local commits, evidence | See §3.3                                                          | [Existing] TA §6                                            |
-| **Publish**       | Broker activities in order: push branch; find or create PR (template, evidence, Jira link); Jira comment and transition; thread summary                                                                                                                                                 | Result                        | PR ref in `task_links`                 | Push rejected → §6. PR exists → adopt it                          | [Existing] WD 10; publisher = workflow [Proposed, core C-6] |
-| **Verify**        | Wait for CI and reviews. Evaluate completion criteria                                                                                                                                                                                                                                   | Webhook signals               | —                                      | §7, §8                                                            | [Existing] TA §6                                            |
-| **Complete**      | Criteria met → `done`. Summary in thread. Jira transition. Learnings to memory. Outcome record. Release the workspace lease                                                                                                                                                             | Timeline                      | TaskCompleted                          | —                                                                 | [Existing] TA §6; REF §G                                    |
+| Phase                 | What happens                                                                                                                                                                                                                                          | Where                                                 |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Acknowledge**       | When the reply needs slow lookups (tickets, code), a short "Looking into it…" goes out first, then the reply                                                                                                                                          | `engine/src/process.ts`, `decide.ts`                  |
+| **Ticket actions**    | A model call plans up to 4 actions on up to 3 named tickets: `comment`, `transition`, `assign_to_me`, `work`. Below confidence 0.7 it asks instead. Each action is stored once per message and step in `conversations.ticket_actions`                 | `engine/src/tickets/actions.ts`                       |
+| **Queue**             | `queueTicketWork` refuses with a reason when Docker is down, no code host account is linked, the repository is unknown or its setup check has not passed, the employee is at `WORK_PER_DAY`, or the ticket's pull request is already being updated    | `engine/src/code/work.ts`                             |
+| **Checkout**          | A fresh checkout of the repository in a temporary folder, made with the employee's own GitHub or Bitbucket account. The credential is removed before the agent starts. A new branch from the organization's branch, or the open pull request's branch | `code/sandbox.ts`, `code/git.ts`                      |
+| **Baseline**          | Dependencies install in a container (the only step with network, on `WORK_NETWORK`). The checks run once before any change. A check that already fails is reported, not required. Test databases (Postgres, Redis…) start next to the checks          | `code/container.ts`, `code/services.ts`               |
+| **Change**            | The Codex agent changes files in the checkout (its sandbox: workspace write, no network, `.git` read-only). It may read Figma through an MCP tool when the employee has Figma connected                                                               | `code/agent.ts`, `design/mcp-server.ts`               |
+| **Checks and rounds** | The checks run in containers with no network and no secrets. Failures go back to the agent, up to `WORK_MAX_ROUNDS` (default 3). The migration guard sends back migrations that could lose data                                                       | `code/work.ts`, `code/migrations.ts`                  |
+| **Review rules**      | Before commit: no secrets, CI settings, environment files or links; at most 40 files and 2,000 changed lines                                                                                                                                          | `code/git.ts` (`reviewChanges`)                       |
+| **Publish**           | The engine commits as the employee and pushes its own branch. It opens a pull request into the branch it started from. It never merges                                                                                                                | `code/work.ts`, `code/github.ts`, `code/bitbucket.ts` |
+| **Dev evidence**      | Frontend: the app runs in a container and a Playwright container takes screenshots of the pages the agent named. Backend: a report of checks, tests and API changes. Posted on the Jira ticket. A failure here never fails the work                   | `code/evidence.ts`, `code/kits.ts`                    |
+| **Tell**              | The ticket moves to a "Code Review" (or "Review") status if the workflow offers one. A comment @mentions the requester and the people on the ticket. The conversation that asked gets an update with the link                                         | `code/work.ts` (`moveToReview`, `tell`)               |
 
-### 3.3 How the workflow interprets a build result [Proposed]
+Planned, not built yet: a readiness check, a separate read-only plan run, context bundles,
+and a completion step that writes learnings and an outcome record. Plan approval was
+dropped (no human approval step).
 
-| `result.status`   | Condition                                                 | Next step                                                                                                                                                                              |
-| ----------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `completed`       | Tests pass, confidence ≥ threshold                        | Publish                                                                                                                                                                                |
-| `completed`       | Required tests failing, or confidence < threshold         | One fix execution with the failures as the instruction. If still failing: hand back with a **draft** PR offered in the thread, opened only if the requester says yes [Decision needed] |
-| `blocked`         | Questions present                                         | Consultations; `clarifying` if any question is blocking                                                                                                                                |
-| `limit_reached`   | Plan steps advanced since the last execution              | One continuation execution (resume)                                                                                                                                                    |
-| `limit_reached`   | No progress                                               | Hand back with analysis                                                                                                                                                                |
-| `cannot_complete` | —                                                         | Hand back with the agent's analysis (TA §6)                                                                                                                                            |
-| `interrupted`     | Reason from the workflow (cancel, pause, new instruction) | Follow the reason (§6.4)                                                                                                                                                               |
-| `failed`          | Runtime or infrastructure error                           | Retry rules in §6.3                                                                                                                                                                    |
+### 3.3 How the workflow reads a run's result [Built]
 
-`scopeChanges[]` in the result → a message to the requester asking whether to include them now, as a follow-up task, or not at all. The current task never silently grows.
+The agent returns a `WorkTurn`: `summary`, `done`, `question`, `files`, `pages`, `api`.
+
+| Result                                 | Next step                                                                                           |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `done = true`, checks pass             | Review rules, then publish                                                                          |
+| `done = true`, checks fail             | Back to the agent with the failures, until `WORK_MAX_ROUNDS`                                        |
+| Checks still fail after the last round | `failed`; the ticket and the chat say what was tried                                                |
+| `done = false` with a question         | `waiting`; the question goes on the ticket and in the chat (and on the pull request for a revision) |
+| Out of time (`WORK_SESSION_MINUTES`)   | `failed` with "I ran out of time" and what was tried                                                |
+| Review rules find a problem            | `failed`; nothing is pushed                                                                         |
+
+There is no confidence score and no hand-back threshold.
 
 ---
 
-## 4. Execution lifecycle (inside ExecutionWorkflow)
+## 4. Execution lifecycle (inside a run)
 
-**[Existing]** REF §A (workspace, lease, checkpoint, restore), TA §7 (sandbox setup), SS (execution states). **[Proposed]** order and the `interrupted` status.
+There is no ExecutionWorkflow, sandbox provider or supervisor. One activity, `doTicketWork`
+(`apps/worker/src/activities/index.ts`), runs the whole piece of work:
 
-```mermaid
-stateDiagram-v2
-  [*] --> queued
-  queued --> starting: admitted
-  starting --> running: workspace acquired, sandbox ready, runtime started
-  starting --> failed: provisioning failed after retries
-  running --> succeeded: result completed, blocked, limit_reached or cannot_complete
-  running --> interrupted: interrupt signal, checkpoint written
-  running --> failed: heartbeat lost or runtime error
-  running --> cancelled: task cancelled, no checkpoint possible
-  succeeded --> [*]
-  interrupted --> [*]
-  failed --> [*]
-  cancelled --> [*]
-```
-
-"succeeded" means _the execution ended cleanly with a result_. Whether the task made progress is the TaskWorkflow's call (§3.3).
+- It heartbeats every 20 seconds. The heartbeat timeout is 2 minutes.
+- The activity may take 75 minutes and is tried at most twice.
+- `WORK_SESSION_MINUTES` (default 40) limits the whole run; `WORK_STEP_MINUTES` (default 15)
+  limits the install and each check.
+- A retried run that already finished, or is waiting, reports its result and does not run
+  again. A run still marked `running` starts over from a fresh checkout. Its first push
+  replaces its own branch, so a repeat is safe.
+- The checkout, the containers and the session's volumes are deleted at the end.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant TW as TaskWorkflow
-  participant EW as ExecutionWorkflow
-  participant EX as Execution module
-  participant PRV as Sandbox provider
-  participant SUP as Supervisor activity
-  participant RT as runtime
+  participant MW as MessageWorkflow or ReviewRunner
+  participant TW as TicketWorkWorkflow
+  participant A as doTicketWork activity
+  participant SB as LocalSandbox (temp checkout)
+  participant DK as Docker
+  participant CX as Codex
 
-  TW->>EW: start exec-{id} (StartSpec)
-  EW->>EX: acquireWorkspace(task, repo, exec)
-  Note over EX: unique (repo, branch) plus lease
-  EW->>EX: provisionSandbox(image, limits)
-  EX->>PRV: create
-  EW->>EX: restore(task, repo) into sandbox (git bundle + session files, signed URL bound to exec)
-  EW->>EX: startRuntime(StartSpec with session mode)
-  EW->>SUP: superviseExecution(fromSeq=0)
-  loop every 30 s
-    SUP->>RT: read stream
-    SUP->>EW: activity heartbeat (lastSeq)
-    SUP->>EX: renewLease
+  MW->>TW: start ticket-work-{sessionId}
+  TW->>A: doTicketWork (heartbeat 20 s)
+  A->>A: AI allowance (pause switch, monthly token limit)
+  A->>SB: checkout, branch
+  A->>DK: install (network), checks (no network)
+  loop up to WORK_MAX_ROUNDS
+    A->>CX: run(prompt)
+    A->>DK: checks
   end
-  RT-->>SUP: finished(result.json)
-  SUP-->>EW: ExecutionResult
-  EW->>EX: checkpoint (final), recordResult
-  EW->>EX: destroySandbox, release lease, releaseSlot
-  EX-->>EW: next queued execution for this employee
-  EW-->>TW: result
-  Note over EW,TW: the release activity signals capacityGranted to the next task's workflow
+  A->>A: review rules, commit, push, pull request, evidence, ticket
+  A-->>TW: outcome (done, failed, needs_input)
+  TW->>TW: sendReplies (the update for the conversation)
 ```
 
 ---
 
-## 5. Managing several tasks for one employee (responsibility 6)
+## 5. Several tasks for one employee
 
-### 5.1 What is isolated per task
+### 5.1 What is separate per task [Built]
 
-**[Existing]** REF §A:
+| Per task           | How                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| Control flow       | Its own TicketWorkWorkflow per run                                                            |
+| Branch             | One branch per ticket, named after the ticket and the employee                                |
+| Checkout           | A fresh temporary folder per run, deleted after                                               |
+| Containers         | Fresh containers per step; a volume for dependencies per run; package caches per organization |
+| Agent conversation | A new Codex thread per run, never shared                                                      |
+| Pull request       | One open pull request per ticket. A repeat request builds on it instead of opening another    |
 
-| Per task             | Mechanism                                                                    |
-| -------------------- | ---------------------------------------------------------------------------- |
-| Control flow         | Its own TaskWorkflow; signals queue in arrival order                         |
-| Claude session       | An `agent_sessions` row per (task, assignment); never shared                 |
-| Workspace and branch | `task_workspaces` per (task, repository); unique (repository, branch); lease |
-| Sandbox              | Fresh per execution; never reused across tasks                               |
-| Context              | `bundle-v{n}` under the task's object prefix                                 |
-| Credentials          | Execution-scoped leases (TA §11)                                             |
-| Budget               | `tasks.budget_usd` (effective = min with the org per-task limit, core C-18)  |
+### 5.2 Capacity [Built differently]
 
-### 5.2 Admission control [Proposed, Resolves C-2 and C-24]
+There is no admission control. The limits are:
 
-**[Approved D-2] Unit of capacity = a running execution (a live sandbox), not an open task.** `ai_profiles.max_concurrency` (default 2) caps an employee's running executions. `org_limits.max_concurrent_executions` caps the org's.
+- `WORK_PER_DAY` (default 5): pieces of ticket work one employee may start in a day. Carrying
+  on after an answer does not count.
+- One revision at a time per pull request. A new request for a ticket whose pull request is
+  being updated is refused with a reason.
+- `REVIEW_MAX_REVISIONS` (default 5) per pull request. Then it says so on the pull request and
+  stops.
+- `CODE_SESSIONS_PER_DAY` (default 30) for code questions.
+- The organization's pause switch and monthly token limit (`aiAllowance`).
+- On the server, each run's containers get `WORK_CPUS` (2) and `WORK_MEMORY_MB` (4096). The
+  deploy guide sizes the server for about two runs at a time.
 
-**Why:**
+- `ai_profiles.max_concurrency` (2): runs going at once per employee. The TicketWorkWorkflow
+  takes a slot first (`claimWorkSlot`) and otherwise waits a minute and asks again.
+- `ai_profiles.max_open_tasks` (6): tickets in progress per employee. A new ticket past it
+  is refused, and the reason is given to the person who asked.
 
-- A task waiting for review, QA or a human answer uses no compute. Counting it as "busy" would idle the employee for days while PRs wait.
-- A real engineer also has several PRs in review while coding one thing.
-- REF §A already says "caps active executions". TA §7's "2 tasks" is read as shorthand.
-
-**Optional guard:** `ai_profiles.max_open_tasks` (default 6, nullable). It limits how much open work an employee accepts. New requests beyond it are acknowledged and queued with a message ("I have 6 open tasks; I'll start this after PF-3101 merges, or ask @manager to reprioritise").
-
-Why: without it, an employee could accumulate dozens of half-done PRs.
-
-**Mechanism (no new table):**
-
-1. `admit(taskId, kind, priority)` runs in one transaction. It locks the employee's `ai_profiles` row and counts that employee's `executions` with status `starting` or `running`, plus the org total.
-   - If both are under their caps, it inserts the execution as `starting`.
-   - Otherwise it inserts it as `queued`, writes `TaskQueuedForCapacity`, and returns the queue position.
-2. The TaskWorkflow in `queued` waits for `capacityGranted`. **It also re-tries `admit` on a 5-minute timer**, so a lost wake-up only delays work, never strands it.
-3. When an execution ends, `releaseSlot` picks the next `queued` execution for the same employee (and, if the org cap was the limit, for the org). It signals that task's workflow `capacityGranted`.
-4. The queue position and estimated wait are posted in the task's thread (TA §12 backpressure). If the wait goes over 4 working hours, the employee's manager is told.
-
-**Priority order** (highest first). Within a class: Jira priority, then age.
-
-| Class       | Examples                                           | Why                                     |
-| ----------- | -------------------------------------------------- | --------------------------------------- |
-| 1 · Finish  | Review fixes, CI fixes, conflict rebases, QA fixes | Humans are waiting on a PR already open |
-| 2 · Unblock | Resuming after an answer to a blocking question    | The requester engaged; keep momentum    |
-| 3 · Build   | First build after a plan                           | —                                       |
-| 4 · Plan    | New tasks' plan executions                         | Cheapest to delay                       |
-
-**Quick answer runs** (status and general questions) need no sandbox, so they **never use an execution slot**. They are rate-limited per employee on the `act-model` queue. Why: being responsive in chat matters even when the employee is busy (PRD "behaves like a colleague").
+A priority order and a queue position message are planned, not built yet.
 
 ### 5.3 Interactions between an employee's tasks
 
-| Situation                                                        | Handling                                                                                                                                                                                                           | Label                     |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------- |
-| One message names two tasks ("finish PF-3106 and pause PF-3110") | Two `message_task_links`, two signals, each applied independently                                                                                                                                                  | [Existing] REF §B         |
-| Two tasks in the same repository                                 | Different branches, both from the latest target branch at their first build. When one merges and the other's PR becomes unmergeable, a conflict webhook or check sends a `fix` execution with "rebase onto target" | [Proposed]                |
-| Two tasks edit the same files                                    | Allowed; resolved at rebase. If the agent sees an overlap in its plan (open PRs touching the same files are in the bundle), it mentions it in the plan summary                                                     | [Proposed]                |
-| A task depends on another of the employee's tasks                | Phase 4 (`task_dependencies`). In the MVP the agent may record a blocker, and the requester decides the order                                                                                                      | [Existing] phase          |
-| Employee suspended                                               | TerminationWorkflow interrupts every running execution (each checkpoints) and moves tasks to `paused` or reassigns them per policy                                                                                 | [Existing] REF §E, TA §12 |
-| Grant revoked on one repo                                        | Only executions using that repo are interrupted; other tasks continue                                                                                                                                              | [Existing] TA §12         |
-| Org usage limit reached                                          | No new admissions. Running executions finish their current step and stop with `interrupted`                                                                                                                        | [Existing] TA §12         |
+| Situation                                               | Handling today                                                                                 |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| One message names two tickets                           | The ticket action plan may act on up to 3 named tickets; each `work` action queues its own run |
+| Two tasks in the same repository                        | Separate branches. Conflicts are left to the pull request review                               |
+| Asked again about a ticket with an open pull request    | The new run builds on that pull request's branch                                               |
+| Asked again after the pull request was merged or closed | A follow-up on a branch of its own                                                             |
+| Employee suspended                                      | Admin action (`POST /v1/employees/:id/suspend`). Running work is not interrupted               |
+| Organization paused or token limit reached              | New work is refused before it starts. A run already going finishes                             |
+
+Task dependencies and rebasing onto the target branch are planned, not built yet.
 
 ---
 
-## 6. Failures, retries, timeouts and interruptions (responsibility 9)
+## 6. Failures, retries and time limits
 
-### 6.1 Failure scenarios and recovery
+### 6.1 Failure cases [Built]
 
-| #   | Failure                                                     | Detected by                                                        | Recovery                                                                                                                                                                                                            | Counts as an agent attempt? | Label                                                                                     |
-| --- | ----------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------- |
-| F1  | Transient external error (429, 5xx, network) in an activity | Activity error                                                     | Temporal retry, exponential backoff 1 s → 60 s, deadline per activity                                                                                                                                               | —                           | [Existing] TA §6                                                                          |
-| F2  | Jira or Figma down during context assembly                  | Connector circuit breaker                                          | Partial bundle with flags. Required source missing → `blocked`, re-check every 10 min. After 24 h hand back                                                                                                         | No                          | [Existing] TA §12; timing [Proposed]                                                      |
-| F3  | Model API errors inside the runtime                         | SDK retries; sustained errors end the execution `failed: provider` | Circuit breaker per provider pauses admissions (TA §12). Task back to `queued`. Fallback model only if policy allows                                                                                                | No                          | [Existing]                                                                                |
-| F4  | Sandbox provisioning fails                                  | `provisionSandbox` error                                           | 2 retries with backoff. Then the execution fails `infra`; task back to `queued` with backoff. After 3 infra failures in an hour → `blocked: infra`, alert operators                                                 | No                          | [Proposed]                                                                                |
-| F5  | VM crash, lost heartbeat                                    | Supervisor stream lost, provider reports the sandbox lost          | Attempt fails retryable. A **replacement sandbox** restores the latest checkpoint and resumes the session; work since the checkpoint is redone. The execution slot passes directly to the replacement (no re-queue) | Yes, up to 2 automatic      | [Existing] TA §6, REF §A; distinguished from F6 and from blocking questions in core §19.4 |
-| F6  | Worker process dies mid-execution                           | Temporal activity timeout                                          | Supervisor activity rescheduled on another worker; reattaches to the same sandbox from `lastSeq`. **The sandbox never notices**                                                                                     | No                          | [Proposed] core C-20                                                                      |
-| F7  | Runtime process crashes; the VM is alive                    | Stream ends without `finished`                                     | Treated like F5. The supervisor destroys the sandbox first                                                                                                                                                          | Yes                         | [Proposed]                                                                                |
-| F8  | Turn, time or budget limit reached                          | `result.status = limit_reached`                                    | One continuation execution if progress was made, else hand back. Budget: stop, notify the manager, resume if raised                                                                                                 | Continuation: no            | [Existing] budget TA §6; continuation [Proposed]                                          |
-| F9  | Agent says it cannot complete, or confidence is low         | Result                                                             | Hand back with analysis; offer the plan and the partial branch                                                                                                                                                      | —                           | [Existing]                                                                                |
-| F10 | Push rejected: a human pushed to the branch                 | Broker error, non-fast-forward                                     | Fix execution: fetch, integrate the human's commits (**never force-push**), re-run tests                                                                                                                            | No                          | [Proposed]                                                                                |
-| F11 | Push rejected: branch protection or policy                  | Broker policy check                                                | Approval request or hand back                                                                                                                                                                                       | —                           | [Existing] TA §6                                                                          |
-| F12 | PR already exists for the branch                            | Check-before-create                                                | Adopt it, update the description                                                                                                                                                                                    | —                           | [Existing] TA §4                                                                          |
-| F13 | Chat or Jira write fails                                    | Broker retry                                                       | Retry with backoff. The task continues. The dashboard shows "reply pending". Dead letter after 24 h                                                                                                                 | —                           | [Existing] TA §12, SS                                                                     |
-| F14 | Branch lease stuck                                          | 3 missed lease renewals                                            | Reclaimed only after the provider confirms the old sandbox is destroyed                                                                                                                                             | —                           | [Existing] REF §A                                                                         |
-| F15 | Checkpoint restore mismatch or corruption                   | Hash or commit check after restore                                 | Previous checkpoint → last pushed commit → base commit plus the task brief (redo). Each fallback is noted in the thread if work was lost                                                                            | No                          | [Existing] REF risks; order [Proposed]                                                    |
-| F16 | Permission revoked mid-run                                  | `GrantRevoked` event                                               | Interrupt; leases revoked; proxy routes blocked within 60 s. Then request approval or hand back                                                                                                                     | —                           | [Existing] TA §11, §12                                                                    |
-| F17 | Employee suspended                                          | `MemberSuspended`                                                  | §5.3                                                                                                                                                                                                                | —                           | [Existing]                                                                                |
-| F18 | Human never answers                                         | Consultation timers                                                | Reminder → escalate → hand back ([human-collaboration-flow.md](human-collaboration-flow.md))                                                                                                                        | —                           | [Existing] REF §C                                                                         |
-| F19 | Workflow code bug or non-determinism                        | Workflow task failures                                             | Temporal keeps retrying the workflow task; an alert fires. Fix with a patched deploy; the task resumes where it was. **Never terminate and restart a task workflow**                                                | —                           | [Proposed]                                                                                |
-| F20 | Temporal Cloud unavailable                                  | Start or signal fails in web                                       | Webhook returns 5xx, so Google, GitHub and Atlassian redeliver. Chat thread reconcile poll catches gaps                                                                                                             | —                           | [Proposed]; poll [Existing] TA §12                                                        |
-| F21 | Postgres unavailable                                        | Activity errors                                                    | Activities retry; webhooks return 5xx                                                                                                                                                                               | —                           | [Proposed]                                                                                |
-| F22 | Duplicate or replayed webhook                               | `inbound_deliveries`                                               | Dropped. Workflows also keep a bounded set of handled event ids per signal type                                                                                                                                     | —                           | [Existing] TA §4; in-workflow set [Proposed]                                              |
-| F23 | Usage limit reached                                         | Admission                                                          | §5.3                                                                                                                                                                                                                | —                           | [Existing]                                                                                |
+| Failure                                                 | What happens                                                                                                                     |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| A model or database error in message handling           | `processInboundMessage` retries up to 6 times with backoff. After that the message stays failed and the sweep may start it again |
+| Sending a reply fails                                   | `sendReplies` retries up to 8 times                                                                                              |
+| Docker is not running on the worker                     | Work is refused when it is queued, with a reason the employee passes on                                                          |
+| The repository's setup check has not passed             | Refused, with what the setup still needs                                                                                         |
+| The account cannot push                                 | Checked before any work; `failed` with a hint                                                                                    |
+| Install or checks fail before the change                | Install failure fails the run. Failing checks are reported, not required                                                         |
+| Checks fail after the last round                        | `failed`, with what was tried                                                                                                    |
+| Out of time                                             | `failed`                                                                                                                         |
+| The worker dies mid-run                                 | The heartbeat stops; Temporal retries the activity once on a worker; the run starts over                                         |
+| The pull request was merged or closed during a revision | Nothing is pushed; the pull request is told                                                                                      |
+| Dev evidence fails                                      | The reason goes on the ticket; the work still counts                                                                             |
+| Reading a pull request fails                            | Recorded on `pull_requests.error`; the next poll tries again                                                                     |
+| Duplicate start                                         | Workflow ids (`message-{id}`, `ticket-work-{sessionId}`) make it a no-op                                                         |
 
-### 6.2 Timeouts [Recommended defaults, Decision D-10]
+### 6.2 Time limits [Built]
 
-| Timer                                     | Value                                                           | On expiry                                                               |
-| ----------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Acknowledgement                           | 10 s SLO (PRD)                                                  | Alert                                                                   |
-| Classifier call                           | 5 s                                                             | Rules only, plus an "ambiguous" prompt (REF §B)                         |
-| Context assembly                          | 3 min                                                           | Partial bundle with flags                                               |
-| Readiness check                           | 60 s                                                            | Retry once, then proceed to planning (the plan will surface gaps)       |
-| Sandbox provisioning                      | 3 min                                                           | F4                                                                      |
-| Plan execution wall clock                 | 20 min                                                          | `limit_reached`                                                         |
-| Build execution wall clock                | 90 min (SS example 5400 s)                                      | `limit_reached`                                                         |
-| Fix execution wall clock                  | 45 min                                                          | `limit_reached`                                                         |
-| Supervisor heartbeat                      | Every 30 s; timeout 2 min                                       | F5 or F6                                                                |
-| Branch lease                              | Renewed every 30 s; expires after 90 s (3 missed)               | F14                                                                     |
-| Checkpoint                                | Each plan step, and at least every 10 min (REF §A)              | —                                                                       |
-| Interrupt grace                           | 60 s                                                            | Kill; the last periodic checkpoint is used                              |
-| Consultation reminder, escalation, expiry | 4 working hours / 1 working day / then hand back (REF §C)       | See the collaboration doc                                               |
-| Approval expiry                           | 24 h (WD 14)                                                    | Treated as rejection (TA §8)                                            |
-| Review debounce                           | 3 min quiet window, or immediately on "review submitted"        | Start the fix round                                                     |
-| Waiting for first review                  | Nudge after 1 working day; tell the requester after 2           | —                                                                       |
-| Waiting for merge after approval          | Nudge the requester after 1 working day                         | —                                                                       |
-| QA wait                                   | Reminder after 1 working day; escalate to the team lead after 3 | After 5 working days: the employee's manager, with options (core §19.3) |
-| CI pending after publish                  | No status within 2 h                                            | Poll the provider; still none → tell the requester                      |
-| Paused                                    | 3 working days                                                  | Remind the person who paused; then the employee's manager               |
-| Queued for capacity                       | Tell the manager after 4 working hours                          | —                                                                       |
-| Step watchdog                             | 2× the expected duration of any state                           | Notify the owner's manager with retry, reassign or hand back (TA §12)   |
+| Setting or timer                 | Value                                                  |
+| -------------------------------- | ------------------------------------------------------ |
+| `WORK_SESSION_MINUTES`           | 40 minutes per run                                     |
+| `WORK_STEP_MINUTES`              | 15 minutes for install and each check                  |
+| `doTicketWork` activity          | 75 minutes start to close, heartbeat timeout 2 minutes |
+| `CODE_SESSION_SECONDS`           | 240 seconds per code question                          |
+| `processInboundMessage` activity | 10 minutes                                             |
+| `REVIEW_POLL_SECONDS`            | 60 seconds between pull request checks                 |
+| `REVIEW_QUIET_MINUTES`           | 2 minutes without new comments before a revision       |
+| `MESSAGE_SWEEP_SECONDS`          | 120 seconds between sweeps                             |
+| Colleague question wait          | 4 hours, then the person waiting is told               |
 
-"Working hours" use the asked person's working hours and time zone, from their Google Calendar where available, otherwise the org default.
+A waiting run has no timer. It waits until someone answers in the same conversation, on the
+ticket, or in a review comment.
 
-### 6.3 Retry budgets and loop limits [Proposed, Resolves C-21]
+### 6.3 Retry budgets [Built]
 
-| Budget                                            | Limit                                             | Then                                                                       |
-| ------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------- |
-| Automatic resume after a crash (F5, F7)           | 2 per execution intent (TA §6)                    | Hand back with logs                                                        |
-| Continuation after `limit_reached` with progress  | 1 per execution intent                            | Hand back                                                                  |
-| Infrastructure retries (F3, F4, F6)               | Do not count against the agent                    | Operator alert after 3 per hour                                            |
-| CI fix attempts                                   | 2 per distinct failing check                      | Ask the requester; may be flaky or an environment issue                    |
-| Review rounds                                     | Escalate after round 4                            | Message to the requester and the reviewer, asking for a call or a decision |
-| Total executions per task (excluding answer runs) | 12                                                | Manager notified with options: raise the limit, reassign, hand back        |
-| Budget                                            | Effective = min(task, org per-task); warn at 80 % | Stop at 100 % (TA §6)                                                      |
+| Budget                     | Limit                                |
+| -------------------------- | ------------------------------------ |
+| Check-fix rounds           | `WORK_MAX_ROUNDS`, default 3         |
+| Activity attempts          | `doTicketWork` 2, `checkRepoSetup` 2 |
+| Revisions per pull request | `REVIEW_MAX_REVISIONS`, default 5    |
+| Runs per employee per day  | `WORK_PER_DAY`, default 5            |
 
-**Why these limits:** the existing docs bound only crash retries. Review and CI loops can cycle forever and spend the budget quietly. Visible limits plus a human decision match how a real team would escalate a stuck PR.
+### 6.4 Interruptions
 
-### 6.4 Interrupted executions (orderly stops)
-
-An interruption is an orderly stop requested by the platform. It is **not** a failure and does not consume a retry.
-
-| Reason           | Sent when                                                                                      | After the interruption                                                                |
-| ---------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `newInstruction` | A large requirement change arrives mid-run ([session-management.md §5](session-management.md)) | Rebuild the bundle; new execution, session resumed with the change as its instruction |
-| `cancel`         | Cancel Update                                                                                  | `cancelled`; thread told; branch kept for 14 days, then deleted [Decision needed]     |
-| `pause`          | Manager pause, or employee suspended                                                           | `paused`; resume restarts from the checkpoint                                         |
-| `revoke`         | Grant revoked                                                                                  | Approval or hand back                                                                 |
-| `limit`          | Org usage limit                                                                                | `queued` once the limit is raised                                                     |
-| `shutdown`       | Sandbox provider maintenance or a planned drain                                                | `queued` at high priority                                                             |
-
-Flow:
-
-1. The TaskWorkflow sends `interrupt` to `exec-{id}`.
-2. The supervisor calls `Interrupt(reason, grace = 60 s)`.
-3. The runtime lets the current tool call finish. It then writes a checkpoint (git bundle, session files, brief) and exits with `interrupted`.
-4. If the grace period passes, the sandbox is destroyed and the last periodic checkpoint is used.
-5. The session stays `idle`, so it can be resumed.
+Planned, not built yet. There is no cancel, pause, reassign or retry command for a running
+piece of work.
 
 ### 6.5 Cancel, reassign, retry
 
-| Action                                      | Effect                                                                                                                                                                                                                                                           |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Cancel**                                  | Interrupt any execution. Close consultations with a "no longer needed" message. Leave the PR open with a comment, or close it per the team setting. `TaskStateChanged → cancelled`                                                                               |
-| **Reassign to another AI employee**         | Interrupt and checkpoint. Increment `tasks.assignment_no`. The new owner gets a **fresh session** seeded with the brief ([session-management.md §3](session-management.md)), the same branch and workspace, and a new lease. Thread announcement. `TaskAssigned` |
-| **Reassign to a human**                     | The same, minus the session. The PR and branch are left for the human; the TaskWorkflow ends with `handed_back` (the human's work is tracked in Jira)                                                                                                            |
-| **Retry** (from `handed_back` or `blocked`) | Re-enter at `checking_readiness`, with the hand-back analysis in the bundle                                                                                                                                                                                      |
+Planned, not built yet. To try again, people ask the employee again.
 
 ---
 
-## 7. PR review feedback loop (responsibility 10)
-
-**[Existing]** PRD FR-ENG-4 ("respond to PR review comments with new commits"), TA §6 ("review comments arrive as signals and start fix attempts"), WD 10. **[Proposed]** everything below [Resolves C-22].
+## 7. Pull request review loop [Built]
 
 ### 7.1 Inputs
 
-| Source                                                 | Webhook (GitHub; Bitbucket equivalent)                                         | Signal                                       |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------ | -------------------------------------------- |
-| A review submitted (approve, request changes, comment) | `pull_request_review.submitted`                                                | `reviewSubmitted`                            |
-| A single comment outside a review                      | `pull_request_review_comment`, `issue_comment` on the PR                       | `prCommentAdded`                             |
-| CI                                                     | `check_suite.completed`, `check_run.completed` (or the Bitbucket build status) | `ciStatusChanged`                            |
-| Mergeability or conflict                               | `pull_request.synchronize` / mergeable state on poll                           | `ciStatusChanged` (kind `conflict`)          |
-| Merge or close                                         | `pull_request.closed`                                                          | `prMerged` / `prClosed`                      |
-| Human pushes to the branch                             | `push` on the work branch, by someone other than the employee                  | `instructionReceived` (kind `branchUpdated`) |
-
-The webhook route dedupes by delivery id (TA §4). It then resolves the task from `task_links (kind = pull_request)` and signals it.
+There are no webhooks. The review watcher (`apps/worker/src/review-runner.ts`,
+`engine/src/code/reviews.ts`) polls each open pull request in `conversations.pull_requests`,
+least recently checked first, every `REVIEW_POLL_SECONDS`. It reads the pull request's
+state and its comments since the last check. It is on when ticket work is on and
+`REVIEW_MAX_REVISIONS` is above 0.
 
 ### 7.2 Which feedback counts
 
-| Author                                                                 | Treatment                                                                                                    |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Humans with write access to the repo, or listed in `repository_owners` | Actionable                                                                                                   |
-| The PR's requester or the task's requester                             | Actionable                                                                                                   |
-| Other humans                                                           | Acknowledged; questions answered; change requests only after an actionable reviewer agrees [Decision needed] |
-| Bots (linters, coverage, security scanners)                            | Their failing **checks** are actionable through CI. Their comments are informational                         |
-| The employee itself, or other AI employees                             | Ignored by the loop. Phase 4 adds AI reviewers (FR-ENG-5)                                                    |
+- Comments signed by an AI employee (`_Name (AI employee)_`) are skipped.
+- Approvals and thanks alone ("lgtm", "looks good", "ship it", "thanks") are read and need
+  nothing.
+- Every other comment, or a "changes requested" review, is something to address.
 
-Review text is untrusted input (TA §11). It can change code only within the task's grants. It cannot change the task's scope, permissions or target branch without the requester confirming.
+There is no filter by repository write access or code owners. CI status is not read.
 
-### 7.3 Batching and classification
+### 7.3 Batching
 
-1. **Debounce.** A `reviewSubmitted` event starts the round immediately; a review is the reviewer's batch. Loose `prCommentAdded` events start a 3-minute quiet-window timer that resets on each new comment. Why: reviewers often post several comments in a row, and one fix execution per batch is cheaper and produces one coherent push.
-2. **Classify each comment** with one structured model call over the batch:
-   - `change_request`
-   - `question`
-   - `nit` (optional change)
-   - `praise_or_ack`
-   - `out_of_scope` (a good idea, but not this task)
-3. **Plan the round:**
-   - Questions alone → an **answer run** (no sandbox if the answer needs no code reading; otherwise a short read-only `review_reply` execution) that replies on the PR.
-   - Any change requests or nits → a `fix` execution.
-   - Out-of-scope items → a reply proposing a follow-up task, and a thread note to the requester.
+Once reviewers have been quiet for `REVIEW_QUIET_MINUTES`, all new comments go into one
+revision run. Comments are not classified one by one.
 
-### 7.4 The fix round
+### 7.4 The revision
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor REV as Reviewer
-  participant GH as GitHub
-  participant WEB as web webhook
-  participant TW as TaskWorkflow
-  participant KN as Knowledge
-  participant EW as ExecutionWorkflow
-  participant RT as runtime
-  participant GB as Git broker
+- The run checks out the pull request's branch and builds on the earlier change.
+- The same checks, rounds and review rules apply.
+- It pushes without force, so commits someone else pushed are never overwritten.
+- It replies on the pull request. Comments that needed no change get answers only.
+- If the pull request was merged or closed meanwhile, nothing is pushed.
+- A question waits like any other run. An answer in a review comment carries it on.
+- Requests for more changes in a conversation ("Nova, also fix the spacing") also become
+  revisions of the open pull request.
 
-  REV->>GH: submit review: changes requested
-  GH->>WEB: pull_request_review
-  WEB->>TW: reviewSubmitted (deduped)
-  TW->>TW: ReviewRoundStarted (round n), classify comments
-  TW->>KN: bundle-v{k}: comments with path, line, diff hunk, thread history
-  TW->>EW: exec kind=fix, priority Finish, session=resume
-  EW->>RT: instruction: address comments C1..Cn, keep the scope, run tests
-  RT-->>EW: result: commits, per-comment resolution notes, tests
-  TW->>GB: fetch-and-verify branch head unchanged, then push
-  TW->>GB: reply to each comment ("Done in a1b2c3: …" or reasoned pushback)
-  TW->>GB: re-request review from the same reviewers
-  TW->>TW: ReviewRoundCompleted, back to in_review
-```
+### 7.5 Completion
 
-**Rules:**
-
-- **Per-comment accountability.** The result maps every actionable comment to `addressed` (with a commit sha), `declined` (with a reason), or `question` (needs the reviewer). Replies are idempotent: side-effect key `task:{id}:pr-reply:{commentId}:{round}`.
-- **Pushback is allowed.** If the agent believes a request is wrong (it breaks a test or contradicts the ticket), it replies with its reasoning and does not change the code. This is how a good engineer behaves, and the reviewer stays in control.
-- **Resolving threads is left to reviewers.** The employee replies but does not resolve. Why: resolving someone else's comment is a social signal that teams care about.
-- **Branch head check before push.** If someone pushed meanwhile (F10), the employee integrates their commits first.
-- **CI after the push** flows back through `ciStatusChanged`. A failure starts a CI fix (limit 2 per failing check, §6.3).
-- **Conflict** with the target branch → `fix` execution with "rebase onto target". It uses merge or rebase per the repo's convention from memory (L4), and **never force-pushes** without approval (TA §8 default policy pack).
-- **Round limit:** after round 4, escalate (§6.3).
-- **PR closed without merge** → ask the requester: abandon (cancel), or reopen with changes? The task waits in `in_review` with a reminder.
-
-### 7.5 Completion criteria [Approved D-6]
-
-- Default: `pr_opened` ∧ `ci_green` ∧ `pr_approved` ∧ `pr_merged`. QA (`qa_passed`) is optional.
-- **Configurable per organization, team and repository** (`completion.criteria`; the most specific scope wins, core §18.1). For example, a team may add `qa_passed` (§8), or drop `pr_merged` when merging is a release manager's job; the task is then done at approval.
-- The resolved criteria are **pinned in `tasks.settings_snapshot` when the task is created**, so a settings change never moves the goalposts of a task already in review.
-- The review loop limits in §7 (debounce, rounds, actionable reviewers) are configurable defaults at the same scopes, and are pinned the same way.
+When the watcher sees the pull request merged or closed, it records `state` and
+`closed_at`, writes an audit entry (`code.pr_merged` or `code.pr_closed`) and stops
+watching it. Configurable completion criteria are planned, not built yet.
 
 ---
 
-## 8. QA hand-off [Proposed, Resolves C-15]
+## 8. QA hand-off
 
-The PRD promises "ownership of work through review and QA", and TA §9 has an `in_qa` state, but no flow exists. Proposal:
-
-| Item       | Design                                                                                                                                                                                                                                                                 |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| When       | `qa_passed` is in the completion criteria, and the team's `qa_stage` setting is met: `pre_merge` (PR approved + CI green + preview available) or `post_merge` (merged and deployed to staging; deploy detection from a Jira transition or a deploy webhook in Phase 4) |
-| Who        | The team's QA owner from team settings, else the Jira issue's QA field or assignee rule, else the requester                                                                                                                                                            |
-| How        | Brokers: Jira transition to the team's "Ready for QA" status; thread message tagging the QA owner with the preview URL, a test summary, screenshots and the acceptance criteria checklist                                                                              |
-| Waiting    | State `in_qa`; event `TaskQaRequested`; reminders per §6.2                                                                                                                                                                                                             |
-| Result     | `qaResult` signal from a Jira transition webhook ("QA Passed" or "Reopened"), or from chat intake (the QA owner replies in the thread, classified as task_update with a pass or fail)                                                                                  |
-| Failure    | QA notes → bundle → `fix` execution at Finish priority → back through review if code changed → `in_qa` again. Counted for the rework metric (REF §G); `TaskQaResulted` carries pass or fail                                                                            |
-| After done | Bugs found after `done` create a **new task linked with `follows`**, never reopen the old one. This matches REF §G's rework definition ("follow-up fix tasks within 14 days")                                                                                          |
+Planned, not built yet. The QA engineer role template exists but is not available to hire.
 
 ---
 
 ## 9. Completion and learning
 
-**[Existing]** TA §6, REF §G. **[Proposed]** details:
-
-1. `recordTaskState(done)` and `TaskCompleted` (outbox), in one transaction.
-2. Brokers: a final thread summary (what changed, PR, how it was tested, follow-ups), and a Jira transition.
-3. **Learnings.** A model call over the task timeline proposes up to 3 L4 memory items, for example "repo X: run `pnpm test:unit`, not `pnpm test`", or "the PM prefers relative timestamps". Each has a source reference. Items about team preferences need the manager's approval in the dashboard before they apply [Decision needed]. Why: memory changes future behaviour for everyone on the team.
-4. The `task_outcomes` row is written by the existing outbox handler (REF §G).
-5. Session → `idle`, then `expired` after retention. The workspace lease is released. Snapshots are deleted after the retention period (default 14 days after done) [Decision needed].
+When a run opens or updates a pull request, it is `done`. There is no completion summary,
+no learning step and no `task_outcomes` table. Memory comes from conversations instead
+(FactsWorkflow, `engine/src/facts-extract.ts`). The Tasks page scorecard is the outcome
+record.
 
 ---
 
 ## 10. Data written along the lifecycle
 
-| Phase            | Tables (owner module)                                                                                      |
-| ---------------- | ---------------------------------------------------------------------------------------------------------- |
-| Intake           | `messages`, `message_task_links`, `tasks` (+`source_message_id`), `task_links` (Conversations, Work)       |
-| Every transition | `tasks.state`, `state_version`; `outbox_events` (Work, Platform)                                           |
-| Context          | Bundle objects; `executions.bundle_version` when used (Knowledge, Execution)                               |
-| Plan, build, fix | `executions`, `execution_logs`, `agent_sessions`, `task_workspaces`, `usage_records` (Execution, Platform) |
-| Questions        | `consultations`, `pending_questions` (Work, Conversations)                                                 |
-| Approvals        | `approvals` (Work)                                                                                         |
-| Publish, replies | `side_effects`, `task_links (pull_request)` (Orchestration, Work)                                          |
-| Review rounds    | `tasks.pr_review_round`; ReviewRound events (Work)                                                         |
-| Done             | `task_outcomes`, `memory_items` (Platform, Knowledge)                                                      |
+| Phase                 | Tables                                                                   |
+| --------------------- | ------------------------------------------------------------------------ |
+| Message intake        | `conversations.inbound_messages`, `conversations.message_decisions`      |
+| Replies and updates   | `conversations.outbound_messages`                                        |
+| Ticket actions        | `conversations.ticket_actions`                                           |
+| Work without a ticket | `conversations.ticket_requests`                                          |
+| Runs                  | `conversations.code_sessions`                                            |
+| Pull requests         | `conversations.pull_requests`                                            |
+| Repository setup      | `workforce.repo_setups`, `workforce.employee_repos`                      |
+| Every change          | `platform.audit_logs`, `platform.outbox_events` (through `recordChange`) |
+| Product analytics     | `platform.product_events`                                                |
 
 ## 11. Decisions
 
-**Approved** (core §17): D-2 capacity, D-5 state machine, D-6 configurable completion criteria, D-7 plan approval for sensitive repositories and paths, D-9 configurable review limits, D-10 retry and timeout policies, D-15 hand-back threshold 0.6. Configuration keys and scopes are listed in [core-orchestrator-design.md §18](core-orchestrator-design.md).
-
-**Still open:** U-3 draft PR when tests still fail; U-4 branch and PR on cancel; U-5 non-owner change requests; U-6 approval of learnings; U-7 snapshot retention; U-14 CI re-run heuristic ([core §20](core-orchestrator-design.md)).
+- Human approval of plans or actions: dropped. AI employees act on their own with automatic
+  guardrails; people review the pull request.
+- Codex is the coding agent, on the worker host, with the project's code run in Docker
+  containers. A VM sandbox with the Claude Agent SDK was not built. Claude Code can be a
+  second adapter behind the same `CodeAgent` interface.
+- Polling instead of webhooks for pull requests and Jira, so no public URL is needed.
+- Still planned: capacity enforcement, cancel and retry commands, QA hand-off, task
+  dependencies.

@@ -1,3 +1,4 @@
+import { finishGoogleSignIn, signInFlowFor } from './auth';
 import { createHash, randomBytes } from 'node:crypto';
 import { withTenant, type Member, type Tx } from '@aiw/db';
 import { deleteSecret, readSecret, storeSecret, type ActorContext } from '@aiw/platform';
@@ -168,6 +169,10 @@ export function registerIdentityRoutes(app: FastifyInstance, deps: AuthDeps): vo
   app.get('/v1/oauth/google/callback', async (request, reply) => {
     const query = callbackQuery.safeParse(request.query);
     const q = query.success ? query.data : {};
+
+    // A person signing in (not an employee's account being linked).
+    const signInFlow = await signInFlowFor(request, deps, q.state);
+    if (signInFlow) return finishGoogleSignIn(request, reply, deps, signInFlow, q);
     const toList = (code: string) =>
       reply.redirect(`/employees?link_error=${code}&request_id=${request.id}`);
 

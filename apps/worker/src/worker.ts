@@ -9,6 +9,8 @@ import {
   LocalSandbox,
   createModels,
   emailSender,
+  followUpOverdueQuestions,
+  remindColleagues,
   GoogleTokenBroker,
   GoogleWorkspace,
   TicketDirectory,
@@ -30,6 +32,7 @@ import { NativeConnection, Runtime, Worker } from '@temporalio/worker';
 import { createActivities } from './activities';
 import { loadWorkerConfig } from './config';
 import { ActivityLoggingInterceptor, createTemporalLogger } from './logging';
+import { forwardProductEvents } from './analytics';
 import { sweepConversations, sweepMessages } from './sweep';
 
 const config = loadWorkerConfig();
@@ -194,8 +197,15 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
     ...(config.DOCKER_PATH ? { docker: config.DOCKER_PATH } : {}),
     cpus: config.WORK_CPUS,
     memoryMb: config.WORK_MEMORY_MB,
+    installNetwork: config.WORK_NETWORK,
   });
   const docker = await containers.available();
+  if (docker && !(await containers.installNetworkReady())) {
+    logger.error(
+      { network: config.WORK_NETWORK },
+      'the docker network for installing dependencies does not exist: ticket work will fail until it is created (deploy/README.md)',
+    );
+  }
   // Dev evidence: screenshots of web frontend changes, on the ticket.
   const evidenceVersion =
     config.EVIDENCE_IMAGE === 'off' ? null : playwrightVersionOf(config.EVIDENCE_IMAGE);
@@ -292,6 +302,14 @@ const sweep = async () => {
   sweeping = true;
   try {
     await sweepMessages({ db, client, taskQueue: config.TEMPORAL_TASK_QUEUE, logger });
+    // Questions to colleagues: a reminder halfway through the wait, and when nobody answered
+    // in time, the person who was waiting is told.
+    await remindColleagues({ db, senders, logger }).catch((err: unknown) =>
+      logger.error({ err }, 'colleague reminders failed'),
+    );
+    await followUpOverdueQuestions({ db, senders, logger }).catch((err: unknown) =>
+      logger.error({ err }, 'question follow-up failed'),
+    );
     if (models.llm) {
       await sweepConversations({
         db,
@@ -308,6 +326,35 @@ const sweep = async () => {
   }
 };
 const sweepTimer = setInterval(() => void sweep(), config.MESSAGE_SWEEP_SECONDS * 1000);
+
+// Product events go to Google Analytics when it is set up; they are stored either way.
+const ga =
+  config.GA_MEASUREMENT_ID && config.GA_API_SECRET
+    ? { measurementId: config.GA_MEASUREMENT_ID, apiSecret: config.GA_API_SECRET }
+    : null;
+let forwarding = false;
+const forwardEvents = async () => {
+  if (!ga || forwarding) return;
+  forwarding = true;
+  try {
+    await forwardProductEvents({ db, ga, logger });
+  } catch (err) {
+    logger.error({ err }, 'forwarding product events failed');
+  } finally {
+    forwarding = false;
+  }
+};
+const analyticsTimer = ga
+  ? setInterval(() => void forwardEvents(), config.ANALYTICS_FORWARD_SECONDS * 1000)
+  : undefined;
+if (ga) {
+  logger.info(
+    { every_s: config.ANALYTICS_FORWARD_SECONDS },
+    'product events go to Google Analytics',
+  );
+} else {
+  logger.info('Google Analytics is not set up: product events are stored only');
+}
 
 const googleIntake =
   chatSettings && broker && google
@@ -362,6 +409,7 @@ reviewWatcher?.start();
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     clearInterval(sweepTimer);
+    clearInterval(analyticsTimer);
     void googleIntake?.stop();
     void ticketIntake?.stop();
     void reviewWatcher?.stop();
@@ -382,6 +430,7 @@ try {
   process.exitCode = 1;
 } finally {
   clearInterval(sweepTimer);
+  clearInterval(analyticsTimer);
   await clientConnection.close();
   await connection.close();
   await db.destroy();

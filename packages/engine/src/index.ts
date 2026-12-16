@@ -161,7 +161,15 @@ export {
   postChatReply,
   type ChatDeps,
 } from './google/chat';
-export { sendQueuedReplies, sendReply, type DeliveryDeps } from './channels/delivery';
+export {
+  followUpOverdueQuestions,
+  remindColleagues,
+  sendQueuedReplies,
+  sendReply,
+  type DeliveryDeps,
+} from './channels/delivery';
+export { ANSWER_WAIT_MINUTES, MAX_OPEN_QUESTIONS, MAX_PER_COLLEAGUE_PER_DAY } from './colleagues';
+export { aiAllowance, tokensUsedThisMonth, type Allowance } from './allowance';
 export {
   ensureGmailWatch,
   gmailEmployees,
@@ -231,7 +239,9 @@ export {
 } from './code/container';
 export { workBranchName, WORK_LIMITS } from './code/git';
 export {
+  claimWorkSlot,
   codeHostFor,
+  openTickets,
   queueTicketWork,
   resumeTicketWork,
   runTicketWork,
@@ -296,3 +306,11 @@ export {
   workGuidance,
   type PersonaInput,
 } from './voice';
+
+export {
+  listTasks,
+  type Scorecard,
+  type Task,
+  type TaskPullRequest,
+  type TaskState,
+} from './tasks';

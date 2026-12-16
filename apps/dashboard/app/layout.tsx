@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Inter, JetBrains_Mono } from 'next/font/google';
-import type { ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
+import { Analytics } from '@/components/analytics/analytics';
 import { ClientErrorListener } from '@/components/client-error-listener';
 import './globals.css';
 
@@ -22,6 +23,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body className="font-sans">
         <ClientErrorListener />
         {children}
+        <Suspense fallback={null}>
+          <Analytics />
+        </Suspense>
       </body>
     </html>
   );

@@ -115,6 +115,7 @@ export function Replay() {
     <section
       ref={section}
       id="how-it-works"
+      data-track-view="how_it_works"
       className="scroll-mt-16 border-b border-gray-300 bg-white py-24"
     >
       <div className="mx-auto max-w-5xl px-4 sm:px-6">

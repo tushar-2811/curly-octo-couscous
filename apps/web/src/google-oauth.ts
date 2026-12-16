@@ -11,8 +11,11 @@ export interface GoogleOAuth {
     nonce: string;
     codeChallenge: string;
     scopes: readonly string[];
-    loginHint: string;
-    hostedDomain: string;
+    /** Linking an employee's account: whose account, and its company domain. */
+    loginHint?: string;
+    hostedDomain?: string;
+    /** A person signing in: identity only, no offline access or forced consent. */
+    signIn?: boolean;
   }): string;
   exchangeCode(code: string, codeVerifier: string): Promise<GoogleTokens>;
   verifyIdToken(idToken: string): Promise<GoogleIdClaims>;
@@ -33,6 +36,8 @@ export interface GoogleIdClaims {
   sub: string;
   email: string;
   emailVerified: boolean;
+  /** Display name, when Google shares it. */
+  name?: string | null;
   hostedDomain: string | null;
   nonce: string | null;
 }
@@ -69,7 +74,7 @@ export class HttpGoogleOAuth implements GoogleOAuth {
 
   authorizationUrl(p: Parameters<GoogleOAuth['authorizationUrl']>[0]): string {
     const url = new URL(AUTH_URL);
-    url.search = new URLSearchParams({
+    const params: Record<string, string> = {
       client_id: this.clientId,
       redirect_uri: this.redirectUri,
       response_type: 'code',
@@ -78,14 +83,19 @@ export class HttpGoogleOAuth implements GoogleOAuth {
       nonce: p.nonce,
       code_challenge: p.codeChallenge,
       code_challenge_method: 'S256',
+    };
+    if (p.signIn) {
+      params.prompt = 'select_account';
+    } else {
       // A refresh token every time, and the account picker so the admin can switch
       // from their own account to the employee's.
-      access_type: 'offline',
-      prompt: 'consent select_account',
-      include_granted_scopes: 'true',
-      login_hint: p.loginHint,
-      hd: p.hostedDomain,
-    }).toString();
+      params.access_type = 'offline';
+      params.prompt = 'consent select_account';
+      params.include_granted_scopes = 'true';
+    }
+    if (p.loginHint) params.login_hint = p.loginHint;
+    if (p.hostedDomain) params.hd = p.hostedDomain;
+    url.search = new URLSearchParams(params).toString();
     return url.toString();
   }
 
@@ -122,6 +132,7 @@ export class HttpGoogleOAuth implements GoogleOAuth {
       sub: payload.sub,
       email: payload.email,
       emailVerified: payload.email_verified === true,
+      name: typeof payload.name === 'string' ? payload.name : null,
       hostedDomain: typeof payload.hd === 'string' ? payload.hd : null,
       nonce: typeof payload.nonce === 'string' ? payload.nonce : null,
     };

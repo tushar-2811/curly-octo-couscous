@@ -373,6 +373,8 @@ export interface ChatReplyTarget {
   space_name: string | null;
   space_type: SpaceType | null;
   reply_thread: string | null;
+  /** A question to a colleague: their Google account, to find or start the direct chat. */
+  sender_email?: string | null;
 }
 
 /**
@@ -385,10 +387,17 @@ export async function postChatReply(
   reply: OutboundMessage,
   target: ChatReplyTarget,
 ): Promise<{ externalId: string; alreadySent: boolean }> {
-  if (!target.space_name) {
+  let space = target.space_name;
+  if (!space && reply.kind === 'ask' && target.sender_email) {
+    // A question to a colleague: their direct chat, started if they have none yet.
+    space =
+      (await deps.google.findDirectMessage(auth, target.sender_email))?.name ??
+      (await deps.google.setupDirectMessage(auth, target.sender_email, reply.id)).name;
+  }
+  if (!space) {
     throw new GoogleApiError('bad_request', 'Chat: the message has no space to reply in');
   }
-  const posted = await deps.google.createMessage(auth, target.space_name, {
+  const posted = await deps.google.createMessage(auth, space, {
     // "@Name" becomes a real mention: by Chat id when known, else by email.
     text: renderMentions(reply.body, reply.mentions, (m, h) =>
       h.google_chat ? `<${h.google_chat}>` : m.email ? `<users/${m.email}>` : null,

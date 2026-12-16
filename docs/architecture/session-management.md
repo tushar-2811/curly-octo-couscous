@@ -1,293 +1,204 @@
 # Session Management
 
-Status: **Approved** 2026-11-23 (decisions in [core-orchestrator-design.md §17](core-orchestrator-design.md)) · Part of the Core Orchestrator design set. Labels and source abbreviations are defined in [core-orchestrator-design.md §0](core-orchestrator-design.md).
+Updated 16 Dec 2026 to match the code.
+
+Part of the Core Orchestrator design set. The first version of this document (approved
+23 Nov 2026) designed Claude Agent SDK sessions that live across sandboxes, with
+checkpoints in object storage. That is not built. Ticket work uses the Codex coding agent
+instead, and each run starts a new agent conversation. This document describes what is
+built. Labels are explained in [core-orchestrator-design.md §0](core-orchestrator-design.md).
 
 **Covers:**
 
-- Responsibility 5: when to start a new Claude session and when to resume one.
-- How sessions survive sandboxes, crashes, interruptions and long human waits.
-- How instructions reach a running session.
+- What an agent session is today, and when a new one starts.
+- How work carries on after a question, a review or a new request.
+- What happens to work when a run fails.
+- Instructions that arrive while a run is going.
 
 ---
 
 ## 1. Concepts
 
-| Term              | Meaning                                                                                                                                                                               | Label                                                         |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| **Agent session** | The Claude Agent SDK's conversation state for one task: the transcript files and the session id. Stored as files in object storage between executions                                 | [Existing] TA §7                                              |
-| **Generation**    | A session's lineage number within a task assignment. Starting a _fresh_ session for the same assignment creates generation n+1, with `parent_session_id` pointing to the previous one | [Proposed]                                                    |
-| **Task brief**    | `brief.md`: a one-to-two page handoff note that lets a fresh session continue the task. It is rewritten at every checkpoint                                                           | [Proposed]; REF §A mentions "seeded with the task summary"    |
-| **Checkpoint**    | An atomic set: a git bundle of the workspace + the session files + the brief + a manifest, all taken at the same moment                                                               | [Existing] REF §A; atomicity and brief [Proposed]             |
-| **Assignment**    | The period during which one employee owns the task. Reassignment starts a new assignment                                                                                              | [Existing] PRD §3; stored as `tasks.assignment_no` [Proposed] |
+| Term             | Meaning today                                                                                                                                                | Where                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| **Run**          | One piece of ticket work or one code question: a row in `conversations.code_sessions` (`kind = 'change'` or `'question'`)                                    | `engine/src/code/work.ts`, `questions.ts` |
+| **Agent thread** | One Codex conversation (`@openai/codex-sdk`), started by `CodexAgent.startWork` or `CodexAgent.ask`. It lives only for one run                               | `engine/src/code/agent.ts`                |
+| **Round**        | One turn of the thread in ticket work: the agent changes code, the checks run. Failures go back as the next turn of the same thread, up to `WORK_MAX_ROUNDS` | `code_sessions.rounds`                    |
+| **Carrying on**  | A new run that continues earlier work: after an answer (`continues` → the waiting run), or a revision of an open pull request (`pull_request_id`)            | `code_sessions.continues`, `continued_by` |
+| **Checkout**     | A fresh temporary folder with the repository, plus a private folder for the agent's own state (`HOME`, `CODEX_HOME`). Both are deleted at the end of the run | `engine/src/code/sandbox.ts`              |
 
-**Existing rules (TA §7, REF §A), kept unchanged:**
-
-1. New session per task assignment, seeded with the context bundle and plan.
-2. Continue the session for later attempts on the same task (review fixes, retries, answers) while within retention, by restoring the session files into the new sandbox and resuming by session id.
-3. Start fresh with a written summary when the session has expired, grown too large, or the model or provider changed.
-4. Never share a session across tasks or employees. Long-term knowledge lives in employee memory (L4), not in sessions.
-
-This document turns those rules into precise conditions, a state machine, contracts and failure handling.
+Planned, not built yet: task briefs, generations, checkpoints and assignments. The design's
+rule "never share a session across tasks or employees" holds trivially: a thread never
+outlives its run.
 
 ---
 
-## 2. Session state machine [Proposed]
+## 2. Session states
 
-```mermaid
-stateDiagram-v2
-  [*] --> active: execution starts with mode=new
-  active --> idle: execution ends with a checkpoint
-  idle --> active: next execution resumes it
-  idle --> expired: idle longer than retention, or task done plus retention
-  idle --> superseded: fresh generation started (size, model change, retry policy)
-  active --> corrupt: restore or integrity check failed
-  idle --> corrupt: files missing or hash mismatch
-  active --> superseded: reassignment
-  superseded --> [*]
-  expired --> [*]
-  corrupt --> [*]
-```
+There is no `agent_sessions` table and no session state machine. The run's own status
+(`queued`, `running`, `waiting`, `resumed`, `done`, `failed`) is the only state. See
+[task-lifecycle.md §2.2](task-lifecycle.md).
 
-- **active:** attached to exactly one running execution. Guarded by the task's single-writer rule (one execution per task, REF §A). Two executions can therefore never write to the same session.
-- **idle:** files at rest in object storage. **A task waiting for a human, a review or QA holds an idle session and no sandbox.** This is how "wait without consuming compute" (FR-COL-1) is met.
-- **superseded / expired / corrupt:** never resumed again. Their files are kept for audit until the retention period ends (TA §13 transcripts), then deleted.
+A run that waits for an answer keeps nothing alive: no checkout, container or thread. This
+meets the design's goal of waiting without using compute, in a simpler way.
 
 ---
 
-## 3. Deciding: new or resume (responsibility 5)
+## 3. New or carried on
 
-### 3.1 Decision procedure [Proposed]
+### 3.1 The rule [Built]
 
-The decision runs as one activity, `decideSession(taskId, executionKind)`, before every execution. The result is recorded in `executions.session_mode` (`new` or `resume`), with a reason code. Why record it: every "why did the agent forget X?" question can then be answered from data.
+Every run starts a new agent thread. Work carries on through git and the prompt, not
+through a stored conversation:
 
-```mermaid
-flowchart TB
-  S[Next execution for task T] --> K{Execution kind = answer?}
-  K -- yes --> NA[No session: sandbox-free model call with the brief and thread context]
-  K -- no --> A{Current assignment has a session?}
-  A -- no --> NEW1[NEW: first execution of the assignment - plan]
-  A -- yes --> ST{Session status idle?}
-  ST -- no: expired, corrupt, superseded --> NEWB[NEW generation seeded with brief]
-  ST -- yes --> R{Idle age within retention? default 7 days}
-  R -- no --> NEWB
-  R -- yes --> M{Same model family and compatible SDK version?}
-  M -- no --> NEWB
-  M -- yes --> Z{Size OK? context estimate under 60 percent of window and 3 or fewer compactions}
-  Z -- no --> NEWB
-  Z -- yes --> P{Policy forces fresh? retry after hand-back, or re-plan after major change}
-  P -- yes --> NEWB
-  P -- no --> RES[RESUME by session id after restoring files]
-  RES --> V{Restore verified? hashes and commit match the manifest}
-  V -- no --> NEWB
-  V -- yes --> GO[Start runtime with mode=resume]
-```
+| Situation                                                 | What the new run gets                                                                                                                                             |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First work on a ticket                                    | A new branch from the organization's branch. The work prompt: the ticket, the request with the conversation before it, the employee's role rules and instructions |
+| An answer to the agent's question                         | The same ticket and repository. The request plus "You asked: …" and "{name} answered: …". It does not count against `WORK_PER_DAY`                                |
+| Review comments on its pull request                       | The pull request's branch, with the earlier change. The revision prompt with the comments. Never starts over                                                      |
+| A new request in a conversation, pull request open        | Treated like review comments on that pull request's branch                                                                                                        |
+| A new request after the pull request was merged or closed | A follow-up on a branch of its own                                                                                                                                |
+| A code question                                           | A read-only thread on a fresh checkout. A retried message reuses its stored answer                                                                                |
 
-### 3.2 The conditions and why each exists
+Within one run, the thread is reused across rounds, so the agent sees its own earlier
+changes and the check failures.
 
-All defaults below are approved as **configurable defaults** (org or team scope, core §18.1). The task and assignment rules are fixed invariants (core §19.1).
+### 3.2 The planned resume policy
 
-| Condition                        | Default                                                                         | Why                                                                                                                                                                                                                                                                  | Label                                               |
-| -------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Same task, same assignment       | Required                                                                        | Sessions hold task-specific reasoning and, possibly, content from that task's audience. Sharing across tasks would leak context and break isolation (REF §A, TA §11). A new assignee is a different "person" and must not inherit another employee's reasoning trail | [Existing] rule; assignment check [Proposed]        |
-| First execution of an assignment | New                                                                             | The plan run explores the repo with a clean context; the bundle and plan seed it                                                                                                                                                                                     | [Existing] TA §7                                    |
-| Status `idle`                    | Required                                                                        | Only a cleanly checkpointed session is safe to resume                                                                                                                                                                                                                | [Proposed]                                          |
-| Idle age ≤ retention             | 7 days [Decision D-8]                                                           | After a long gap, the transcript describes a codebase and conversation that have moved on, and the brief plus a fresh look is more reliable. Also bounds storage                                                                                                     | [Existing] "within retention"; value [Proposed]     |
-| Model family and SDK version     | Same family; SDK major version equal                                            | Transcript formats and tool schemas can change between versions, and a different model may misread another's reasoning trail                                                                                                                                         | [Existing] TA §7; SDK check [Proposed]              |
-| Size                             | Context estimate < 60 % of the model's window **and** ≤ 3 automatic compactions | Each compaction loses detail; beyond a few, a purpose-written brief beats a summary of a summary. The 60 % leaves room for the fix instructions and the tool outputs                                                                                                 | [Existing] "grown too large"; thresholds [Proposed] |
-| Retry after hand-back            | Fresh                                                                           | A hand-back means the previous line of reasoning failed. A fresh session with the hand-back analysis in the brief avoids repeating it                                                                                                                                | [Proposed]                                          |
-| Major requirement change         | Fresh _or_ resume, depending on impact (§5)                                     | A small change fits the current reasoning. A major one may be better served by a clean re-plan; resume is the default unless the impact is `major` and the plan is invalidated                                                                                       | [Proposed]                                          |
-| Restore verification             | Must pass                                                                       | A session whose git state does not match its manifest would reason about code that is not there                                                                                                                                                                      | [Proposed]; REF risks                               |
+The resume conditions (idle at most 7 days, context under 60 % of the window, at most 3
+compactions, same model and SDK version, fresh after a hand-back) are not built. They have
+nothing to apply to while threads end with their run.
 
-### 3.3 Per execution kind
+### 3.3 Per kind of run
 
-| Kind                                         | Session                                                                                                          | Notes                                                                                                                                                                            |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plan`                                       | New at the start of an assignment. On re-plan (major change): resume, or fresh if the decision procedure says so | Read-only sandbox                                                                                                                                                                |
-| `build`                                      | Resume (usually the plan's session)                                                                              | WD 7: "build attempt (resume session)"                                                                                                                                           |
-| `fix` (review, CI, QA, conflict)             | Resume                                                                                                           | The reviewer's comments land in the same reasoning context that wrote the code                                                                                                   |
-| `review_reply` (read-only answers on the PR) | Resume, **read-only tool set**                                                                                   | One writer per task still applies; it is queued like any execution                                                                                                               |
-| `answer` (chat status or general question)   | **No session**                                                                                                   | Sandbox-free model call over the brief, the task projection and the thread. It never touches the task session, so a quick chat question can be answered while a build is running |
-| Continuation after `limit_reached`           | Resume                                                                                                           | If the size condition fails, a fresh generation with the brief                                                                                                                   |
+| Kind                                       | Thread                                                                                                    | Sandbox                                               |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Ticket work (`change`)                     | New per run, reused across rounds                                                                         | Codex `workspace-write`, no network, `.git` read-only |
+| Revision (`change` with `pull_request_id`) | New per run                                                                                               | Same                                                  |
+| Code question (`question`)                 | New per question                                                                                          | Codex `read-only`, no network                         |
+| Chat reply                                 | No agent thread: a structured model call (`engine/src/llm.ts`) with the conversation, memory and evidence | None                                                  |
 
-### 3.4 Fresh session seeded with the brief
+There is no separate plan run.
 
-When the decision is `new` for an existing assignment, `StartSpec.session` carries `{mode: "new", seedBriefUri}`. The runtime:
+### 3.4 What replaces the task brief
 
-1. Restores the workspace from the latest checkpoint's git bundle. The code is preserved even though the conversation is not.
-2. Starts a new SDK session. The first user turn includes `brief.md`, plus an instruction to verify the brief against the workspace (`git log`, `git diff base..HEAD`) before continuing.
-3. Writes `parent_session_id` and `generation = n+1` to `agent_sessions`.
+Planned, not built yet: a `brief.md` handoff note. Today a new run learns the past from:
 
-**What the brief contains** (the runtime writes it at each checkpoint):
-
-| Section                  | Written by                               | Content                                                                                          |
-| ------------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Task                     | Runtime code                             | Title, Jira key, completion criteria, assignment number, bundle version                          |
-| Plan and progress        | Runtime code, from `plan.json` and state | Steps with done, current or pending                                                              |
-| Decisions and answers    | Agent (handoff note)                     | Choices made and why; answers from consultations, with who answered                              |
-| Workspace                | Runtime code                             | Base sha, head sha, a `git diff --stat` summary, uncommitted files (normally none at checkpoint) |
-| Review history           | Runtime code                             | Per round: the comments and how each was resolved                                                |
-| Open questions and risks | Agent                                    | Anything unresolved                                                                              |
-| Pitfalls                 | Agent                                    | "Tests in `e2e/` need `PLAYWRIGHT_BASE_URL`", and similar                                        |
-
-**Why the agent writes part of the brief:** only the agent knows _why_ it made its choices. A short "write your handoff note" prompt at each checkpoint costs a few hundred tokens and makes every crash, expiry and reassignment much cheaper to recover from. The deterministic parts are written by code, so they are always correct.
+- the ticket, read again from Jira;
+- the request text stored on the run (`code_sessions.request`, up to 8,000 characters),
+  which includes the conversation before it and any question and answer;
+- the branch, which holds every change that was pushed.
 
 ---
 
-## 4. Checkpoints [Existing cadence, Proposed content and atomicity]
+## 4. Checkpoints
 
-**Cadence** (REF §A): at each plan step, and at least every 10 minutes. Also forced on interrupt, on `limit_reached`, and at the end of every execution. **[Resolves core C-7]:** this replaces the "every N turns" cadence in SS and the "snapshot only if follow-up expected" rule in TA §7.
+Not built. Work in progress is never stored outside the checkout. The agent is told to
+change nothing when it has to ask, so a waiting run has nothing to keep. A run that fails
+before pushing loses its changes. Its summary of what it tried is stored in
+`code_sessions.answer` and posted on the ticket.
 
-**Atomicity.** The runtime pauses between tool calls (never mid-tool). It then takes everything listed below at the same instant, so the conversation and the code always agree.
-
-- `git bundle create` of the work branch, plus a stash of any uncommitted changes as a temporary commit on a checkpoint ref.
-- A copy of the SDK session files.
-- `brief.md`.
-- `manifest.json`, recording:
-  - checkpoint sequence number, execution id, session id and generation
-  - SDK version and model
-  - head sha and plan step
-  - sha256 of every file
-
-**Layout** (object storage, encrypted with the org key; TA §11):
-
-```text
-obj://{org}/tasks/{task}/checkpoints/{seq}/
-  repo-{repoId}.bundle
-  session.tar.zst
-  brief.md
-  manifest.json
-```
-
-The runtime then updates `task_workspaces.snapshot_uri`, `agent_sessions.session_uri`, `agent_sessions.last_checkpoint_at` and `brief_uri`. The checkpoint pointer is written last, so a half-written checkpoint is never referenced.
-
-**Retention:** the last 3 checkpoints per task while it is open; the final one for 14 days after done [Decision needed]. Work in progress is never pushed to the remote (REF §A).
+Pushed work is the only durable state. The first push of a ticket's branch replaces it
+(force push, its own branch only). Revisions push without force.
 
 ---
 
-## 5. Instructions to a running session (mid-run changes) [Proposed, Resolves core C-23]
+## 5. Instructions to a running run
 
-**[Existing]** REF §A: new messages during a run are queued as signals and applied at the next safe point, "or passed into the running session as a mid-run instruction when the change is small". REF §B: on a changed requirement, "the employee confirms what it will change".
+Mid-run instructions are planned, not built yet. A message that arrives while a run is
+going is handled as a normal message:
 
-**Impact assessment.** When the TaskWorkflow receives `instructionReceived` or `requirementsChanged` while an execution is running, it runs a quick structured model call. Inputs: the instruction, the current plan and progress, and the completion criteria. Output: `impact ∈ {none, minor, major}`, with a one-line restatement.
-
-| Impact  | Examples                                                                                                                      | Action                                                                                                                                                                                                                |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `none`  | "Thanks!", "FYI the designer is out today"                                                                                    | Remember only. If it was a question, an answer run handles it                                                                                                                                                         |
-| `minor` | "Use the blue variant", "Name the prop `lastSeenAt`", an answer to a non-blocking question, a design link                     | `deliverInstruction` → supervisor `Send(text, source)`: the text arrives as a user turn at the next safe point between tool calls. A thread reply confirms: "Got it, switching to the blue variant"                   |
-| `major` | New or removed acceptance criteria; a different target branch or repo; "also add an API endpoint"; "stop, the design changed" | `interrupt(newInstruction)` → checkpoint → bundle rebuilt with the change → **re-plan** execution (resume, or fresh per §3) → the thread states what will change and asks for confirmation if the scope grew (REF §B) |
-
-**Why a model call decides:** keyword rules cannot tell "use blue" (minor) from "use the new layout" (major). A wrong `minor` costs one wasted step, because the agent re-plans itself if the instruction conflicts. A wrong `major` costs a re-plan. Both are recoverable.
-
-**Safety rules for `Send`:**
-
-- The text is wrapped as untrusted data with the sender's name and role (TA §11).
-- It cannot widen tools or grants; those are fixed in `StartSpec`.
-- Only instructions from members authorized for the task (requester, owner's manager, actionable reviewers) are delivered. Others are answered in the thread but not injected.
+- An answer to a question of a run that is not waiting yet is not attached to it.
+- A new request for a ticket whose pull request is being updated is refused. The employee
+  asks the person to send it again once the update is pushed.
+- Other requests start their own work, within the limits in
+  [task-lifecycle.md §5.2](task-lifecycle.md).
 
 ---
 
-## 6. Data model [Proposed column additions; Existing table]
+## 6. Data model [Built]
 
-`agent_sessions` (Execution module; TA §9: id, org_id, task_id, member_id, runtime, model, session_uri, status, last_used_at):
+`conversations.code_sessions` holds every run. The columns that matter here:
 
-| Column                                      | Type                                             | Purpose                                                    |
-| ------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
-| `assignment_no`                             | int                                              | Ties the session to an assignment (core C-13)              |
-| `generation`                                | int                                              | Lineage within the assignment                              |
-| `parent_session_id`                         | uuid null                                        | The superseded predecessor                                 |
-| `sdk_session_id`                            | text                                             | The SDK's own id for resume                                |
-| `sdk_version`                               | text                                             | Compatibility check                                        |
-| `status`                                    | enum: active, idle, expired, superseded, corrupt | §2                                                         |
-| `brief_uri`                                 | text                                             | Latest brief                                               |
-| `last_checkpoint_seq`, `last_checkpoint_at` | int, timestamptz                                 | Restore target                                             |
-| `token_estimate`, `compactions`             | int, int                                         | Size conditions                                            |
-| `superseded_reason`                         | text                                             | Audit ("size", "model_changed", "retry_after_handback", …) |
+| Column                                         | Purpose                                                      |
+| ---------------------------------------------- | ------------------------------------------------------------ |
+| `kind`                                         | `question` or `change`                                       |
+| `status`                                       | `queued`, `running`, `waiting`, `resumed`, `done`, `failed`  |
+| `agent`, `model`                               | `codex` and the model used                                   |
+| `issue_key`, `repo`, `host`                    | The ticket and the repository                                |
+| `base_branch`, `work_branch`                   | Where it started and its own branch                          |
+| `request`                                      | What was asked, with the conversation, and any answer        |
+| `question`                                     | What it asked, while waiting                                 |
+| `continues`, `continued_by`                    | The run it carries on from, and the one that carried it on   |
+| `pull_request_id`                              | For a revision: the pull request it updates                  |
+| `rounds`, `checks`                             | Check-fix rounds, and the checks of the last round           |
+| `input_tokens`, `output_tokens`, `duration_ms` | Usage, counted toward the monthly token limit                |
+| `answer`, `error`                              | The answer (questions), or what was tried and why it stopped |
 
-`executions` gains `session_mode` (new or resume), `session_id`, `session_reason`.
-
-**Unique constraint:** at most one session with status `active` or `idle` per (task_id, assignment_no). Why: it enforces "never share" and "one current session" in the database, not only in code.
+Only one answer can carry a waiting run on: the claim (`waiting` → `resumed`) is a
+conditional update.
 
 ---
 
 ## 7. Failure and interruption cases
 
-| Case                                            | What exists                             | Recovery                                                                                                                                                                                                                                                                                                                                  | Label                                                                       |
-| ----------------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Crash before the first checkpoint of a plan run | Nothing to resume                       | New session (plan restarts)                                                                                                                                                                                                                                                                                                               | [Proposed]                                                                  |
-| Crash mid-build (VM or runtime)                 | Checkpoint k                            | Restore checkpoint k into a new sandbox; resume the session. The last transcript entry may be an unanswered tool call, so the runtime appends a synthetic tool result: "Execution was interrupted and the workspace restored to checkpoint k (step 3, sha a1b2). Re-check the state before continuing." Work since checkpoint k is redone | [Existing] REF §A; synthetic result [Proposed] [Assumption: validate in S4] |
-| Worker crash                                    | The sandbox is still running            | The supervisor reattaches (core §2); **the session is untouched**                                                                                                                                                                                                                                                                         | [Proposed]                                                                  |
-| Orderly interrupt                               | Final checkpoint                        | Session `idle`; the next execution resumes with the new instruction                                                                                                                                                                                                                                                                       | [Proposed]                                                                  |
-| Interrupt grace exceeded                        | Last periodic checkpoint (≤ 10 min old) | As "crash mid-build"                                                                                                                                                                                                                                                                                                                      | [Proposed]                                                                  |
-| Session files missing or hash mismatch          | The git bundle may be fine              | Mark `corrupt`; fresh generation from the brief, with the workspace from the git bundle                                                                                                                                                                                                                                                   | [Proposed]                                                                  |
-| Git bundle corrupt                              | The session may be fine                 | Previous checkpoint → last pushed commit → base. **Resume is not allowed** if the code state goes back further than the session remembers; start fresh with the brief and state what was lost                                                                                                                                             | [Existing] REF risk mitigation; rule [Proposed]                             |
-| SDK upgrade between executions                  | Old-format session                      | Fresh generation (version check)                                                                                                                                                                                                                                                                                                          | [Proposed]                                                                  |
-| Model change by policy or fallback (TA §12)     | —                                       | Fresh generation                                                                                                                                                                                                                                                                                                                          | [Existing] TA §7                                                            |
-| Context overflow mid-run                        | The SDK compacts automatically          | Counted in `compactions`. Over the limit: checkpoint, then a planned fresh generation at the next execution boundary (never mid-run)                                                                                                                                                                                                      | [Proposed]                                                                  |
-| Task reassigned                                 | —                                       | Session `superseded`; the new owner starts fresh with the brief (task-lifecycle §6.5)                                                                                                                                                                                                                                                     | [Proposed]                                                                  |
-| Employee terminated                             | —                                       | All its sessions expire; files archived per retention (REF §E)                                                                                                                                                                                                                                                                            | [Existing]                                                                  |
+| Case                                                   | What happens                                                                                   |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| The worker dies during a run                           | The activity heartbeat stops. Temporal retries once. The run starts over from a fresh checkout |
+| The agent does not finish in time                      | `failed`, with what it tried                                                                   |
+| Docker stops during a run                              | `failed`: "the machine I run code on (Docker on the worker) stopped running"                   |
+| The agent asks a question                              | `waiting`. The checkout and containers are deleted. The answer starts a new run                |
+| The pull request is merged or closed during a revision | Nothing is pushed; the pull request is told                                                    |
+| The employee is suspended or terminated                | Running work is not interrupted                                                                |
+| Model or Codex version changes                         | No effect: no thread is kept between runs                                                      |
 
 ---
 
 ## 8. Restore sequence
 
+Not built: there is nothing to restore. A run that carries on checks out the branch again:
+
 ```mermaid
 sequenceDiagram
   autonumber
-  participant EW as ExecutionWorkflow
-  participant EX as Execution module
-  participant OBJ as Object storage
-  participant SB as Sandbox
-  participant RT as runtime
+  participant P as Person
+  participant MW as MessageWorkflow
+  participant W as engine (resumeTicketWork)
+  participant TW as TicketWorkWorkflow
+  participant CX as Codex
 
-  EW->>EX: decideSession(task, kind) → resume, session S, checkpoint k
-  EW->>EX: provisionSandbox
-  EX->>OBJ: create signed URLs for checkpoint k (bound to execution id, 15 min)
-  EX->>SB: download and verify sha256 of manifest files
-  SB->>SB: git clone --mirror from the bundle, checkout the work branch, apply the checkpoint ref
-  SB->>SB: verify HEAD = manifest.headSha
-  SB->>SB: unpack session files to the SDK's session directory
-  EX->>RT: Start(mode=resume, sdkSessionId, instruction)
-  RT->>RT: SDK resume by session id, append the synthetic tool result if the last turn is open
-  RT-->>EX: stream: started (generation, step)
-  alt any verification fails
-    EX-->>EW: restore failed (reason)
-    EW->>EX: mark session corrupt, decideSession → new generation with brief
-  end
+  P->>MW: answer in the same conversation or on the ticket
+  MW->>W: is a run waiting here?
+  W->>W: claim the waiting run (waiting → resumed), insert a queued run that continues it
+  MW->>TW: start ticket-work-{newId}
+  TW->>TW: fresh checkout, new branch (or the pull request's branch)
+  TW->>CX: new thread: request, "You asked …", "{name} answered …"
 ```
 
 ---
 
 ## 9. Security
 
-| Concern                                                                 | Control                                                                                                                                           | Label                                       |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Session files contain code, conversation and possibly sensitive context | Encrypted with the org key; readable only by the Execution module; restorable only through signed URLs bound to the execution id of the same task | [Existing] REF §A                           |
-| Secrets in transcripts                                                  | Redacted at write (TA §13); secret scan before upload                                                                                             | [Existing]                                  |
-| Cross-audience leakage                                                  | Sessions never cross tasks. Answer runs use the brief, filtered by the audience rule for the asking thread (TA §14), never the raw session        | [Existing] rule; answer-run rule [Proposed] |
-| Prompt injection via mid-run instructions                               | Wrapped as data; sender-authorized; cannot change tools or grants                                                                                 | [Existing] TA §11; delivery rule [Proposed] |
-| Retention and deletion                                                  | Transcripts follow org retention; admin deletion purges checkpoints                                                                               | [Existing] TA §14                           |
+| Concern                | Control today                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Repository credentials | The checkout is made by our code; the credential is removed before the agent starts. The agent has no network                       |
+| Agent state            | Kept in the run's private folder, outside the repository, and deleted with it                                                       |
+| Figma token            | Passed only to the Figma MCP server process, excluded from the agent's shell environment                                            |
+| Project keys           | Stored encrypted. Mounted read-only into containers for the steps they are meant for, never given to the agent                      |
+| Running project code   | In containers: no secrets from the worker, no network for checks, unprivileged user, limits on CPU, memory and processes            |
+| Prompt injection       | The ticket, the request and the repository are marked as data in the prompt. Review rules and the migration guard run on the result |
 
 ---
 
-## 10. Phase 0 validation (extends spike S4)
+## 10. Phase 0 validation
 
-S4 currently: "Resumed run continues correctly after a forced VM kill". Proposed additional pass conditions:
-
-1. Resume works after the session files are moved to a sandbox on a **different host** (TA §7 assumption).
-2. Resume works when the last transcript entry is an unanswered tool call, using a synthetic result.
-3. `Send` of a mid-run instruction is accepted between tool calls without corrupting the turn.
-4. A fresh session seeded only with `brief.md` and the restored workspace completes the remaining plan steps of a recorded task with no more than one extra clarification.
-5. Measure session file size and restore time at 50, 150 and 300 turns, to set the size thresholds in §3.2.
+The spikes for Claude Agent SDK resume (S4) were not run. They are not needed while
+threads end with their run.
 
 ## 11. Decisions
 
-**Approved** (core §17 D-8): the resume policy in §3.2 is adopted as **configurable defaults**:
-
-- `session.max_idle_days` = 7
-- `session.max_context_ratio` = 0.6
-- `session.max_compactions` = 3
-- `session.fresh_after_handback` = true
-
-They are set per org or team (core §18.1). The invariant "one session per task and assignment, never shared" is not configurable.
-
-**Still open:** U-7 checkpoint retention after done; U-8 the cadence of the agent-written brief ([core §20](core-orchestrator-design.md)).
+- Claude Agent SDK sessions in VM sandboxes: not built. Codex runs on the worker host in its
+  own sandbox, and the project's code runs in Docker containers. Claude Code can be a second
+  adapter behind `CodeAgent`.
+- Carry work on through git and the prompt, not through stored sessions.
+- Planned, not built yet: mid-run instructions, a task brief, checkpoints.
