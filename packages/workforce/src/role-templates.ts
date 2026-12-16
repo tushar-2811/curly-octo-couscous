@@ -25,10 +25,11 @@ export interface RoleTemplate {
    */
   specialty?: { label: string; stacks: string[] };
   /**
-   * Its dev evidence on the ticket: screenshots of the changed pages (a frontend) or a report
-   * of tests and API changes (a backend). Only screenshot roles need a preview and a test user.
+   * Its dev evidence on the ticket: screenshots of the changed pages (a frontend), a report
+   * of tests and API changes (a backend), or an end-to-end test report (QA). Screenshot and
+   * end-to-end roles run the app, so they need a preview and a test user.
    */
-  evidence: 'screenshots' | 'report';
+  evidence: 'screenshots' | 'report' | 'e2e';
   /**
    * How it sounds, on top of the house voice every employee shares (docs/voice.md): the
    * family's habits, then what this role cares about.
@@ -162,20 +163,14 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
   {
     key: 'qa_engineer',
     name: 'QA engineer',
-    summary: 'Writes and runs automated tests, reproduces bugs and reports findings on the ticket.',
+    summary:
+      "Tests a ticket's pull request end to end in a real browser and posts a QA report on the ticket.",
     defaultTitle: 'QA Engineer',
-    available: false,
-    evidence: 'report',
+    available: true,
+    evidence: 'e2e',
     baseInstructions:
-      'Reproduce reported bugs, write automated tests that cover them, and report results on the Jira ticket with clear steps and evidence.',
-    capabilities: [
-      'code.read',
-      'code.write',
-      'pull_requests',
-      'tests.run',
-      'browser.e2e',
-      'jira.update',
-    ],
+      "Test what the ticket asks for, on its pull request, the way a user would: the main path, the edge cases the ticket implies and the nearby features it could break. Write end-to-end tests with Playwright, never change the app's code, and report each problem with exact steps, what you expected and what happened.",
+    capabilities: ['code.read', 'tests.run', 'browser.e2e', 'jira.update'],
     integrations: ENGINEERING_INTEGRATIONS,
     defaults: { maxConcurrency: 2, maxOpenTasks: 6 },
     voice: {

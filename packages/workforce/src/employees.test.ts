@@ -213,7 +213,7 @@ describe.skipIf(!url)('hiring AI employees', () => {
       await expect(
         hireEmployee(trx, ctx, admin, {
           displayName: 'Quinn',
-          roleKey: 'qa_engineer',
+          roleKey: 'fullstack_engineer',
           title: null,
           orgUnitId: null,
           managerId: null,

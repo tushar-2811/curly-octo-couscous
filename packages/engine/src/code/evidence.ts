@@ -50,7 +50,7 @@ export type EvidenceResult =
 export const PREVIEW_USER_KEYS = ['PREVIEW_USERNAME', 'PREVIEW_PASSWORD'] as const;
 
 const MAX_PAGES = 4;
-const PORTS = [3000, 5173, 4200, 4321, 8080, 4173, 3001, 8000, 5000];
+export const PORTS = [3000, 5173, 4200, 4321, 8080, 4173, 3001, 8000, 5000];
 const PAGE = /^\/[A-Za-z0-9\-._~%!$&'()*+,;=:@/?#]*$/;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -110,6 +110,72 @@ const slug = (page: string) =>
     .slice(0, 40) || 'home';
 
 /**
+ * Browser-side: sign in as the test user (PREVIEW_USERNAME and PREVIEW_PASSWORD from the
+ * environment) on the sign-in page, in a Playwright browser context. Shared by the
+ * screenshots and QA's end-to-end tests.
+ */
+export const SIGN_IN_JS = String.raw`
+async function signIn(context, url) {
+  const user = process.env.PREVIEW_USERNAME;
+  const pass = process.env.PREVIEW_PASSWORD;
+  const tab = await context.newPage();
+  try {
+    try {
+      await tab.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
+    } catch (err) {
+      if (!String(err).includes('Timeout')) throw err;
+    }
+    const userField = tab.locator('input[type=email], input[autocomplete=username], input[autocomplete=email], input[name*=user i], input[name*=email i], input[name*=login i], input[id*=user i], input[id*=email i], input[type=text]').first();
+    const passField = tab.locator('input[type=password]').first();
+    await userField.fill(user, { timeout: 15000 });
+    // Two-step sign-in: the password field comes after the user name.
+    if (!(await passField.isVisible().catch(() => false))) {
+      await userField.press('Enter');
+      await passField.waitFor({ state: 'visible', timeout: 15000 });
+    }
+    await passField.fill(pass, { timeout: 15000 });
+    const submit = tab.locator('button[type=submit], input[type=submit]').first();
+    if ((await submit.count()) > 0 && (await submit.isVisible().catch(() => false))) {
+      await submit.click({ timeout: 10000 });
+    } else {
+      await passField.press('Enter');
+    }
+    await tab.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+    await tab.waitForTimeout(1500);
+    const still = await tab.locator('input[type=password]').first().isVisible().catch(() => false);
+    return still
+      ? { ok: false, why: 'the sign-in page still showed after signing in (a wrong user name or password, or a sign-in step this cannot do, like a code)' }
+      : { ok: true };
+  } catch (err) {
+    return { ok: false, why: 'the sign-in form could not be filled in: ' + String(err && err.message || err).split(String.fromCharCode(10))[0].slice(0, 200) };
+  } finally {
+    await tab.close();
+  }
+}
+`;
+
+/**
+ * Browser-side: wait for the app on one of the usual ports (AIW_PORTS, for AIW_WAIT_MS);
+ * null when nothing answered.
+ */
+export const FIND_PORT_JS = String.raw`
+async function findPort() {
+  const ports = JSON.parse(process.env.AIW_PORTS);
+  const until = Date.now() + Number(process.env.AIW_WAIT_MS);
+  const answers = (port) => new Promise((resolve) => {
+    const req = http.get({ host: 'localhost', port, path: '/', timeout: 3000 }, (res) => { res.resume(); resolve(true); });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+  while (Date.now() < until) {
+    for (const p of ports) { if (await answers(p)) return p; }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return null;
+}
+`;
+
+/**
  * The browser side, run in Playwright's image: wait for the app on one of the usual ports,
  * then open each page and take a screenshot. Writes results.json next to the pictures.
  */
@@ -120,19 +186,10 @@ import http from 'node:http';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.AIW_PLAYWRIGHT);
 const pages = JSON.parse(process.env.AIW_PAGES);
-const ports = JSON.parse(process.env.AIW_PORTS);
 const out = '/aiw/out';
-const until = Date.now() + Number(process.env.AIW_WAIT_MS);
-const answers = (port) => new Promise((resolve) => {
-  const req = http.get({ host: 'localhost', port, path: '/', timeout: 3000 }, (res) => { res.resume(); resolve(true); });
-  req.on('error', () => resolve(false));
-  req.on('timeout', () => { req.destroy(); resolve(false); });
-});
-let port = null;
-while (port === null && Date.now() < until) {
-  for (const p of ports) { if (await answers(p)) { port = p; break; } }
-  if (port === null) await new Promise((r) => setTimeout(r, 2000));
-}
+${FIND_PORT_JS}
+${SIGN_IN_JS}
+const port = await findPort();
 if (port === null) {
   writeFileSync(out + '/results.json', JSON.stringify({ error: 'no_server' }));
   process.exit(0);
@@ -144,42 +201,8 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   // The test user signs in first (its session cookie is shared by every page after).
   const loginPath = process.env.AIW_LOGIN_PATH;
-  const user = process.env.PREVIEW_USERNAME;
-  const pass = process.env.PREVIEW_PASSWORD;
-  if (loginPath && user && pass) {
-    const tab = await context.newPage();
-    try {
-      try {
-        await tab.goto('http://localhost:' + port + loginPath, { waitUntil: 'networkidle', timeout: 60000 });
-      } catch (err) {
-        if (!String(err).includes('Timeout')) throw err;
-      }
-      const userField = tab.locator('input[type=email], input[autocomplete=username], input[autocomplete=email], input[name*=user i], input[name*=email i], input[name*=login i], input[id*=user i], input[id*=email i], input[type=text]').first();
-      const passField = tab.locator('input[type=password]').first();
-      await userField.fill(user, { timeout: 15000 });
-      // Two-step sign-in: the password field comes after the user name.
-      if (!(await passField.isVisible().catch(() => false))) {
-        await userField.press('Enter');
-        await passField.waitFor({ state: 'visible', timeout: 15000 });
-      }
-      await passField.fill(pass, { timeout: 15000 });
-      const submit = tab.locator('button[type=submit], input[type=submit]').first();
-      if ((await submit.count()) > 0 && (await submit.isVisible().catch(() => false))) {
-        await submit.click({ timeout: 10000 });
-      } else {
-        await passField.press('Enter');
-      }
-      await tab.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
-      await tab.waitForTimeout(1500);
-      const still = await tab.locator('input[type=password]').first().isVisible().catch(() => false);
-      login = still
-        ? { ok: false, why: 'the sign-in page still showed after signing in (a wrong user name or password, or a sign-in step this cannot do, like a code)' }
-        : { ok: true };
-    } catch (err) {
-      login = { ok: false, why: 'the sign-in form could not be filled in: ' + String(err && err.message || err).split(String.fromCharCode(10))[0].slice(0, 200) };
-    } finally {
-      await tab.close();
-    }
+  if (loginPath && process.env.PREVIEW_USERNAME && process.env.PREVIEW_PASSWORD) {
+    login = await signIn(context, 'http://localhost:' + port + loginPath);
   }
   for (const [i, page] of pages.entries()) {
     const tab = await context.newPage();
@@ -407,6 +430,8 @@ export function evidenceComment(input: {
   result: EvidenceResult;
   /** After review changes, rather than the first pull request. */
   revision: boolean;
+  /** The pictures are in the employee's Drive folder (linked below), not attached here. */
+  inDrive?: boolean;
 }): string {
   const code = (s: string) => `{{${s.replace(/[{}]/g, '')}}}`;
   const head = 'h3. dev evidence';
@@ -437,7 +462,11 @@ export function evidenceComment(input: {
       : s.status && s.status >= 400
         ? ` _(answered ${s.status})_`
         : '';
-    lines.push(`*${code(s.page)}*${note}\n!${s.name}|width=900!`);
+    lines.push(
+      input.inDrive
+        ? `*${code(s.page)}*${note}: ${code(s.name)} in the Drive folder`
+        : `*${code(s.page)}*${note}\n!${s.name}|width=900!`,
+    );
   }
   if (r.skipped.length > 0) {
     lines.push(

@@ -645,7 +645,8 @@ async function screenshotsWanted(
       .execute(),
   );
   return [checkerRole, ...roles.map((r) => r.role_key)].some(
-    (role) => roleKit(role).evidence === 'screenshots',
+    // Screenshots and end-to-end tests (QA) both serve the app.
+    (role) => roleKit(role).evidence !== 'report',
   );
 }
 

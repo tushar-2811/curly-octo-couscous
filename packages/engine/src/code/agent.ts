@@ -37,6 +37,40 @@ export interface CodeAgent {
   ask(question: CodeQuestion): Promise<CodeAnswer>;
   /** Start changing code in a checkout (ticket work). Each turn continues the same thread. */
   startWork?(setup: WorkSetup): WorkThread;
+  /** Start testing a checkout end to end (QA): it writes tests only. Same thread per turn. */
+  startQa?(setup: WorkSetup): QaThread;
+}
+
+export interface QaThread {
+  run(prompt: string, timeoutMs: number): Promise<QaTurn>;
+}
+
+/** A test case the QA agent wrote: its test's exact title, the steps and what should happen. */
+export interface QaCase {
+  test: string;
+  steps: string[];
+  expected: string;
+}
+
+/** A failing test the QA agent judged to be a bug in the app (not in its test). */
+export interface QaBug {
+  test: string;
+  title: string;
+  actual: string;
+  severity: 'high' | 'medium' | 'low';
+}
+
+export interface QaTurn {
+  /** What it tested, in a few plain lines. */
+  summary: string;
+  /** False when it could not test (unclear, or nothing to test here). */
+  done: boolean;
+  question: string;
+  files: string[];
+  cases: QaCase[];
+  bugs: QaBug[];
+  model: string | null;
+  usage: { input: number; output: number } | null;
 }
 
 export interface WorkSetup {
@@ -149,6 +183,95 @@ const workSchema = z.object({
     .max(12)
     .default([]),
 });
+
+const qaSchema = z.object({
+  summary: z.string().trim().max(4000),
+  done: z.boolean(),
+  question: z.string().max(1000),
+  files: z.array(z.string().max(500)).max(60),
+  cases: z
+    .array(
+      z.object({
+        test: z.string().trim().min(1).max(300),
+        steps: z.array(z.string().max(500)).max(20),
+        expected: z.string().max(1000),
+      }),
+    )
+    .max(40),
+  bugs: z
+    .array(
+      z.object({
+        test: z.string().trim().min(1).max(300),
+        title: z.string().trim().min(1).max(200),
+        actual: z.string().max(1500),
+        severity: z.enum(['high', 'medium', 'low']),
+      }),
+    )
+    .max(40),
+});
+
+const QA_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'done', 'question', 'files', 'cases', 'bugs'],
+  properties: {
+    summary: {
+      type: 'string',
+      description:
+        'What you tested, as a short list in plain words for the ticket ("Checked that…"). Do not mention your sandbox, the network or running the tests: the system runs them.',
+    },
+    done: {
+      type: 'boolean',
+      description:
+        'True when the tests are written (whatever they find). False when you cannot test this.',
+    },
+    question: {
+      type: 'string',
+      description:
+        'When not done: the one thing you need to know to test it, as a short, specific question to a teammate. Else "".',
+    },
+    files: { type: 'array', items: { type: 'string' }, description: 'Test files you wrote.' },
+    cases: {
+      type: 'array',
+      description: 'Every test you wrote, in order.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['test', 'steps', 'expected'],
+        properties: {
+          test: { type: 'string', description: "The test's exact title, as written in test()." },
+          steps: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'What a person would do, step by step ("Open /orders", "Click Save").',
+          },
+          expected: { type: 'string', description: 'What should happen.' },
+        },
+      },
+    },
+    bugs: {
+      type: 'array',
+      description:
+        'Failing tests you judged to be a problem in the app, not in your test. [] before the tests have run, and when every failure was your test.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['test', 'title', 'actual', 'severity'],
+        properties: {
+          test: { type: 'string', description: "The failing test's exact title." },
+          title: { type: 'string', description: 'The problem in a few words, for a bug title.' },
+          actual: { type: 'string', description: 'What actually happened, from the test output.' },
+          severity: {
+            type: 'string',
+            enum: ['high', 'medium', 'low'],
+            description:
+              'high: the ticket does not work or data is lost; medium: part of it is wrong; low: a small difference.',
+          },
+        },
+      },
+    },
+  },
+} as const;
 
 const WORK_JSON_SCHEMA = {
   type: 'object',
@@ -297,7 +420,8 @@ export class CodexAgent implements CodeAgent {
     return { ...parsed.data, model: this.options.model ?? null, usage: usageOf(turn.usage) };
   }
 
-  startWork(setup: WorkSetup): WorkThread {
+  /** A thread in the checkout: it may write there only, with no network (Codex's sandbox). */
+  private workThread(setup: WorkSetup) {
     const figma = setup.figma && this.options.figmaServer ? setup.figma : null;
     const codex = new Codex({
       apiKey: this.options.apiKey,
@@ -343,6 +467,11 @@ export class CodexAgent implements CodeAgent {
       modelReasoningEffort: this.options.reasoningEffort ?? 'medium',
       ...(this.options.model ? { model: this.options.model } : {}),
     });
+    return thread;
+  }
+
+  startWork(setup: WorkSetup): WorkThread {
+    const thread = this.workThread(setup);
     const model = this.options.model ?? null;
     return {
       run: async (prompt, timeoutMs) => {
@@ -380,6 +509,58 @@ export class CodexAgent implements CodeAgent {
             files: [...new Set(changed)],
             pages: [],
             api: [],
+            model,
+            usage: usageOf(turn.usage),
+          };
+        }
+        return {
+          ...parsed.data,
+          files: [...new Set([...parsed.data.files, ...changed])],
+          model,
+          usage: usageOf(turn.usage),
+        };
+      },
+    };
+  }
+
+  startQa(setup: WorkSetup): QaThread {
+    const thread = this.workThread(setup);
+    const model = this.options.model ?? null;
+    return {
+      run: async (prompt, timeoutMs) => {
+        let turn;
+        try {
+          turn = await thread.run(prompt, {
+            outputSchema: QA_JSON_SCHEMA,
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+        } catch (err) {
+          const e = err as { name?: string; message?: string };
+          if (e.name === 'AbortError' || e.name === 'TimeoutError') {
+            throw new CodeAgentError('timeout', 'The coding agent did not finish in time');
+          }
+          throw new CodeAgentError(
+            'failed',
+            `The coding agent failed: ${(e.message ?? '').slice(0, 300)}`,
+          );
+        }
+        const changed = turn.items.flatMap((i) =>
+          i.type === 'file_change' ? i.changes.map((c) => c.path) : [],
+        );
+        let parsed;
+        try {
+          parsed = qaSchema.safeParse(JSON.parse(turn.finalResponse));
+        } catch {
+          parsed = null;
+        }
+        if (!parsed?.success) {
+          return {
+            summary: turn.finalResponse.trim().slice(0, 4000),
+            done: changed.length > 0,
+            question: '',
+            files: [...new Set(changed)],
+            cases: [],
+            bugs: [],
             model,
             usage: usageOf(turn.usage),
           };

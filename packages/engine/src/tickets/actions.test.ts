@@ -388,6 +388,29 @@ describe.skipIf(!url)('jira actions', () => {
     expect(queued).toHaveLength(1);
   });
 
+  it('a QA engineer tests the ticket: told what work means for it, and reports it as testing', async () => {
+    writer = new FakeWriter();
+    const queued: Parameters<NonNullable<TicketActionDeps['work']>>[0][] = [];
+    const work: TicketActionDeps['work'] = async (input) => {
+      queued.push(input);
+      return { sessionId: '00000000-0000-7000-8000-0000000000aa' };
+    };
+    const message = await ask('@Nova can you test PF-1?');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to test it',
+      actions: [step({ kind: 'work' })],
+    });
+    const r = await runTicketActions(deps({ work }), { ...request(message), work: 'qa' });
+    const input = llm.requests.at(-1)!.input;
+    expect(input).toContain(', a QA engineer.');
+    expect(input).toContain('do not assign it to yourself and do not move it');
+    expect(writer.calls).toEqual([]);
+    expect(queued).toHaveLength(1);
+    expect(r.notes[0]).toContain('started testing PF-1: end-to-end tests on its pull request');
+  });
+
   it('says why when it cannot write code, and leaves the ticket as it was', async () => {
     writer = new FakeWriter();
     const message = await ask('@Nova please fix PF-1');
@@ -416,7 +439,7 @@ describe.skipIf(!url)('jira actions', () => {
       ['comment', 'skipped'],
     ]);
     expect(none.notes.join(' ')).toContain('do PF-1 (write the code) (you cannot write code yet');
-    expect(none.notes.join(' ')).toContain('You did NOT start the code for PF-1');
+    expect(none.notes.join(' ')).toContain('You did NOT start the work on PF-1');
 
     // Docker down: the queue says so, and the reason reaches the reply.
     const message3 = await ask('@Nova please fix PF-1 now');

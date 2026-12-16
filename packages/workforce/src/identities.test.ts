@@ -15,6 +15,7 @@ import {
   listIdentities,
   missingScopes,
   saveLinkedIdentity,
+  saveReconnectedIdentity,
   type VerifiedGoogleIdentity,
 } from './identities';
 import { registerOrganization } from './organizations';
@@ -173,7 +174,7 @@ describe.skipIf(!url)('linking Google accounts', () => {
     await expect(reject({ ...ok, grantedScopes: ['openid'] })).rejects.toMatchObject({
       code: 'scopes_missing',
     });
-    await expect(reject(ok)).resolves.toBeUndefined();
+    await expect(reject(ok)).resolves.toBe('link');
   });
 
   it('links one Google account to one employee only', async () => {
@@ -196,6 +197,48 @@ describe.skipIf(!url)('linking Google accounts', () => {
         saveLinkedIdentity(trx, ctx, reqB, google({ ...shared, email: `b@${domain}` }), null),
       ),
     ).rejects.toMatchObject({ code: 'already_linked' });
+  });
+
+  it('reconnects the linked account for new permissions, without changing its state', async () => {
+    const bot = await hire(`drive@${domain}`);
+    const me = google({ email: `drive@${domain}`, sub: `sub-${run}-drive` });
+    const first = await inOrg(async (trx) => consumeLinkRequest(trx, await request(bot.id)));
+    await inOrg((trx) => saveLinkedIdentity(trx, ctx, first, me, null));
+    const [linked] = await inOrg((trx) => listIdentities(trx, bot.id));
+    // Google stopped accepting it meanwhile.
+    await inOrg((trx) =>
+      trx
+        .updateTable('workforce.external_identities')
+        .set({ connection_status: 'reauth_required' })
+        .where('id', '=', linked!.id)
+        .execute(),
+    );
+
+    // Allowed again once linked: it signs in to the same account.
+    const again = await inOrg(async (trx) => consumeLinkRequest(trx, await request(bot.id)));
+    expect(again.expected_email).toBe(`drive@${domain}`);
+    const drive = [...me.grantedScopes, 'https://www.googleapis.com/auth/drive.file'];
+    await expect(
+      inOrg((trx) =>
+        checkLinkedIdentity(trx, ctx, again, { ...me, sub: 'someone-else', grantedScopes: drive }),
+      ),
+    ).rejects.toMatchObject({ code: 'wrong_account' });
+    const kind = await inOrg((trx) =>
+      checkLinkedIdentity(trx, ctx, again, { ...me, grantedScopes: drive }),
+    );
+    expect(kind).toBe('reconnect');
+    const r = await inOrg((trx) =>
+      saveReconnectedIdentity(trx, ctx, again, { ...me, grantedScopes: drive }, null),
+    );
+    expect(r.previousRef).toBeNull();
+    expect(r.identity).toMatchObject({
+      id: linked!.id,
+      connection_status: 'connected',
+      granted_scopes: drive,
+    });
+    // One identity still, and the employee where it was.
+    expect(await inOrg((trx) => listIdentities(trx, bot.id))).toHaveLength(1);
+    expect((await inOrg((trx) => getEmployee(trx, bot.id))).status).toBe('identity_connected');
   });
 
   it('expires requests after 10 minutes and needs an email first', async () => {

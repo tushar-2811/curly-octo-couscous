@@ -141,6 +141,14 @@ export {
 export { GoogleApiError, type GoogleErrorCode } from './google/errors';
 export { GoogleTokenBroker, type AccessToken } from './google/token-broker';
 export {
+  DRIVE_FILE_SCOPE,
+  EVIDENCE_ROOT,
+  GoogleDrive,
+  type EvidenceDrive,
+  type EvidenceFile,
+  type SavedEvidence,
+} from './google/drive';
+export {
   GoogleWorkspace,
   type ChatMessage,
   type ChatSpace,

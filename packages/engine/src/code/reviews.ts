@@ -185,7 +185,10 @@ export async function checkPullRequest(
   const fresh = comments.filter(
     (c) => !seen.has(c.id) && !isOwnReply(c.body) && c.body.trim() !== '',
   );
-  const asks = fresh.filter((c) => c.review === 'changes_requested' || !NOTHING_ASKED.test(c.body));
+  // Bots (deploy previews, CI, coverage) never ask for changes: read, and left alone.
+  const asks = fresh.filter(
+    (c) => !c.bot && (c.review === 'changes_requested' || !NOTHING_ASKED.test(c.body)),
+  );
   if (asks.length === 0) {
     // Approvals and thanks are read, and need nothing.
     if (fresh.length > 0) await markSeen(deps, input.orgId, pr.id, pr.seen_ids, fresh, now, false);

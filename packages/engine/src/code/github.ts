@@ -1,8 +1,10 @@
 import {
   CodeHostError,
+  namesTicket,
   type CodeHostAccount,
   type CodeHostClient,
   type NewPullRequest,
+  type OpenPullRequest,
   type PullRequest,
   type PullRequestComment,
   type PullRequestState,
@@ -65,6 +67,23 @@ export class GitHubClient implements CodeHostClient {
     );
     const pr = list?.[0];
     return pr ? { id: String(pr.number), url: pr.html_url } : null;
+  }
+
+  async ticketPullRequests(owner: string, repo: string, key: string): Promise<OpenPullRequest[]> {
+    const list = await this.get<GitHubPr[]>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=open&sort=updated&direction=desc&per_page=50`,
+    );
+    return (list ?? [])
+      .filter((pr) => namesTicket(pr.title ?? '', key) || namesTicket(pr.head?.ref ?? '', key))
+      .filter((pr) => pr.head?.ref && pr.base?.ref)
+      .map((pr) => ({
+        id: String(pr.number),
+        url: pr.html_url,
+        title: pr.title ?? '',
+        branch: pr.head!.ref!,
+        base: pr.base!.ref!,
+        author: pr.user?.login ?? null,
+      }));
   }
 
   async openPullRequest(owner: string, repo: string, pr: NewPullRequest): Promise<PullRequest> {
@@ -288,11 +307,15 @@ export class GitHubClient implements CodeHostClient {
 interface GitHubPr {
   number: number;
   html_url: string;
+  title?: string;
+  head?: { ref?: string };
+  base?: { ref?: string };
+  user?: { login?: string } | null;
 }
 
 interface GitHubComment {
   id: number;
-  user?: { id?: number; login?: string } | null;
+  user?: { id?: number; login?: string; type?: string } | null;
   body?: string | null;
   created_at: string;
   path?: string;
@@ -302,7 +325,7 @@ interface GitHubComment {
 
 interface GitHubReview {
   id: number;
-  user?: { id?: number; login?: string } | null;
+  user?: { id?: number; login?: string; type?: string } | null;
   body?: string | null;
   state: string;
   submitted_at?: string;
@@ -328,5 +351,6 @@ function fromComment(
     line,
     review: null,
     createdAt: c.created_at,
+    bot: c.user?.type === 'Bot' || login.endsWith('[bot]'),
   };
 }

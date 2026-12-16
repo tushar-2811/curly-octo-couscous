@@ -37,6 +37,12 @@ export const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
 ] as const;
 
+/**
+ * Requested with Chat: create folders and files in the employee's own Drive, and see only
+ * those (not the rest of its Drive). Work evidence goes there: screenshots, QA reports.
+ */
+export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
+
 export const LINK_REQUEST_TTL_MS = 10 * 60 * 1000;
 
 export type LinkErrorCode =
@@ -119,9 +125,23 @@ export interface LinkRequestInput {
   now?: Date;
 }
 
+/** The employee's linked account, still in use (connected, or needing sign-in again). */
+async function liveIdentity(trx: Tx, memberId: string): Promise<ExternalIdentity | undefined> {
+  return trx
+    .selectFrom('workforce.external_identities')
+    .selectAll()
+    .where('member_id', '=', memberId)
+    .where('provider', '=', GOOGLE_PROVIDER)
+    .where('connection_status', 'in', ['connected', 'reauth_required'])
+    .orderBy('connected_at', 'desc')
+    .executeTakeFirst();
+}
+
 /**
- * Start linking (flow B, steps 1–2). Admins only, while the employee waits for its
- * Google account. Returns what the authorization URL needs.
+ * Start linking (flow B, steps 1–2). Admins only. Either the employee waits for its Google
+ * account, or it has one and the admin signs in to it again ("reconnect"): to allow new
+ * permissions (such as Drive) or after Google stopped accepting it. A reconnect leaves the
+ * employee's state alone. Returns what the authorization URL needs.
  */
 export async function createLinkRequest(
   trx: Tx,
@@ -129,10 +149,11 @@ export async function createLinkRequest(
   actor: Member,
   memberId: string,
   input: LinkRequestInput,
-): Promise<{ expectedEmail: string; domain: string; expiresAt: Date }> {
+): Promise<{ expectedEmail: string; domain: string; expiresAt: Date; reconnect: boolean }> {
   requireAdmin(actor);
   const member = await loadAi(trx, memberId);
-  if (member.status !== 'external_identity_pending') {
+  const live = member.status === 'terminated' ? undefined : await liveIdentity(trx, memberId);
+  if (member.status !== 'external_identity_pending' && !live) {
     throw new WorkforceError(
       'invalid_state',
       member.status === 'draft'
@@ -140,7 +161,9 @@ export async function createLinkRequest(
         : 'This employee is not waiting for a Google account',
     );
   }
-  if (!member.email) {
+  // A reconnect signs in to the account already linked, whatever the profile says now.
+  const expected = live?.email_address ?? member.email;
+  if (!expected) {
     throw new WorkforceError('invalid_state', 'Enter the company Google account first');
   }
   const org = await getOrganization(trx, ctx.orgId);
@@ -153,7 +176,7 @@ export async function createLinkRequest(
       org_id: ctx.orgId,
       member_id: memberId,
       provider: GOOGLE_PROVIDER,
-      expected_email: member.email,
+      expected_email: expected,
       nonce_hash: input.nonceHash,
       pkce_verifier: input.pkceVerifier,
       requested_scopes: [...input.scopes],
@@ -166,9 +189,14 @@ export async function createLinkRequest(
     action: 'identity.link_started',
     resourceType: 'member',
     resourceId: memberId,
-    details: { provider: GOOGLE_PROVIDER, expected_email: member.email, scopes: input.scopes },
+    details: {
+      provider: GOOGLE_PROVIDER,
+      expected_email: expected,
+      scopes: input.scopes,
+      reconnect: Boolean(live),
+    },
   });
-  return { expectedEmail: member.email, domain: org.domain, expiresAt };
+  return { expectedEmail: expected, domain: org.domain, expiresAt, reconnect: Boolean(live) };
 }
 
 /**
@@ -226,14 +254,15 @@ export function missingScopes(requested: readonly string[], granted: readonly st
 
 /**
  * Check the signed-in account against the request (flow B, step 6). Throws an
- * IdentityLinkError with the fix for the admin. Nothing is stored here.
+ * IdentityLinkError with the fix for the admin. Nothing is stored here. Says whether this
+ * links a new account or reconnects the one already linked (then saveReconnectedIdentity).
  */
 export async function checkLinkedIdentity(
   trx: Tx,
   ctx: ActorContext,
   request: OauthLinkRequest,
   identity: VerifiedGoogleIdentity,
-): Promise<void> {
+): Promise<'link' | 'reconnect'> {
   if (!identity.emailVerified) throw linkError('email_unverified');
   if (!identity.hostedDomain) throw linkError('not_workspace');
   const org = await getOrganization(trx, ctx.orgId);
@@ -244,7 +273,12 @@ export async function checkLinkedIdentity(
     throw linkError('wrong_account', `Sign in as ${request.expected_email}.`);
   }
   const member = await loadAi(trx, request.member_id);
-  if (member.status !== 'external_identity_pending') throw linkError('invalid_state');
+  const live = member.status === 'terminated' ? undefined : await liveIdentity(trx, member.id);
+  if (member.status !== 'external_identity_pending' && !live) throw linkError('invalid_state');
+  // Reconnecting: the same Google account (its id, not only the address).
+  if (live && live.provider_user_id !== identity.sub) {
+    throw linkError('wrong_account', `Sign in as ${live.email_address}.`);
+  }
   if (missingScopes(request.requested_scopes, identity.grantedScopes).length > 0) {
     throw linkError('scopes_missing');
   }
@@ -256,6 +290,57 @@ export async function checkLinkedIdentity(
     .where('connection_status', 'in', ['connected', 'reauth_required'])
     .executeTakeFirst();
   if (taken && taken.member_id !== request.member_id) throw linkError('already_linked');
+  return live ? 'reconnect' : 'link';
+}
+
+/**
+ * Reconnect the linked account (after checkLinkedIdentity said 'reconnect', in the same
+ * transaction): the new permissions and refresh token replace the old ones, and an account
+ * Google had stopped accepting works again. The employee's state is unchanged. Returns the
+ * old token's secret reference for the caller to delete. The old token is not revoked at
+ * Google: that would revoke the new grant too.
+ */
+export async function saveReconnectedIdentity(
+  trx: Tx,
+  ctx: ActorContext,
+  request: OauthLinkRequest,
+  identity: VerifiedGoogleIdentity,
+  credentialRef: string | null,
+  now: Date = new Date(),
+): Promise<{ identity: ExternalIdentity; previousRef: string | null }> {
+  const live = await liveIdentity(trx, request.member_id);
+  if (!live || live.provider_user_id !== identity.sub) throw linkError('invalid_state');
+  const saved = await trx
+    .updateTable('workforce.external_identities')
+    .set({
+      granted_scopes: identity.grantedScopes,
+      // Google sends no new refresh token when it still has one: keep ours.
+      credential_ref: credentialRef ?? live.credential_ref,
+      connection_status: 'connected',
+      last_verified_at: now,
+      updated_at: now,
+    })
+    .where('id', '=', live.id)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+  await recordChange(trx, ctx, {
+    action: 'identity.reconnected',
+    resourceType: 'member',
+    resourceId: request.member_id,
+    details: {
+      identity_id: saved.id,
+      provider: GOOGLE_PROVIDER,
+      email: saved.email_address,
+      scopes: saved.granted_scopes,
+      was: live.connection_status,
+      added: missingScopes(identity.grantedScopes, live.granted_scopes),
+    },
+  });
+  return {
+    identity: saved,
+    previousRef:
+      credentialRef && live.credential_ref !== credentialRef ? live.credential_ref : null,
+  };
 }
 
 /**

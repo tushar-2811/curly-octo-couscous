@@ -128,7 +128,9 @@ export type WorkQueue = (input: {
   issueKey: string;
   request: string;
   repoHints: string[];
-}) => Promise<{ sessionId: string; pullRequestUrl?: string } | { reason: string }>;
+}) => Promise<
+  { sessionId: string; pullRequestUrl?: string; afterCurrent?: boolean } | { reason: string }
+>;
 
 export interface TicketActionRequest {
   orgId: string;
@@ -148,6 +150,11 @@ export interface TicketActionRequest {
    * ticket for it.
    */
   earlierRequest?: { sender: string; text: string };
+  /**
+   * What doing a ticket means for this employee (code/kits.ts): writing the code ('change',
+   * the default) or testing its pull request end to end ('qa').
+   */
+  work?: 'change' | 'qa';
 }
 
 export interface TicketActionOutcome {
@@ -181,9 +188,17 @@ interface Candidate {
 
 const lower = (s: string) => s.trim().toLowerCase();
 
-function summaryOf(kind: TicketActionOutcome['kind'], key: string, detail: string): string {
+function summaryOf(
+  kind: TicketActionOutcome['kind'],
+  key: string,
+  detail: string,
+  work: 'change' | 'qa' = 'change',
+): string {
   if (kind === 'comment') return `commented on ${key}${detail ? `, mentioning ${detail}` : ''}`;
   if (kind === 'transition') return `moved ${key} to ${detail}`;
+  if (kind === 'work' && work === 'qa') {
+    return `started testing ${key}: end-to-end tests on its pull request, then a QA report on the ticket (you will post the result in this conversation)`;
+  }
   if (kind === 'work') {
     return `started the work on ${key}${detail ? ` in ${detail}` : ''}: writing the code, then a pull request once the checks pass (you will post the link in this conversation)`;
   }
@@ -278,10 +293,14 @@ function planPrompt(
   const thread = request.thread.map((t) => `- ${t.sender}: ${t.text}`).join('\n');
   const who = request.message.sender_name ?? request.message.sender_email ?? 'Someone';
   const repos = request.repos ?? [];
+  const qa = request.work === 'qa';
   return [
-    `You are ${request.employee.name}.`,
+    `You are ${request.employee.name}${qa ? ', a QA engineer' : ''}.`,
+    qa
+      ? 'For you, work means: test the ticket end to end on its pull request and post a QA report on the ticket; you never write the app\'s code. "Can you test / QA / check / verify PF-1?" means work only: do not assign it to yourself and do not move it. Never comment that you are testing it: your QA report is the comment.'
+      : '',
     repos.length > 0
-      ? `You write code in these repositories (you have their code): ${repos.join(', ')}.`
+      ? `You ${qa ? 'test' : 'write code in'} these repositories (you have their code): ${repos.join(', ')}.`
       : '',
     `Tickets:\n${tickets}`,
     `People who can be mentioned:\n${candidates.map((c) => `- ${c.name} (${c.role})`).join('\n') || '- none'}`,
@@ -534,7 +553,7 @@ export async function runTicketActions(
           kind,
           key: step.key,
           status: 'skipped',
-          summary: summaryOf(kind, step.key, step.to_status),
+          summary: summaryOf(kind, step.key, step.to_status, request.work),
           reason: 'the work on it could not start',
         };
       } else
@@ -556,7 +575,7 @@ export async function runTicketActions(
         kind,
         key: step.key,
         status: 'failed',
-        summary: summaryOf(kind, step.key, step.to_status),
+        summary: summaryOf(kind, step.key, step.to_status, request.work),
         reason: `${tracker} refused it (${code})`,
       };
     }
@@ -645,7 +664,7 @@ async function perform(
     kind,
     key: issue.key,
     status: 'skipped',
-    summary: summaryOf(kind, issue.key, kind === 'transition' ? step.to_status : ''),
+    summary: summaryOf(kind, issue.key, kind === 'transition' ? step.to_status : '', request.work),
     reason,
   });
 
@@ -684,8 +703,10 @@ async function perform(
           });
     if (r && 'reason' in r) return skip(r.reason);
     const summary = r?.pullRequestUrl
-      ? `started updating your open pull request for ${issue.key} (${r.pullRequestUrl}) with what was asked, on the same branch (you will post here when it's pushed)`
-      : summaryOf(kind, issue.key, '');
+      ? r.afterCurrent
+        ? `queued what was asked as the next update to your open pull request for ${issue.key} (${r.pullRequestUrl}): an update to it is already running, and this one starts on the same branch as soon as that is pushed (you will post here when it's pushed)`
+        : `started updating your open pull request for ${issue.key} (${r.pullRequestUrl}) with what was asked, on the same branch (you will post here when it's pushed)`
+      : summaryOf(kind, issue.key, '', request.work);
     return { ...done(summary), ...(r ? { sessionId: r.sessionId } : {}) };
   }
 
@@ -760,7 +781,8 @@ function notesFor(tracker: string, outcomes: TicketActionOutcome[], dryRun: bool
       .replace(/^commented/, 'comment')
       .replace(/^moved/, 'move')
       .replace(/^assigned/, 'assign')
-      .replace(/^started the work on ([^\s:]+).*/, 'do $1 (write the code)');
+      .replace(/^started the work on ([^\s:]+).*/, 'do $1 (write the code)')
+      .replace(/^started testing ([^\s:]+).*/, 'test $1');
   const notDone = outcomes.filter((o) => o.reason).map((o) => `${base(o.summary)} (${o.reason})`);
   const notes: string[] = [];
   if (done.length > 0) notes.push(`${tracker} changes you made just now: ${done.join('; ')}.`);
@@ -773,7 +795,7 @@ function notesFor(tracker: string, outcomes: TicketActionOutcome[], dryRun: bool
   for (const o of outcomes) {
     if (o.kind === 'work' && o.status !== 'done' && o.reason && !dryRun) {
       notes.push(
-        `You did NOT start the code for ${o.key}: ${o.reason}. Say so plainly and give that reason; do not say you started, are working on it or will update them.`,
+        `You did NOT start the work on ${o.key}: ${o.reason}. Say so plainly and give that reason; do not say you started, are working on it or will update them.`,
       );
     }
   }

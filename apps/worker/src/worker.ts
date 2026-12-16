@@ -12,6 +12,7 @@ import {
   followUpOverdueQuestions,
   remindColleagues,
   GoogleTokenBroker,
+  GoogleDrive,
   GoogleWorkspace,
   TicketDirectory,
   ticketCommentSender,
@@ -227,6 +228,8 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
       stepTimeoutMs: config.WORK_STEP_MINUTES * 60_000,
       maxRounds: config.WORK_MAX_ROUNDS,
       evidence,
+      // Evidence in each employee's own Drive (when its account allows Drive).
+      drive: broker ? new GoogleDrive(broker, logger) : null,
     };
     setup = {
       db,
@@ -245,6 +248,7 @@ if (config.WORK_SANDBOX === 'docker' && code && ticketDirectory) {
         session_min: config.WORK_SESSION_MINUTES,
         rounds: config.WORK_MAX_ROUNDS,
         evidence: evidence?.image ?? 'off',
+        drive: broker ? 'on' : 'off',
       },
       'ticket work enabled: code changes checked in Docker containers',
     );

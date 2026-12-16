@@ -213,3 +213,84 @@ export function workFailure(code: string): string {
 export function prFooter(r: { employee: string; requester: string; rounds: number }): string {
   return `_Opened by ${r.employee} (AI employee) for ${r.requester}, in ${r.rounds} round${r.rounds === 1 ? '' : 's'} of changes. I never merge my own work, so it's yours to review and merge._`;
 }
+
+/** What a QA run tested and found, for its messages. */
+export interface QaOutcome {
+  key: string;
+  /** What was tested: "pull request #12 (https://…)" or "the main branch". */
+  tested: string;
+  passed: number;
+  failed: number;
+  flaky: number;
+  /** The bugs found, as titles. */
+  bugs: string[];
+  /** The QA report with the details was posted on the ticket. */
+  reported: boolean;
+  /** The Drive folder with the full report, screenshots and tests, when kept. */
+  evidenceUrl?: string | null;
+  seed: string;
+}
+
+const testsWord = (n: number) => `${n} test${n === 1 ? '' : 's'}`;
+
+/** The result in one line: "All 8 tests passed." / "2 of 9 tests failed." */
+export function qaResultLine(r: Pick<QaOutcome, 'passed' | 'failed' | 'flaky'>): string {
+  const total = r.passed + r.failed + r.flaky;
+  const flaky =
+    r.flaky > 0
+      ? ` ${r.flaky === 1 ? 'One' : r.flaky} only passed on a retry, so ${r.flaky === 1 ? "it's" : "they're"} worth a look.`
+      : '';
+  if (r.failed === 0) return `All ${testsWord(total)} passed.${flaky}`;
+  return `${r.failed} of ${testsWord(total)} failed.${flaky}`;
+}
+
+/** On the ticket, with the people on it mentioned: the QA run is done. */
+export function qaResultComment(r: QaOutcome): string {
+  const head =
+    r.failed === 0
+      ? pick(r.seed, [
+          `I tested ${r.tested} end to end and it works as the ticket asks.`,
+          `QA's done on ${r.tested}: it does what the ticket asks.`,
+        ])
+      : pick(r.seed, [
+          `I tested ${r.tested} end to end and found ${r.bugs.length === 1 ? 'a problem' : 'some problems'}.`,
+          `QA on ${r.tested} found ${r.bugs.length === 1 ? 'a problem' : 'problems'} to fix.`,
+        ]);
+  const bugs = r.bugs.length > 0 ? `What's wrong:\n${r.bugs.map((b) => `- ${b}`).join('\n')}` : '';
+  const tail = r.reported
+    ? 'The steps, what I expected, what happened and screenshots are in the QA report comment.'
+    : '';
+  return [head, qaResultLine(r), bugs, tail].filter(Boolean).join('\n\n');
+}
+
+/** In the conversation that asked: the QA run is done. Kept short for chat. */
+export function qaResultUpdate(r: QaOutcome): string {
+  const head =
+    r.failed === 0
+      ? `${r.key} passed QA: ${qaResultLine(r)}`
+      : `${r.key} didn't pass QA: ${qaResultLine(r)}`;
+  const bugs = r.bugs
+    .slice(0, 5)
+    .map((b) => `- ${b}`)
+    .join('\n');
+  return [
+    head,
+    bugs,
+    r.reported ? 'The full report is on the ticket.' : '',
+    r.evidenceUrl ? `Screenshots, results and the tests: ${r.evidenceUrl}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** It could not test (the app didn't start, its tests didn't load…). */
+export function qaBlocked(r: {
+  where: 'ticket' | 'chat';
+  key: string;
+  tested: string;
+  why: string;
+}): string {
+  return r.where === 'ticket'
+    ? `I couldn't test ${r.tested}: ${r.why}. This isn't a problem with the change itself, so nothing goes back to the developer. Once that's sorted, ask me again and I'll test it.`
+    : `I couldn't test ${r.key}: ${r.why}. I've left the details on the ticket.`;
+}

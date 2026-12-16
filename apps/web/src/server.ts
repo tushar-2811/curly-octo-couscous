@@ -10,7 +10,7 @@ import {
   type CodeHostClient,
 } from '@aiw/engine';
 import { SecretBox } from '@aiw/platform';
-import { CHAT_SCOPES, GMAIL_SCOPES, IDENTITY_SCOPES } from '@aiw/workforce';
+import { CHAT_SCOPES, DRIVE_SCOPES, GMAIL_SCOPES, IDENTITY_SCOPES } from '@aiw/workforce';
 import { buildApp } from './app';
 import type { ToolDeps } from './auth';
 import { loadWebConfig } from './config';
@@ -112,9 +112,10 @@ const app = await buildApp({
               `${config.DASHBOARD_URL}/api/v1/oauth/google/callback`,
             ),
             secrets: new SecretBox(config.TOKEN_ENCRYPTION_KEY),
-            // Chat and Gmail share the Pub/Sub topic, so both are on when it is set.
+            // Chat and Gmail share the Pub/Sub topic, so both are on when it is set. Drive
+            // (its own folders only) keeps the evidence of its work.
             scopes: chatConfigured
-              ? [...IDENTITY_SCOPES, ...CHAT_SCOPES, ...GMAIL_SCOPES]
+              ? [...IDENTITY_SCOPES, ...CHAT_SCOPES, ...GMAIL_SCOPES, ...DRIVE_SCOPES]
               : IDENTITY_SCOPES,
           },
         }

@@ -59,7 +59,8 @@ Services, APIs and data. Correctness, tests, migrations, and what a change means
 people and systems that call it. Describe a change by its effect ("orders now load in one
 request") before the code behind it.
 
-The full-stack and QA engineer roles have their own focus in the role templates. They are not
+The QA engineer can be hired: its report and result messages are in `voice/engineering.ts`
+(`qaResultComment`, `qaResultUpdate`, `qaBlocked`). The full-stack engineer role is not
 available to hire yet.
 
 ## Fixed messages

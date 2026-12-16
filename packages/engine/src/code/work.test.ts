@@ -371,7 +371,7 @@ describe.skipIf(!url)('ticket work', () => {
       repoHints: [],
     });
     if (!('sessionId' in r)) throw new Error(r.reason);
-    return { message, sessionId: r.sessionId };
+    return { message, sessionId: r.sessionId, afterCurrent: r.afterCurrent ?? false };
   }
 
   beforeAll(async () => {
@@ -1085,6 +1085,11 @@ describe.skipIf(!url)('ticket work', () => {
     const at = (s: number) => new Date(t0 + s * 1000);
     host.comments = [
       comment('l1', 'This should return 3', at(0), 'raj', { path: 'widget.ts', line: 1 }),
+      // A deploy preview bot's notice is not a review: never a revision of its own.
+      {
+        ...comment('c1', '[vc]: #abc The latest updates on your projects.', at(2), 'vercel[bot]'),
+        bot: true,
+      },
       comment('c2', 'LGTM otherwise', at(5), 'mia'),
       comment('c3', 'LGTM', at(6), 'mia'),
     ];
@@ -1204,6 +1209,24 @@ describe.skipIf(!url)('ticket work', () => {
         .executeTakeFirstOrThrow(),
     );
     expect(revision).toEqual({ number: '60', work_branch: 'feature/PF-1-nova' });
+
+    // Asked once more while that update runs: queued behind it, never refused.
+    const setStatus = (id: string, status: 'queued' | 'running' | 'failed') =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('conversations.code_sessions')
+          .set({ status, updated_at: new Date() })
+          .where('id', '=', id)
+          .execute(),
+      );
+    await setStatus(again.sessionId, 'running');
+    const third = await queue('@Nova and make the badge a bit more left', 'google_chat', false);
+    expect(third.afterCurrent).toBe(true);
+    expect(await claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId: third.sessionId })).toBe(
+      'busy',
+    );
+    await setStatus(third.sessionId, 'failed');
+    await setStatus(again.sessionId, 'queued');
     agent.turn = (dir) => {
       writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 4;\n');
       return { summary: '- `widget` returns 4 now', done: true, files: ['widget.ts'] };
@@ -1397,9 +1420,29 @@ describe.skipIf(!url)('ticket work', () => {
       host = new FakeHost();
       host.nextPr = '80';
       const { sessionId } = await queue('@Nova please do PF-1');
-      const out = await runTicketWork(deps({ evidence }), { orgId: ctx.orgId, sessionId });
+      // Nova's Drive allows files but the Workspace forbids sharing them.
+      const kept: { run: string; files: string[] }[] = [];
+      const drive = {
+        save: async (_a: unknown, i: { run: string; files: { name: string }[] }) => {
+          kept.push({ run: i.run, files: i.files.map((f) => f.name) });
+          return {
+            folderId: 'f',
+            folderUrl: 'https://drive.google.com/drive/folders/f',
+            shared: false,
+            files: i.files.length,
+          };
+        },
+      };
+      const out = await runTicketWork(deps({ evidence, drive }), { orgId: ctx.orgId, sessionId });
       expect(out.status).toBe('done');
       expect(agent.prompts[0]).toContain('In pages, name up to 4 paths of the running app');
+      // A copy of the pictures and the comment in Nova's Drive, linked above the signature.
+      expect(kept).toEqual([
+        {
+          run: expect.stringMatching(/UTC screenshots$/) as unknown as string,
+          files: ['PF-1-1-dashboard.png', 'PF-1-2-account.png', 'PF-1-dev-evidence.txt'],
+        },
+      ]);
 
       // The app: served with the project's dev script, no network; stopped afterwards.
       expect(containers.started).toHaveLength(1);
@@ -1427,6 +1470,20 @@ describe.skipIf(!url)('ticket work', () => {
         { name: 'PF-1-2-account.png', data: 'png of /account' },
       ]);
       expect(posted.wiki).toMatch(/^h3\. dev evidence/);
+      expect(posted.wiki).toContain(
+        '*All evidence:* [Google Drive folder|https://drive.google.com/drive/folders/f] (only Nova can open it',
+      );
+      expect(
+        (
+          await withTenant(db, ctx.orgId, (trx) =>
+            trx
+              .selectFrom('conversations.code_sessions')
+              .select('evidence_url')
+              .where('id', '=', sessionId)
+              .executeTakeFirstOrThrow(),
+          )
+        ).evidence_url,
+      ).toBe('https://drive.google.com/drive/folders/f');
       expect(posted.wiki).toContain(
         '[pull request|https://bitbucket.org/htds/web/pull-requests/80]',
       );

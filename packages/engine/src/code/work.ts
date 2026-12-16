@@ -1,16 +1,18 @@
 import { aiAllowance } from '../allowance';
 import { sql, withTenant, type Database, type Kysely, type Tx, type WorkCheck } from '@aiw/db';
-import { roleKit, type EvidenceKind, type RoleKit } from './kits';
+import { roleKit, type RoleKit } from './kits';
 import { startServices, type StartedServices } from './services';
 import { listOf } from '../voice/house';
 import { guardOutput, isMigrationPath, MIGRATION_GUARD, migrationRisks } from './migrations';
 import * as engineering from '../voice/engineering';
 import { workGuidance } from '../voice/persona';
 import type { Logger } from '@aiw/logger';
-import { recordChange, type SecretBox } from '@aiw/platform';
-import { commentBody } from '../tickets/actions';
+import type { SecretBox } from '@aiw/platform';
+import type { EvidenceDrive } from '../google/drive';
+import { audit, beforeSignature, evidenceLinkLine, keepEvidence, tell } from './notify';
+import { runQaWork } from './qa';
 import type { TicketDirectory } from '../tickets/directory';
-import { ticketText, type Ticket, type TicketPerson, type TicketWriter } from '../tickets/types';
+import { ticketText, type Ticket, type TicketWriter } from '../tickets/types';
 import { CodeAgentError, type ApiChange, type CodeAgent, type WorkTurn } from './agent';
 import { BitbucketClient } from './bitbucket';
 import { resolveBuild, type ResolvedBuild } from './build';
@@ -92,6 +94,8 @@ export interface WorkDeps {
   codeHost?: (account: CodeAccount) => CodeHostClient;
   /** Dev evidence (screenshots on the ticket) for web frontends; absent: none. */
   evidence?: EvidenceSettings | null;
+  /** Keeps each run's evidence in the employee's own Google Drive; absent: the ticket only. */
+  drive?: EvidenceDrive | null;
 }
 
 export type QueueResult =
@@ -99,6 +103,8 @@ export type QueueResult =
       sessionId: string;
       /** The open pull request the work updates, when it builds on one. */
       pullRequestUrl?: string;
+      /** Another update to that pull request is running: this one starts after it pushes. */
+      afterCurrent?: boolean;
     }
   | { reason: string };
 
@@ -143,10 +149,33 @@ export async function claimWorkSlot(
   return withTenant(deps.db, input.orgId, async (trx) => {
     const session = await trx
       .selectFrom('conversations.code_sessions')
-      .select(['status', 'employee_id'])
+      .select(['status', 'employee_id', 'repo', 'work_branch'])
       .where('id', '=', input.sessionId)
       .executeTakeFirst();
     if (!session || session.status !== 'queued') return 'go';
+    // Work on a branch another session is changing waits for it to push, then builds on it.
+    if (session.work_branch) {
+      const sameBranch = await trx
+        .selectFrom('conversations.code_sessions')
+        .select('id')
+        .where('repo', '=', session.repo)
+        .where('work_branch', '=', session.work_branch)
+        .where('status', '=', 'running')
+        .where('id', '<>', input.sessionId)
+        .where(
+          'updated_at',
+          '>',
+          sql<Date>`now() - make_interval(mins => ${STALE_RUNNING_MINUTES})`,
+        )
+        .executeTakeFirst();
+      if (sameBranch) {
+        deps.logger.info(
+          { session_id: input.sessionId, after: sameBranch.id, branch: session.work_branch },
+          'ticket work waiting for the update already running on its branch',
+        );
+        return 'busy';
+      }
+    }
     if (!(await aiAllowance(trx, input.orgId)).allowed) return 'go';
     const profile = await trx
       .selectFrom('workforce.ai_profiles')
@@ -196,6 +225,16 @@ export async function queueTicketWork(
   },
 ): Promise<QueueResult> {
   if (!deps.agent.startWork) return { reason: 'your coding agent cannot change code' };
+  const role = await withTenant(deps.db, input.orgId, (trx) =>
+    trx
+      .selectFrom('workforce.ai_profiles')
+      .select('role_key')
+      .where('member_id', '=', input.employeeId)
+      .executeTakeFirst(),
+  );
+  if (roleKit(role?.role_key).work === 'qa' && !deps.agent.startQa) {
+    return { reason: 'your coding agent cannot write tests' };
+  }
   // Checked for each piece of work (Docker may start or stop while the worker runs).
   if (deps.containers && !(await deps.containers.available())) {
     deps.logger.error(
@@ -255,21 +294,18 @@ export async function queueTicketWork(
       )
       .executeTakeFirst();
     if (existing) return { sessionId: existing.id };
-    if (openPr) {
-      const busy = await trx
-        .selectFrom('conversations.code_sessions')
-        .select('id')
-        .where((eb) =>
-          eb.or([eb('pull_request_id', '=', openPr.id), eb('id', '=', openPr.session_id)]),
-        )
-        .where('status', 'in', ['queued', 'running'])
-        .executeTakeFirst();
-      if (busy) {
-        return {
-          reason: `you are already updating the pull request for ${input.issueKey} (${openPr.url}); ask them to send this again once that update is pushed`,
-        };
-      }
-    }
+    // An update to the pull request already queued or running (a review revision, an earlier
+    // request): this one waits for it (claimWorkSlot), then builds on what it pushed.
+    const busy = openPr
+      ? await trx
+          .selectFrom('conversations.code_sessions')
+          .select('id')
+          .where((eb) =>
+            eb.or([eb('pull_request_id', '=', openPr.id), eb('id', '=', openPr.session_id)]),
+          )
+          .where('status', 'in', ['queued', 'running'])
+          .executeTakeFirst()
+      : undefined;
     const today = await trx
       .selectFrom('conversations.code_sessions')
       .select((eb) => eb.fn.countAll<string>().as('n'))
@@ -323,10 +359,16 @@ export async function queueTicketWork(
       .executeTakeFirstOrThrow();
     if (openPr) {
       deps.logger.info(
-        { key: input.issueKey, pr: openPr.url, session_id: row.id },
-        'asked again about a ticket with an open pull request: updating that pull request',
+        { key: input.issueKey, pr: openPr.url, session_id: row.id, after: busy?.id ?? null },
+        busy
+          ? 'asked again while its pull request is being updated: queued after that update'
+          : 'asked again about a ticket with an open pull request: updating that pull request',
       );
-      return { sessionId: row.id, pullRequestUrl: openPr.url };
+      return {
+        sessionId: row.id,
+        pullRequestUrl: openPr.url,
+        ...(busy ? { afterCurrent: true } : {}),
+      };
     }
     return { sessionId: row.id };
   });
@@ -621,6 +663,8 @@ export async function runTicketWork(
   const key = session.issue_key!;
   const employee = { id: session.employee_id, name: session.display_name };
   const kit = roleKit(session.role_key);
+  // A QA engineer tests the ticket's pull request instead of changing code (code/qa.ts).
+  if (kit.work === 'qa') return runQaWork(deps, input, session);
   // A revision: the review comments on its open pull request are the work.
   let pullRequest = session.pull_request_id
     ? await withTenant(deps.db, input.orgId, (trx) =>
@@ -1314,19 +1358,46 @@ export async function runTicketWork(
             }
           : {}),
       }).finally(() => loginKeys?.cleanup());
+      let comment = evidenceComment({
+        employee: employee.name,
+        prUrl: r.prUrl,
+        commit: r.commit,
+        result,
+        revision: r.revision,
+      });
+      const pictures = result.ok ? result.shots.map((s) => ({ name: s.name, data: s.data })) : [];
+      // A copy in the employee's Drive, linked on the ticket.
+      const kept = await keepEvidence(deps, {
+        orgId: input.orgId,
+        employeeId: employee.id,
+        sessionId: input.sessionId,
+        key,
+        kind: r.revision ? 'screenshots (revision)' : 'screenshots',
+        files: [
+          ...pictures.map((x) => ({ name: x.name, mimeType: 'image/png', data: x.data })),
+          { name: `${key}-dev-evidence.txt`, mimeType: 'text/plain', data: Buffer.from(comment) },
+        ],
+        log,
+      });
+      // Shared in the company: the ticket gets the words and the link, the pictures stay in
+      // Drive. Otherwise (no Drive, or sharing turned off) they are attached here as before.
+      const inDrive = Boolean(kept?.shared) && pictures.length > 0;
+      if (inDrive) {
+        comment = evidenceComment({
+          employee: employee.name,
+          prUrl: r.prUrl,
+          commit: r.commit,
+          result,
+          revision: r.revision,
+          inDrive: true,
+        });
+      }
+      if (kept) comment = beforeSignature(comment, evidenceLinkLine(kept, employee.name));
       try {
-        await tracker.commentWithPictures(
-          key,
-          evidenceComment({
-            employee: employee.name,
-            prUrl: r.prUrl,
-            commit: r.commit,
-            result,
-            revision: r.revision,
-          }),
-          result.ok ? result.shots.map((s) => ({ name: s.name, data: s.data })) : [],
-          { employee_id: employee.id, kind: 'evidence' },
-        );
+        await tracker.commentWithPictures(key, comment, inDrive ? [] : pictures, {
+          employee_id: employee.id,
+          kind: 'evidence',
+        });
       } catch (err) {
         log.warn({ err, key }, 'could not post the dev evidence on the ticket');
         return false;
@@ -1363,23 +1434,54 @@ export async function runTicketWork(
       }
       const api = [...apiChanges.values()];
       const tests = review.files.filter((f) => isTestPath(f.path)).length;
+      let comment = reportComment({
+        employee: employee.name,
+        prUrl: r.prUrl,
+        commit: r.commit,
+        revision: r.revision,
+        passed: checks.filter((c) => c.ok).map((c) => c.name),
+        services: build.services.map((x) => x.label),
+        files: review.files,
+        migrations: review.files.map((f) => f.path).filter(isMigrationPath),
+        api,
+      });
+      const kept = await keepEvidence(deps, {
+        orgId: input.orgId,
+        employeeId: employee.id,
+        sessionId: input.sessionId,
+        key,
+        kind: r.revision ? 'report (revision)' : 'report',
+        files: [
+          { name: `${key}-dev-report.txt`, mimeType: 'text/plain', data: Buffer.from(comment) },
+          {
+            name: `${key}-checks.json`,
+            mimeType: 'application/json',
+            // Results only: check output can hold more than the ticket should.
+            data: Buffer.from(
+              JSON.stringify(
+                {
+                  checks: checks.map((c) => ({
+                    name: c.name,
+                    command: c.command,
+                    ok: c.ok,
+                    duration_ms: c.duration_ms,
+                  })),
+                  api,
+                },
+                null,
+                2,
+              ),
+            ),
+          },
+        ],
+        log,
+      });
+      if (kept) comment = beforeSignature(comment, evidenceLinkLine(kept, employee.name));
       try {
-        await tracker.commentWithPictures(
-          key,
-          reportComment({
-            employee: employee.name,
-            prUrl: r.prUrl,
-            commit: r.commit,
-            revision: r.revision,
-            passed: checks.filter((c) => c.ok).map((c) => c.name),
-            services: build.services.map((x) => x.label),
-            files: review.files,
-            migrations: review.files.map((f) => f.path).filter(isMigrationPath),
-            api,
-          }),
-          [],
-          { employee_id: employee.id, kind: 'evidence' },
-        );
+        await tracker.commentWithPictures(key, comment, [], {
+          employee_id: employee.id,
+          kind: 'evidence',
+        });
       } catch (err) {
         log.warn({ err, key }, 'could not post the dev evidence on the ticket');
         return false;
@@ -1400,7 +1502,7 @@ export async function runTicketWork(
       prUrl: string;
       commit: string | null;
       revision: boolean;
-    }): Promise<EvidenceKind | null> => {
+    }): Promise<'screenshots' | 'report' | null> => {
       if (kit.evidence === 'report') return (await reportEvidence(r)) ? 'report' : null;
       return (await screenshotEvidence(r)) ? 'screenshots' : null;
     };
@@ -1666,104 +1768,4 @@ async function moveToReview(
     log.warn({ err, key: ticket.key }, 'could not move the ticket to review');
     return null;
   }
-}
-
-/**
- * Tell the people: a comment on the ticket @mentioning the requester and the people on it,
- * and an update in the conversation that asked (unless that conversation is the ticket's
- * own comments, where the comment already is the update). Returns whether an update waits
- * to be sent.
- */
-async function tell(
-  deps: WorkDeps,
-  input: {
-    orgId: string;
-    session: {
-      message_id: string;
-      employee_id: string;
-      source: string;
-      reply_thread: string | null;
-      sender_email: string | null;
-      sender_name: string | null;
-    };
-    employee: { id: string; name: string };
-    key: string;
-    tracker: TicketWriter | null;
-    ticket: Ticket | null;
-    requester: string;
-    commentText: string;
-    updateText: string;
-    log: Logger;
-  },
-): Promise<boolean> {
-  const { tracker, ticket } = input;
-  if (tracker && ticket) {
-    try {
-      const mentions: TicketPerson[] = [];
-      if (input.session.sender_email) {
-        const asker = await tracker.findUser(input.session.sender_email).catch(() => null);
-        if (asker) mentions.push({ id: asker.id, name: asker.name });
-      }
-      for (const p of [ticket.reporter, ticket.assignee]) {
-        if (p && !mentions.some((m) => m.id === p.id) && mentions.length < 3) mentions.push(p);
-      }
-      const me = await tracker.me().catch(() => null);
-      const people = mentions.filter((m) => m.id !== me?.id);
-      await tracker.comment(
-        ticket.key,
-        commentBody(
-          people,
-          input.commentText,
-          `${input.employee.name} (AI employee), asked by ${input.requester}`,
-        ),
-        { employee_id: input.employee.id, kind: 'work' },
-      );
-    } catch (err) {
-      input.log.warn({ err, key: input.key }, 'could not comment on the ticket');
-    }
-  }
-  const onTicket = tracker && input.session.source === tracker.provider;
-  if (onTicket) return false;
-  try {
-    await withTenant(deps.db, input.orgId, (trx) =>
-      trx
-        .insertInto('conversations.outbound_messages')
-        .values({
-          org_id: input.orgId,
-          employee_id: input.employee.id,
-          in_reply_to: input.session.message_id,
-          kind: 'update',
-          body: input.updateText.slice(0, 4000),
-          status: input.session.source === 'simulated' ? 'draft' : 'queued',
-          answered: null,
-          sources: '[]',
-          model: null,
-          latency_ms: null,
-          input_tokens: null,
-          output_tokens: null,
-          error_code: null,
-        })
-        .execute(),
-    );
-    return input.session.source !== 'simulated';
-  } catch (err) {
-    input.log.error({ err }, 'could not queue the update for the conversation');
-    return false;
-  }
-}
-
-async function audit(
-  deps: WorkDeps,
-  orgId: string,
-  employeeId: string,
-  action: string,
-  details: Record<string, unknown>,
-) {
-  await withTenant(deps.db, orgId, (trx) =>
-    recordChange(
-      trx,
-      { orgId, actorMemberId: employeeId, requestId: null },
-      { action, resourceType: 'member', resourceId: employeeId, details },
-    ),
-  ).catch((err: unknown) => deps.logger.error({ err, action }, 'could not audit ticket work'));
 }

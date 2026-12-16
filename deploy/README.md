@@ -19,6 +19,9 @@ Cloudflare (DNS, TLS, tunnel)
 - `ontenure.com` on Cloudflare (nameservers moved to Cloudflare).
 - A Google OAuth client (Web application) with this redirect URI:
   `https://ontenure.com/api/v1/oauth/google/callback`.
+  In the same Google Cloud project, enable the Google Drive API and add the
+  `https://www.googleapis.com/auth/drive.file` scope to the OAuth consent screen: employees
+  keep their work evidence (screenshots, reports, QA tests) in their own Drive.
 - Optional: a Cloudflare R2 bucket for backups, and an incoming webhook (Google Chat, Slack
   or Discord) for alerts.
 
