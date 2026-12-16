@@ -473,5 +473,25 @@ describe.skipIf(!url)('jira actions', () => {
       request(message2),
     );
     expect(limited.notes.join(' ')).toContain('limit of 5 pieces of ticket work a day');
+
+    // Busy with another ticket: queued, and the reply says so instead of claiming it started.
+    const message4 = await ask('@Nova can you do PF-1 next?');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to do it',
+      actions: [step({ kind: 'work' })],
+    });
+    const busy = await runTicketActions(
+      deps({
+        work: async () => ({ sessionId: '00000000-0000-7000-8000-0000000000bb', behind: 'PF-9' }),
+      }),
+      request(message4),
+    );
+    expect(busy.workIds).toEqual(['00000000-0000-7000-8000-0000000000bb']);
+    const said = busy.notes.join(' ');
+    expect(said).toContain('queued PF-1: you are working on PF-9 right now');
+    expect(said).toContain("you'll pick PF-1 up as soon as that's done");
+    expect(said).not.toContain('started the work on PF-1');
   });
 });

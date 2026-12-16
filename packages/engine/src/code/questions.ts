@@ -217,8 +217,9 @@ export async function answerCodeQuestion(
         .onConflict((oc) =>
           oc
             .columns(['message_id', 'kind', 'repo'])
-            // The unique index leaves out pull request revisions.
+            // The unique index leaves out pull request revisions and sessions that continue another.
             .where('pull_request_id', 'is', null)
+            .where('continues', 'is', null)
             .doUpdateSet({
               status: 'running',
               error: null,

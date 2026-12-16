@@ -238,12 +238,18 @@ There is no admission control. The limits are:
 - On the server, each run's containers get `WORK_CPUS` (2) and `WORK_MEMORY_MB` (4096). The
   deploy guide sizes the server for about two runs at a time.
 
-- `ai_profiles.max_concurrency` (2): runs going at once per employee. The TicketWorkWorkflow
-  takes a slot first (`claimWorkSlot`) and otherwise waits a minute and asks again.
+- **One thing at a time.** An AI employee runs one piece of ticket work at a time, like a
+  person. The TicketWorkWorkflow takes the employee's slot first (`claimWorkSlot`, under a
+  lock on the employee) and otherwise waits a minute and asks again. Queued work runs oldest
+  first; work queued more than a day ago, or running with no progress for 90 minutes, no
+  longer holds its place. `ai_profiles.max_concurrency` is no longer used.
+- **Asked while busy.** The request is queued, not refused. The reply names what the
+  employee is working on now and says it will pick the new request up when that's done
+  (`queueTicketWork` returns `behind`). Code questions are still answered right away.
 - `ai_profiles.max_open_tasks` (6): tickets in progress per employee. A new ticket past it
   is refused, and the reason is given to the person who asked.
 
-A priority order and a queue position message are planned, not built yet.
+A priority order is planned, not built yet.
 
 ### 5.3 Interactions between an employee's tasks
 
@@ -389,9 +395,32 @@ a QA report. It never changes the app's code, never takes or moves the ticket.
    conversation told. The dashboard's Work tab shows it.
 8. **Blocked** (the app would not start, install failed, no preview command): the report
    says so and that nothing goes back to the developer.
+9. **Failed**: it goes back to the developer (§8.4).
 
-Not built yet: sending a failed ticket back to the developer and retesting new commits,
-picking tickets up from a QA status, committing the tests, and testing a staging URL.
+Not built yet: picking tickets up from a QA status, committing the tests, and testing a
+staging URL.
+
+### 8.4 Sending failed work back
+
+`code/qa-send-back.ts`. After a failed run:
+
+1. **The developer**: the AI employee whose open pull request was tested, else the ticket's
+   assignee. When the employee may change tickets, the ticket is assigned back to them and
+   moved to a working status (Reopened, In Progress, In Development or To Do; never Done, QA
+   or Review). The developer is @mentioned first in the result comment.
+2. **An AI developer fixes it.** A fix run is queued on its pull request (`code_sessions.qa_for`
+   = the QA run), with each problem's steps, expected and actual result, and test output as
+   the work. One fix run at a time per pull request. It runs like a review revision: same
+   branch, checks, a reply on the pull request.
+3. **Retest.** When the fix is pushed, a new QA run is queued for the same QA engineer
+   (`continues` = the failed run). It checks the problems it found first, then the rest of
+   the ticket. A person developer asks QA again when it's fixed.
+4. **At most 3 rounds** (`MAX_QA_ROUNDS`) of failed QA on the same branch. On the third, it
+   stops sending the ticket back, @mentions the product managers (by title in the org chart)
+   and the reporter, and says it needs a decision.
+
+Each step is logged and audited (`qa.sent_back`, `qa.escalated`). A tracker that refuses an
+assignment or move is logged and does not fail the run.
 
 ### 8.3 Evidence in Google Drive
 
@@ -444,5 +473,9 @@ record.
 - Polling instead of webhooks for pull requests and Jira, so no public URL is needed.
 - Evidence lives in the employee's own Drive, not in storage we run: the customer keeps
   their data, under their own Workspace rules.
-- Still planned: capacity enforcement, cancel and retry commands, QA hand-back, task
-  dependencies.
+- One piece of work at a time per employee, like a person. Running several at once made it
+  hard to follow what an employee was doing and raced on shared branches. Work asked for
+  meanwhile is queued and the asker told, never refused.
+- QA hand-back is automatic, without a person in between, and capped at 3 rounds: after that
+  a product manager decides, so an AI developer and an AI QA engineer can't loop forever.
+- Still planned: cancel and retry commands, a priority order, task dependencies.

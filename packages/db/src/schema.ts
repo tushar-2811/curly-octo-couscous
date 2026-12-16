@@ -620,6 +620,8 @@ export interface CodeSessionsTable {
   pull_request_id: ColumnType<string | null, string | null | undefined, string | null>;
   /** A QA run: its report (null for other work). */
   qa_report: ColumnType<QaReport | null, string | null | undefined, string | null>;
+  /** A developer's fix run: the QA session whose report it fixes (migration 0037). */
+  qa_for: ColumnType<string | null, string | null | undefined, string | null>;
   /** The employee's Google Drive folder with this work's evidence (migration 0036). */
   evidence_url: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Timestamp;

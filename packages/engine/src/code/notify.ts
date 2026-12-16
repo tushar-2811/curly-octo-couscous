@@ -31,6 +31,8 @@ export async function tell(
     tracker: TicketWriter | null;
     ticket: Ticket | null;
     requester: string;
+    /** People to @mention first (the developer a ticket goes back to, a product manager). */
+    mention?: TicketPerson[];
     commentText: string;
     updateText: string;
     log: Logger;
@@ -39,13 +41,15 @@ export async function tell(
   const { tracker, ticket } = input;
   if (tracker && ticket) {
     try {
-      const mentions: TicketPerson[] = [];
+      const mentions: TicketPerson[] = [...(input.mention ?? [])];
       if (input.session.sender_email) {
         const asker = await tracker.findUser(input.session.sender_email).catch(() => null);
-        if (asker) mentions.push({ id: asker.id, name: asker.name });
+        if (asker && !mentions.some((m) => m.id === asker.id)) {
+          mentions.push({ id: asker.id, name: asker.name });
+        }
       }
       for (const p of [ticket.reporter, ticket.assignee]) {
-        if (p && !mentions.some((m) => m.id === p.id) && mentions.length < 3) mentions.push(p);
+        if (p && !mentions.some((m) => m.id === p.id) && mentions.length < 4) mentions.push(p);
       }
       const me = await tracker.me().catch(() => null);
       const people = mentions.filter((m) => m.id !== me?.id);

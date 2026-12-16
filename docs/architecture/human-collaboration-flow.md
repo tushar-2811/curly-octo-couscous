@@ -276,17 +276,20 @@ a question or a pull request before it happens. Instead, automatic guardrails ap
 
 ## 10. Messages the employee sends without being asked [Built]
 
-| Moment                    | Where                                                                           | Always?                           |
-| ------------------------- | ------------------------------------------------------------------------------- | --------------------------------- |
-| "Looking into it…"        | Chat, before a reply that needs tickets or code                                 | When the reply needs slow lookups |
-| Pull request ready        | Ticket comment and an update in the conversation that asked                     | Yes                               |
-| Dev evidence              | Ticket comment with a link to its Google Drive folder (screenshots or a report) | When there is something to show   |
-| QA report                 | Ticket comment: tests, bugs, Drive link; then an @mention summary               | After a QA run                    |
-| Needs one answer          | Ticket comment, conversation update, pull request comment (revisions)           | When the agent asks               |
-| Couldn't finish           | Ticket comment, conversation update, pull request comment (revisions)           | When the run fails                |
-| Review comments addressed | Pull request comment                                                            | Yes                               |
-| Revision limit reached    | Pull request comment                                                            | Once                              |
-| Colleague did not answer  | The waiting person's conversation                                               | After 4 hours                     |
+| Moment                    | Where                                                                                 | Always?                           |
+| ------------------------- | ------------------------------------------------------------------------------------- | --------------------------------- |
+| "Looking into it…"        | Chat, before a reply that needs tickets or code                                       | When the reply needs slow lookups |
+| Pull request ready        | Ticket comment and an update in the conversation that asked                           | Yes                               |
+| Dev evidence              | Ticket comment with a link to its Google Drive folder (screenshots or a report)       | When there is something to show   |
+| QA report                 | Ticket comment: tests, bugs, Drive link; then an @mention summary                     | After a QA run                    |
+| Busy, queued              | The reply to whoever asked: what it is working on now, and that it picks this up next | When it is already working        |
+| QA failed, sent back      | In the QA summary: the developer @mentioned, ticket assigned back, round N of 3       | When QA fails                     |
+| QA failed 3 times         | In the QA summary: the product managers and reporter @mentioned for a decision        | Third failed round                |
+| Needs one answer          | Ticket comment, conversation update, pull request comment (revisions)                 | When the agent asks               |
+| Couldn't finish           | Ticket comment, conversation update, pull request comment (revisions)                 | When the run fails                |
+| Review comments addressed | Pull request comment                                                                  | Yes                               |
+| Revision limit reached    | Pull request comment                                                                  | Once                              |
+| Colleague did not answer  | The waiting person's conversation                                                     | After 4 hours                     |
 
 The wording is in [docs/voice.md](../voice.md). Progress updates during long runs and a
 completion summary are planned, not built yet.

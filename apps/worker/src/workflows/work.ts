@@ -8,10 +8,13 @@ import {
   ActivityFailure,
   ApplicationFailure,
   log,
+  ParentClosePolicy,
   patched,
   proxyActivities,
   sleep,
+  startChild,
 } from '@temporalio/workflow';
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/common';
 import type { Activities } from '../activities';
 
 const { doTicketWork } = proxyActivities<Activities>({
@@ -73,6 +76,21 @@ export async function ticketWorkWorkflow(
     if (outcome.notify) {
       const sent = await sendReplies({ orgId: input.orgId, messageId: outcome.messageId });
       log.info('ticket work update sent', { session_id: input.sessionId, ...sent });
+    }
+    // Work it queued for someone: a developer's fix for its QA report, or QA's retest.
+    if (patched('work-follow-ups')) {
+      for (const sessionId of outcome.followUps ?? []) {
+        try {
+          await startChild(ticketWorkWorkflow, {
+            workflowId: ticketWorkWorkflowId(sessionId),
+            args: [{ orgId: input.orgId, sessionId }],
+            parentClosePolicy: ParentClosePolicy.ABANDON,
+          });
+          log.info('follow-up work started', { session_id: input.sessionId, follow_up: sessionId });
+        } catch (err) {
+          if (!(err instanceof WorkflowExecutionAlreadyStartedError)) throw err;
+        }
+      }
     }
     return { status: outcome.status, prUrl: outcome.prUrl };
   } catch (err) {

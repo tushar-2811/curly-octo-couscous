@@ -281,9 +281,11 @@ Specified in [task-lifecycle.md §5](task-lifecycle.md):
 
 - One TicketWorkWorkflow per run; one branch and one open pull request per ticket.
 - `WORK_PER_DAY` runs per employee per day; one revision at a time per pull request.
-- `ai_profiles.max_concurrency` (default 2): runs going at once per employee. A queued run
-  takes a slot (`claimWorkSlot`, under a lock on the employee) or waits a minute and asks
-  again. A run that hasn't moved for 90 minutes no longer holds a slot.
+- One run at a time per employee, oldest first. A queued run takes the employee's slot
+  (`claimWorkSlot`, under a lock on the employee) or waits a minute and asks again. A run
+  that hasn't moved for 90 minutes no longer holds the slot. Asked while busy, the employee
+  queues the request and says what it is working on. (`ai_profiles.max_concurrency` is no
+  longer used.)
 - `ai_profiles.max_open_tasks` (default 6): tickets in progress per employee (runs queued,
   running or waiting, and open pull requests). A new ticket past it is refused with a reason;
   more work on a ticket it already has is not.
@@ -532,7 +534,7 @@ that were not built. Where they touch the code:
 | ID   | Topic                 | Where it stands                                                                                                                       |
 | ---- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | C-1  | Identity table names  | The code uses `members`, `ai_profiles`, `external_identities`                                                                         |
-| C-2  | Capacity unit         | Running runs (`max_concurrency`) and tickets in progress (`max_open_tasks`), both enforced                                            |
+| C-2  | Capacity unit         | One running run per employee, and tickets in progress (`max_open_tasks`), both enforced                                               |
 | C-6  | Who pushes the branch | The engine commits and pushes after the checks pass. The agent cannot use git (`.git` is read-only in its sandbox) and has no network |
 | C-8  | Policy engine         | No Cedar. Plain rules in code                                                                                                         |
 | C-12 | Settings storage      | `organizations.settings` and `members.onboarding_checks` are JSONB columns; `org_units` has no settings column                        |
@@ -545,23 +547,23 @@ supervisor, QA, plan approval) do not apply: those parts were not built.
 
 ## 17. Decisions from 23 Nov 2026, and where they stand
 
-| #    | Decision                                                              | Status today                                                                                       |
-| ---- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| D-1  | Contradiction resolutions                                             | See §16                                                                                            |
-| D-2  | Capacity: running executions, `max_concurrency` 2, `max_open_tasks` 6 | Built: runs wait for a free slot; new tickets past the open limit are refused                      |
-| D-3  | Only the orchestrator publishes code                                  | Built: the engine commits, pushes and opens the pull request. The agent has no git and no network  |
-| D-4  | Every question is a consultation; approvals separate                  | Not built. Questions use simpler paths. Approvals decided against: AI employees act on their own   |
-| D-5  | Task state machine                                                    | Not built. Task states are derived for the Tasks page                                              |
-| D-6  | Completion criteria                                                   | Not built. A run is done when its pull request is opened or updated; merge and close are recorded  |
-| D-7  | Plan approval for sensitive repositories                              | Decided against: no human approval step                                                            |
-| D-8  | Session resume policy                                                 | Not built: threads end with their run                                                              |
-| D-9  | Review loop limits                                                    | Built differently: `REVIEW_QUIET_MINUTES` 2, `REVIEW_MAX_REVISIONS` 5, any person's comments count |
-| D-10 | Retry and timeout policies                                            | Built differently: see task-lifecycle §6                                                           |
-| D-11 | Correlation threshold 0.75                                            | Not built. The classifier's confidence floor is 0.6; the ticket action plan's is 0.7               |
-| D-12 | Contact policy                                                        | Built as fixed limits for colleague questions: 3 open, 5 per colleague per day, 4 hours to answer  |
-| D-13 | Versioned JSONB settings                                              | The `settings` document shape exists on `organizations`. Not used for policies                     |
-| D-14 | Phase 0 spikes S3 and S6                                              | Not run: no runtime stream or tool API                                                             |
-| D-15 | Hand-back threshold 0.6                                               | Not built. The agent says `done = false` and asks                                                  |
+| #    | Decision                                             | Status today                                                                                       |
+| ---- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| D-1  | Contradiction resolutions                            | See §16                                                                                            |
+| D-2  | Capacity: one run at a time, `max_open_tasks` 6      | Built: runs wait their turn, oldest first; new tickets past the open limit are refused             |
+| D-3  | Only the orchestrator publishes code                 | Built: the engine commits, pushes and opens the pull request. The agent has no git and no network  |
+| D-4  | Every question is a consultation; approvals separate | Not built. Questions use simpler paths. Approvals decided against: AI employees act on their own   |
+| D-5  | Task state machine                                   | Not built. Task states are derived for the Tasks page                                              |
+| D-6  | Completion criteria                                  | Not built. A run is done when its pull request is opened or updated; merge and close are recorded  |
+| D-7  | Plan approval for sensitive repositories             | Decided against: no human approval step                                                            |
+| D-8  | Session resume policy                                | Not built: threads end with their run                                                              |
+| D-9  | Review loop limits                                   | Built differently: `REVIEW_QUIET_MINUTES` 2, `REVIEW_MAX_REVISIONS` 5, any person's comments count |
+| D-10 | Retry and timeout policies                           | Built differently: see task-lifecycle §6                                                           |
+| D-11 | Correlation threshold 0.75                           | Not built. The classifier's confidence floor is 0.6; the ticket action plan's is 0.7               |
+| D-12 | Contact policy                                       | Built as fixed limits for colleague questions: 3 open, 5 per colleague per day, 4 hours to answer  |
+| D-13 | Versioned JSONB settings                             | The `settings` document shape exists on `organizations`. Not used for policies                     |
+| D-14 | Phase 0 spikes S3 and S6                             | Not run: no runtime stream or tool API                                                             |
+| D-15 | Hand-back threshold 0.6                              | Not built. The agent says `done = false` and asks                                                  |
 
 ---
 

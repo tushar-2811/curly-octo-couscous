@@ -9,6 +9,7 @@ import { workGuidance } from '../voice/persona';
 import type { Logger } from '@aiw/logger';
 import type { SecretBox } from '@aiw/platform';
 import type { EvidenceDrive } from '../google/drive';
+import { queueRetest } from './qa-send-back';
 import { audit, beforeSignature, evidenceLinkLine, keepEvidence, tell } from './notify';
 import { runQaWork } from './qa';
 import type { TicketDirectory } from '../tickets/directory';
@@ -105,6 +106,11 @@ export type QueueResult =
       pullRequestUrl?: string;
       /** Another update to that pull request is running: this one starts after it pushes. */
       afterCurrent?: boolean;
+      /**
+       * The employee is busy with other work (its ticket key): this waits its turn, since an
+       * employee works on one thing at a time.
+       */
+      behind?: string;
     }
   | { reason: string };
 
@@ -135,12 +141,15 @@ export async function openTickets(
 
 /** A running session that hasn't moved for this long no longer holds a slot (a lost worker). */
 const STALE_RUNNING_MINUTES = 90;
+/** Queued work older than this no longer holds its place in line (its workflow is gone). */
+const STALE_QUEUED_HOURS = 24;
 
 /**
- * Take one of the employee's work slots (max_concurrency) for a queued session: marks it
- * running when fewer than its limit are running, under a lock on the employee so two
- * sessions can't take the last slot at once. 'busy' means wait and try again; 'go' means
- * run it as it is (not queued any more, or not allowed to start: runTicketWork says why).
+ * Take the employee's one work slot for a queued session. An AI employee does one piece of
+ * ticket work at a time, like a person: the rest waits its turn, oldest first. Marks it
+ * running under a lock on the employee, so two sessions can't both start. 'busy' means wait
+ * and try again; 'go' means run it as it is (not queued any more, or not allowed to start:
+ * runTicketWork says why).
  */
 export async function claimWorkSlot(
   deps: Pick<WorkDeps, 'db' | 'logger'>,
@@ -177,13 +186,37 @@ export async function claimWorkSlot(
       }
     }
     if (!(await aiAllowance(trx, input.orgId)).allowed) return 'go';
-    const profile = await trx
+    // The lock: one claim at a time per employee.
+    await trx
       .selectFrom('workforce.ai_profiles')
-      .select('max_concurrency')
+      .select('member_id')
       .where('member_id', '=', session.employee_id)
       .forUpdate()
       .executeTakeFirst();
-    const limit = profile?.max_concurrency ?? 2;
+    const limit = 1;
+    // Its turn: nothing queued before it still waiting.
+    const earlier = await trx
+      .selectFrom('conversations.code_sessions as s')
+      .select('s.id')
+      .where('s.employee_id', '=', session.employee_id)
+      .where('s.kind', '=', 'change')
+      .where('s.status', '=', 'queued')
+      .where('s.id', '<>', input.sessionId)
+      .where('s.created_at', '<', (eb) =>
+        eb
+          .selectFrom('conversations.code_sessions')
+          .select('created_at')
+          .where('id', '=', input.sessionId),
+      )
+      .where('s.created_at', '>', sql<Date>`now() - make_interval(hours => ${STALE_QUEUED_HOURS})`)
+      .executeTakeFirst();
+    if (earlier) {
+      deps.logger.info(
+        { session_id: input.sessionId, after: earlier.id },
+        'ticket work waiting its turn behind earlier work',
+      );
+      return 'busy';
+    }
     const running = await trx
       .selectFrom('conversations.code_sessions')
       .select((eb) => eb.fn.countAll<string>().as('n'))
@@ -332,6 +365,32 @@ export async function queueTicketWork(
         };
       }
     }
+    // What it is busy with: work running now, else the first in line. This waits behind it.
+    const ahead = await trx
+      .selectFrom('conversations.code_sessions')
+      .select(['issue_key', 'status'])
+      .where('employee_id', '=', input.employeeId)
+      .where('kind', '=', 'change')
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb('status', '=', 'running'),
+            eb(
+              'updated_at',
+              '>',
+              sql<Date>`now() - make_interval(mins => ${STALE_RUNNING_MINUTES})`,
+            ),
+          ]),
+          eb.and([
+            eb('status', '=', 'queued'),
+            eb('created_at', '>', sql<Date>`now() - make_interval(hours => ${STALE_QUEUED_HOURS})`),
+          ]),
+        ]),
+      )
+      .orderBy(sql`case when status = 'running' then 0 else 1 end`)
+      .orderBy('created_at')
+      .executeTakeFirst();
+    const behind = ahead ? (ahead.issue_key ?? 'another task') : null;
     const row = await trx
       .insertInto('conversations.code_sessions')
       .values({
@@ -367,8 +426,15 @@ export async function queueTicketWork(
       return {
         sessionId: row.id,
         pullRequestUrl: openPr.url,
-        ...(busy ? { afterCurrent: true } : {}),
+        ...(busy ? { afterCurrent: true } : behind ? { behind } : {}),
       };
+    }
+    if (behind) {
+      deps.logger.info(
+        { key: input.issueKey, session_id: row.id, behind },
+        'busy with other work: queued, it starts when that is done',
+      );
+      return { sessionId: row.id, behind };
     }
     return { sessionId: row.id };
   });
@@ -479,6 +545,11 @@ export interface WorkOutcome {
   messageId: string;
   /** An update was queued in the conversation. */
   notify: boolean;
+  /**
+   * Work this run queued for someone (a fix for its QA report, a retest after a fix): each
+   * gets its own TicketWorkWorkflow.
+   */
+  followUps?: string[];
 }
 
 export const TICKET_WORK_PROMPT_VERSION = 'ticket-work-v4';
@@ -612,6 +683,7 @@ export async function runTicketWork(
         's.request',
         's.pr_url',
         's.pull_request_id',
+        's.qa_for',
         'm.display_name',
         'm.email',
         'p.role_key',
@@ -907,7 +979,7 @@ export async function runTicketWork(
         authorName: r.commitAs.name,
         authorEmail: r.commitAs.email ?? 'ai-employee@invalid',
         message:
-          `${key}: ${askedBy ? `changes asked for by ${askedBy}` : 'address review comments'}\n\n${r.summary}`.slice(
+          `${key}: ${session.qa_for ? 'fix the problems QA found' : askedBy ? `changes asked for by ${askedBy}` : 'address review comments'}\n\n${r.summary}`.slice(
             0,
             5000,
           ),
@@ -958,6 +1030,22 @@ export async function runTicketWork(
       { key, pr: pr.url, commit, files: r.review.files.length, rounds, duration_ms: duration },
       commit ? 'review comments addressed' : 'review comments answered without a change',
     );
+    // A fix for a QA report: the QA engineer tests it again once it is pushed.
+    const followUps: string[] = [];
+    if (session.qa_for && commit) {
+      const retest = await queueRetest(deps, {
+        orgId: input.orgId,
+        qaSessionId: session.qa_for,
+        developer: employee.name,
+        key,
+        commit,
+        summary: r.summary,
+      }).catch((err: unknown) => {
+        log.error({ err, key }, 'could not queue the QA retest');
+        return null;
+      });
+      if (retest) followUps.push(retest);
+    }
     const notify = askedBy
       ? await tellAsker(
           engineering.revisionUpdate({
@@ -970,7 +1058,13 @@ export async function runTicketWork(
           }),
         )
       : false;
-    return { status: 'done', prUrl: pr.url, messageId: session.message_id, notify };
+    return {
+      status: 'done',
+      prUrl: pr.url,
+      messageId: session.message_id,
+      notify,
+      ...(followUps.length > 0 ? { followUps } : {}),
+    };
   };
 
   try {

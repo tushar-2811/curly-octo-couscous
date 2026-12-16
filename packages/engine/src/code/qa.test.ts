@@ -7,7 +7,7 @@ import { Writable } from 'node:stream';
 import { createDb, createMigrator, withTenant, type Member, type QaReport } from '@aiw/db';
 import { createLogger } from '@aiw/logger';
 import { SecretBox, storeSecret, type ActorContext } from '@aiw/platform';
-import { hireEmployee, registerOrganization } from '@aiw/workforce';
+import { addPerson, hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EvidenceDrive, EvidenceFile } from '../google/drive';
 import { recordInbound } from '../messages';
@@ -37,6 +37,7 @@ import {
 } from './qa';
 import { LocalSandbox, type CheckoutRequest, type Sandbox } from './sandbox';
 import { namesTicket, type CodeHostClient, type OpenPullRequest } from './types';
+import { queueRetest, sendBackTransition } from './qa-send-back';
 import { queueTicketWork, runTicketWork, type WorkDeps } from './work';
 
 const silent = createLogger({
@@ -339,6 +340,22 @@ describe('QA engineer', () => {
     }
   });
 
+  it('sends a failed ticket back to a working status, never to done or QA', () => {
+    const moves = [
+      { id: '31', name: 'Done', to: 'Done' },
+      { id: '41', name: 'Ready for QA', to: 'QA' },
+      { id: '21', name: 'Back to dev', to: 'In Progress' },
+      { id: '11', name: 'To Do', to: 'To Do' },
+    ];
+    expect(sendBackTransition(moves, 'QA')?.id).toBe('21');
+    expect(
+      sendBackTransition([...moves, { id: '51', name: 'Reopen', to: 'Reopened' }], 'QA')?.id,
+    ).toBe('51');
+    expect(sendBackTransition(moves.slice(0, 2), 'QA')).toBeNull();
+    // Already in progress: nothing to move.
+    expect(sendBackTransition(moves.slice(0, 3), 'In Progress')).toBeNull();
+  });
+
   it('ships browser scripts that are valid JavaScript', () => {
     const dir = mkdtempSync(join(tmpdir(), 'aiw-qa-js-'));
     try {
@@ -468,7 +485,7 @@ class QaTracker implements TicketWriter {
   async me(): Promise<TicketUser> {
     return { id: 'acc-quinn', name: 'Quinn', email: null };
   }
-  findUser = async () => null;
+  findUser = async (_email: string): Promise<TicketUser | null> => null;
   async transitions(): Promise<TicketTransition[]> {
     return [{ id: '31', name: 'Done', to: 'Done' }];
   }
@@ -880,6 +897,250 @@ describe.skipIf(!url)('QA run', () => {
     expect(update.body).toContain(
       'Screenshots, results and the tests: https://drive.google.com/drive/folders/run-1',
     );
+  });
+
+  /** QA that finds the empty-name bug, as in the test above. */
+  function failingRun() {
+    containers = new QaContainers();
+    agent = new QaAgent();
+    const cases = [
+      { test: 'TC1: saves the name', steps: ['Open /profile', 'Click Save'], expected: 'Saved' },
+      {
+        test: 'TC2: empty name is refused',
+        steps: ['Open /profile', 'Clear the name', 'Click Save'],
+        expected: '"Name is required" shows',
+      },
+    ];
+    agent.turn = (dir, i) => {
+      if (i === 1) {
+        mkdirSync(join(dir, QA_DIR), { recursive: true });
+        writeFileSync(
+          join(dir, QA_DIR, 'profile.spec.ts'),
+          "import { test } from '@playwright/test';\n",
+        );
+        return { cases };
+      }
+      return {
+        cases,
+        bugs: [
+          {
+            test: 'TC2: empty name is refused',
+            title: 'No error for an empty name',
+            actual: 'The empty name was saved',
+            severity: 'high',
+          },
+        ],
+      };
+    };
+    containers.report = () =>
+      pwReport([
+        { title: 'TC1: saves the name', status: 'expected' },
+        { title: 'TC2: empty name is refused', status: 'unexpected', error: 'not visible' },
+      ]);
+  }
+
+  it('sends a failed ticket back to the AI developer, retests its fix, and asks the PM after 3 rounds', async () => {
+    drive = new FakeDrive();
+    host = new QaHost();
+    host.open = [
+      {
+        id: '7',
+        url: 'https://github.com/acme/web/pull/7',
+        title: 'PF-1: Save button',
+        branch: 'feature/PF-1-nova',
+        base: 'main',
+        author: 'nova',
+      },
+    ];
+    // Nova, an AI employee, opened the pull request; Pat is the product manager.
+    const { nova, pr } = await withTenant(db, ctx.orgId, async (trx) => {
+      const nova = await hireEmployee(trx, ctx, admin, {
+        displayName: 'Nova',
+        roleKey: 'frontend_engineer',
+        title: null,
+        orgUnitId: null,
+        managerId: null,
+        instructions: '',
+        email: `nova@${domain}`,
+      });
+      await addPerson(trx, ctx, admin, {
+        displayName: 'Pat Lee',
+        email: `pat@${domain}`,
+        title: 'Product Manager',
+        role: 'member',
+        orgUnitId: null,
+        managerId: null,
+      });
+      const { message } = await recordInbound(trx, {
+        orgId: ctx.orgId,
+        employeeId: nova.id,
+        source: 'google_chat',
+        externalId: `qa-${run}-nova`,
+        threadKey: null,
+        spaceName: 'spaces/eng',
+        spaceType: 'space',
+        senderEmail: `raj@${domain}`,
+        senderName: 'Raj Kumar',
+        subject: null,
+        body: '@Nova please do PF-1',
+        mentions: [],
+        to: [],
+        cc: [],
+        sentAt: new Date(),
+      });
+      const work = await trx
+        .insertInto('conversations.code_sessions')
+        .values({
+          org_id: ctx.orgId,
+          employee_id: nova.id,
+          message_id: message.id,
+          kind: 'change',
+          host: 'github',
+          repo: 'web',
+          agent: 'codex',
+          status: 'done',
+          issue_key: 'PF-1',
+          base_branch: 'main',
+          work_branch: 'feature/PF-1-nova',
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const pr = await trx
+        .insertInto('conversations.pull_requests')
+        .values({
+          org_id: ctx.orgId,
+          employee_id: nova.id,
+          session_id: work.id,
+          message_id: message.id,
+          host: 'github',
+          repo: 'web',
+          number: '7',
+          url: 'https://github.com/acme/web/pull/7',
+          issue_key: 'PF-1',
+          branch: 'feature/PF-1-nova',
+          base_branch: 'main',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      return { nova, pr };
+    });
+    const qaRounds = () =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('conversations.code_sessions')
+          .set({ status: 'failed' })
+          .where('employee_id', '=', quinn.id)
+          .where('status', '=', 'done')
+          .execute(),
+      );
+    // Only this test's rounds count.
+    await qaRounds();
+    const people = (t: QaTracker) => {
+      t.findUser = async (email: string) =>
+        email.startsWith('nova@')
+          ? { id: 'acc-nova', name: 'Nova', email }
+          : email.startsWith('pat@')
+            ? { id: 'acc-pat', name: 'Pat Lee', email }
+            : null;
+      // QA has the ticket now, in the QA column.
+      t.getTicket = async (key: string) => ({
+        ...ticket(key),
+        status: 'QA',
+        assignee: { id: 'acc-quinn', name: 'Quinn' },
+      });
+      t.transitions = async () => [
+        { id: '31', name: 'Done', to: 'Done' },
+        { id: '21', name: 'Back to dev', to: 'In Progress' },
+      ];
+      return t;
+    };
+
+    // Round 1 fails: back to Nova, assigned and moved, and a fix queued on her pull request.
+    tracker = people(new QaTracker());
+    failingRun();
+    const first = await queue('@Quinn can you test PF-1?');
+    const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: first.sessionId });
+    expect([out.status, (await sessionRow(first.sessionId)).error]).toEqual(['done', null]);
+    expect(out.followUps).toHaveLength(1);
+    expect(tracker.assigned).toEqual(['acc-nova']);
+    expect(tracker.moved).toEqual(['21']);
+    const said = text(tracker.comments[0]!.body);
+    expect(said.indexOf('@Nova')).toBeLessThan(said.indexOf('@Raj Kumar'));
+    expect(said).toContain(
+      "Nova, I've assigned it back to you. Fix these on the same pull request and I'll test it again as soon as you push (QA round 1 of 3).",
+    );
+    const fix = await sessionRow(out.followUps![0]!);
+    expect(fix).toMatchObject({
+      employee_id: nova.id,
+      status: 'queued',
+      pull_request_id: pr.id,
+      work_branch: 'feature/PF-1-nova',
+      qa_for: first.sessionId,
+    });
+    expect(fix.request).toContain('Quinn, the QA engineer, tested your pull request');
+    expect(fix.request).toContain('Problem 1: No error for an empty name (high)');
+    expect(fix.request).toContain('Expected: "Name is required" shows');
+    expect(fix.request).toContain('Actual: The empty name was saved');
+
+    // Nova pushes her fix: QA tests again, starting with what it found.
+    const retest = await queueRetest(deps(), {
+      orgId: ctx.orgId,
+      qaSessionId: first.sessionId,
+      developer: 'Nova',
+      key: 'PF-1',
+      commit: 'abc1234def',
+      summary: '- Shows "Name is required" for an empty name',
+    });
+    const again = await sessionRow(retest!);
+    expect(again).toMatchObject({ employee_id: quinn.id, status: 'queued', issue_key: 'PF-1' });
+    expect(again.request).toContain('Nova pushed fixes (commit abc1234)');
+    expect(again.request).toContain('- No error for an empty name: The empty name was saved');
+
+    // Round 2 fails too (the fix run is over): back to Nova again.
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .updateTable('conversations.code_sessions')
+        .set({ status: 'done' })
+        .where('id', '=', fix.id)
+        .execute(),
+    );
+    tracker = people(new QaTracker());
+    failingRun();
+    const second = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: retest! });
+    expect(second.followUps).toHaveLength(1);
+    expect(text(tracker.comments[0]!.body)).toContain('(QA round 2 of 3)');
+
+    // Round 3 fails: no more rounds. The product manager is asked; nothing sent back.
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .updateTable('conversations.code_sessions')
+        .set({ status: 'done' })
+        .where('id', '=', second.followUps![0]!)
+        .execute(),
+    );
+    tracker = people(new QaTracker());
+    failingRun();
+    const third = await queue('@Quinn test PF-1 again');
+    const last = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: third.sessionId });
+    expect(last.followUps).toBeUndefined();
+    expect(tracker.assigned).toEqual([]);
+    expect(tracker.moved).toEqual([]);
+    const final = text(tracker.comments[0]!.body);
+    expect(final).toContain('@Pat Lee');
+    expect(final).toContain(
+      "QA has failed 3 times on this ticket, so I've stopped sending it back.",
+    );
+    await qaRounds();
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .updateTable('conversations.pull_requests')
+        .set({ state: 'merged' })
+        .where('id', '=', pr.id)
+        .execute(),
+    );
+    host = new QaHost();
   });
 
   it('fixes its own wrong test and passes', async () => {

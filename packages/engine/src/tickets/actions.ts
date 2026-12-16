@@ -129,7 +129,8 @@ export type WorkQueue = (input: {
   request: string;
   repoHints: string[];
 }) => Promise<
-  { sessionId: string; pullRequestUrl?: string; afterCurrent?: boolean } | { reason: string }
+  | { sessionId: string; pullRequestUrl?: string; afterCurrent?: boolean; behind?: string }
+  | { reason: string }
 >;
 
 export interface TicketActionRequest {
@@ -702,11 +703,13 @@ async function perform(
             repoHints: request.repoHints ?? [],
           });
     if (r && 'reason' in r) return skip(r.reason);
-    const summary = r?.pullRequestUrl
-      ? r.afterCurrent
-        ? `queued what was asked as the next update to your open pull request for ${issue.key} (${r.pullRequestUrl}): an update to it is already running, and this one starts on the same branch as soon as that is pushed (you will post here when it's pushed)`
-        : `started updating your open pull request for ${issue.key} (${r.pullRequestUrl}) with what was asked, on the same branch (you will post here when it's pushed)`
-      : summaryOf(kind, issue.key, '', request.work);
+    const summary = r?.behind
+      ? `queued ${issue.key}: you are working on ${r.behind === issue.key ? 'another update to it' : r.behind} right now, and you work on one thing at a time, so you'll pick ${issue.key} up as soon as that's done${r.pullRequestUrl ? ` (on your open pull request, ${r.pullRequestUrl})` : ''}. Say that plainly; do not say you started it (you will post here when it's done)`
+      : r?.pullRequestUrl
+        ? r.afterCurrent
+          ? `queued what was asked as the next update to your open pull request for ${issue.key} (${r.pullRequestUrl}): an update to it is already running, and this one starts on the same branch as soon as that is pushed (you will post here when it's pushed)`
+          : `started updating your open pull request for ${issue.key} (${r.pullRequestUrl}) with what was asked, on the same branch (you will post here when it's pushed)`
+        : summaryOf(kind, issue.key, '', request.work);
     return { ...done(summary), ...(r ? { sessionId: r.sessionId } : {}) };
   }
 

@@ -294,3 +294,43 @@ export function qaBlocked(r: {
     ? `I couldn't test ${r.tested}: ${r.why}. This isn't a problem with the change itself, so nothing goes back to the developer. Once that's sorted, ask me again and I'll test it.`
     : `I couldn't test ${r.key}: ${r.why}. I've left the details on the ticket.`;
 }
+
+/** After a failed QA run: who it went back to, and what happens next. Appended to the result. */
+export function qaSendBackLine(r: {
+  developer: string | null;
+  /** The developer is an AI employee: it fixes the problems itself, then QA retests. */
+  ai: boolean;
+  /** The ticket was assigned to the developer. */
+  assigned: boolean;
+  round: number;
+  max: number;
+}): string {
+  if (!r.developer) {
+    return "I couldn't tell who is working on it, so I've left the ticket where it is. Once the problems are fixed, ask me to test it again.";
+  }
+  const back = r.assigned
+    ? `${r.developer}, I've assigned it back to you.`
+    : `${r.developer}, it's back with you.`;
+  return r.ai
+    ? `${back} Fix these on the same pull request and I'll test it again as soon as you push (QA round ${r.round} of ${r.max}).`
+    : `${back} When it's fixed, ask me to test it again (QA round ${r.round} of ${r.max}).`;
+}
+
+/** QA failed too many times: it stops sending the ticket back and asks for a decision. */
+export function qaEscalateLine(r: { rounds: number }): string {
+  return `QA has failed ${r.rounds} times on this ticket, so I've stopped sending it back. The problems above are still there: it needs someone to decide what happens next (more time, a smaller scope, or a different approach).`;
+}
+
+/** In the conversation that asked: where a failed ticket went. */
+export function qaSentBackUpdate(r: {
+  developer: string | null;
+  ai: boolean;
+  escalated: boolean;
+}): string {
+  if (r.escalated)
+    return 'This was the last QA round I run on it, so I asked the product manager to decide what happens next.';
+  if (!r.developer) return '';
+  return r.ai
+    ? `I've sent it back to ${r.developer}, who is fixing it now; I'll test it again when the fix is pushed.`
+    : `I've sent it back to ${r.developer} to fix.`;
+}

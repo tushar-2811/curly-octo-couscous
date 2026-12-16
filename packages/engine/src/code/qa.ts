@@ -13,6 +13,7 @@ import { FIND_PORT_JS, PORTS, previewCommand, scriptRunner, SIGN_IN_JS } from '.
 import { discardOutside, GitWorkError } from './git';
 import type { EvidenceFile } from '../google/drive';
 import { audit, beforeSignature, evidenceLinkLine, keepEvidence, tell } from './notify';
+import { sendBack, type SendBack } from './qa-send-back';
 import { cloneUrls, codeAccountFor } from './questions';
 import { SandboxError, type Checkout } from './sandbox';
 import { startServices, type StartedServices } from './services';
@@ -541,6 +542,7 @@ export async function runQaWork(
   log.info({ key, repo: session.repo, employee: employee.name }, 'QA run started');
 
   let tracker: TicketWriter | null = null;
+  let canAct = false;
   let ticket: Ticket | null = null;
   let target: QaTarget | null = null;
   let commit: string | null = null;
@@ -684,6 +686,7 @@ export async function runQaWork(
     // The ticket first: whatever stops the run is said on it.
     const own = await deps.tickets.forEmployee(input.orgId, employee.id).catch(() => null);
     tracker = own?.tracker ?? null;
+    canAct = own?.canAct ?? false;
     ticket = tracker ? await tracker.getTicket(key).catch(() => null) : null;
     if (!ticket) return await giveUp('failed', `I couldn't open ${key} in the tracker`);
     const evidence = deps.evidence;
@@ -1227,6 +1230,27 @@ export async function runQaWork(
       },
       'QA run finished',
     );
+    // Failed: back to the developer (and a fix run when it's an AI employee), or, after too
+    // many rounds, to the product managers. Never fails the run.
+    let back: SendBack | null = null;
+    if (report.verdict === 'failed') {
+      back = await sendBack(deps, {
+        orgId: input.orgId,
+        qaSessionId: input.sessionId,
+        qa: employee,
+        key,
+        repo: session.repo,
+        branch: target.branch,
+        report,
+        tracker,
+        canAct,
+        ticket,
+        log,
+      }).catch((err: unknown) => {
+        log.error({ err, key }, 'could not send the ticket back to the developer');
+        return null;
+      });
+    }
     const notify = await tell(deps, {
       orgId: input.orgId,
       session,
@@ -1235,11 +1259,18 @@ export async function runQaWork(
       tracker,
       ticket,
       requester,
-      commentText: engineering.qaResultComment(outcome),
-      updateText: engineering.qaResultUpdate(outcome),
+      ...(back?.mention.length ? { mention: back.mention } : {}),
+      commentText: [engineering.qaResultComment(outcome), back?.line].filter(Boolean).join('\n\n'),
+      updateText: [engineering.qaResultUpdate(outcome), back?.update].filter(Boolean).join(' '),
       log,
     });
-    return { status: 'done', prUrl: target.url, messageId: session.message_id, notify };
+    return {
+      status: 'done',
+      prUrl: target.url,
+      messageId: session.message_id,
+      notify,
+      ...(back?.followUps.length ? { followUps: back.followUps } : {}),
+    };
   } catch (err) {
     const code =
       err instanceof CodeAgentError ||
