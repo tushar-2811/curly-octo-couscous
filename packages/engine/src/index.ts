@@ -163,6 +163,7 @@ export {
 } from './google/chat';
 export {
   followUpOverdueQuestions,
+  remindColleagues,
   sendQueuedReplies,
   sendReply,
   type DeliveryDeps,
@@ -238,7 +239,9 @@ export {
 } from './code/container';
 export { workBranchName, WORK_LIMITS } from './code/git';
 export {
+  claimWorkSlot,
   codeHostFor,
+  openTickets,
   queueTicketWork,
   resumeTicketWork,
   runTicketWork,

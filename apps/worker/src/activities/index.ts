@@ -1,5 +1,6 @@
 import { withTenant, type Database, type Kysely } from '@aiw/db';
 import {
+  claimWorkSlot,
   EngineError,
   extractConversationFacts,
   checkRepoSetup,
@@ -247,6 +248,19 @@ export function createActivities(deps: ActivityDeps) {
      * heartbeats so a lost worker is noticed; a retried run reports a finished session
      * instead of doing it again.
      */
+    /**
+     * Take one of the employee's work slots before ticket work starts. 'busy': every slot is
+     * taken, so the workflow waits and asks again. Without ticket work on this worker: 'go'
+     * (doTicketWork then says it is off).
+     */
+    async claimWorkSlot(input: {
+      orgId: string;
+      sessionId: string;
+    }): Promise<'claimed' | 'busy' | 'go'> {
+      if (!deps.work) return 'go';
+      return claimWorkSlot(deps.work, input);
+    },
+
     async doTicketWork(input: { orgId: string; sessionId: string }): Promise<WorkOutcome> {
       if (!deps.work) {
         throw ApplicationFailure.nonRetryable('Ticket work is off on this worker', 'WorkOff');

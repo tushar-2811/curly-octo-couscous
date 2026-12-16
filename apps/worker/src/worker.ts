@@ -10,6 +10,7 @@ import {
   createModels,
   emailSender,
   followUpOverdueQuestions,
+  remindColleagues,
   GoogleTokenBroker,
   GoogleWorkspace,
   TicketDirectory,
@@ -301,7 +302,11 @@ const sweep = async () => {
   sweeping = true;
   try {
     await sweepMessages({ db, client, taskQueue: config.TEMPORAL_TASK_QUEUE, logger });
-    // Questions to colleagues nobody answered in time: tell the person who was waiting.
+    // Questions to colleagues: a reminder halfway through the wait, and when nobody answered
+    // in time, the person who was waiting is told.
+    await remindColleagues({ db, senders, logger }).catch((err: unknown) =>
+      logger.error({ err }, 'colleague reminders failed'),
+    );
     await followUpOverdueQuestions({ db, senders, logger }).catch((err: unknown) =>
       logger.error({ err }, 'question follow-up failed'),
     );

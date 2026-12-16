@@ -56,7 +56,7 @@ export function Lifecycle({ employee }: { employee: Employee }) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-gray-600">
               {canSuspend
-                ? 'Suspending stops new work. Running tasks pause and continue when you resume.'
+                ? 'Suspending stops new work: messages are kept for memory without a reply, and queued ticket work is not started. Work already running finishes.'
                 : 'Suspended by an admin. Resume to let it take work again.'}
             </p>
             <Button

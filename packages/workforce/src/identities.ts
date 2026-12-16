@@ -413,7 +413,18 @@ export async function disconnectIdentity(
       data: { identity_id: identityId, reason },
     },
   );
-  const next = reason === 'manual' ? AFTER_DISCONNECT[member.status as AiState] : undefined;
+  // Suspended because its Google account stopped working: unlinking it is the first step of
+  // linking it again, so it goes back to waiting for an account. A manual suspension stays.
+  const relink =
+    member.status === 'suspended' &&
+    (member.suspension_reason === 'token_invalid' ||
+      member.suspension_reason === 'identity_revoked');
+  const next =
+    reason !== 'manual'
+      ? undefined
+      : relink
+        ? ('external_identity_pending' as const)
+        : AFTER_DISCONNECT[member.status as AiState];
   if (next) {
     await transition(trx, ctx, member, next, {
       reason: 'identity_disconnected',

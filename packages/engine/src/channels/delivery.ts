@@ -1,7 +1,14 @@
 import { withTenant, type Database, type Kysely, type OutboundMessage } from '@aiw/db';
 import type { Logger } from '@aiw/logger';
 import { CHAT_NOT_JOINED } from '@aiw/workforce';
-import { giveUpOnQuestion, overdueQuestions, questionSent, questionTarget } from '../colleagues';
+import {
+  giveUpOnQuestion,
+  overdueQuestions,
+  queueReminder,
+  questionSent,
+  questionsToRemind,
+  questionTarget,
+} from '../colleagues';
 import { channelFor } from './registry';
 import type { ChannelSender } from './types';
 
@@ -164,6 +171,28 @@ export async function followUpOverdueQuestions(
 }
 
 /**
+ * Remind colleagues who haven't answered halfway through the wait: one short nudge in the
+ * same direct chat. Returns how many were sent.
+ */
+export async function remindColleagues(deps: DeliveryDeps, minutes?: number): Promise<number> {
+  const due = await questionsToRemind(deps.db, minutes);
+  let sent = 0;
+  for (const q of due) {
+    try {
+      const queued = await queueReminder(deps, q.org_id, q.question_id);
+      if (queued) {
+        const out = await sendReply(deps, q.org_id, queued.reminderId);
+        if (out.status === 'sent') sent++;
+      }
+    } catch (err) {
+      deps.logger.error({ err, question_id: q.question_id }, 'could not remind a colleague');
+    }
+  }
+  if (due.length > 0) deps.logger.info({ due: due.length, sent }, 'colleague reminders');
+  return sent;
+}
+
+/**
  * A question that could not be sent: the person waiting is told, and the question closes.
  * Never throws: the failure is already recorded on the question's message.
  */
@@ -171,6 +200,12 @@ async function askFailed(deps: DeliveryDeps, orgId: string, askId: string, code:
   try {
     const q = await withTenant(deps.db, orgId, (trx) => questionTarget(trx, askId));
     if (!q) return;
+    // A reminder that didn't go out: the question itself was sent, so it stays open and the
+    // person waiting is told when the wait is over.
+    if (q.reminder) {
+      deps.logger.warn({ reply_id: askId, question_id: q.questionId, code }, 'reminder not sent');
+      return;
+    }
     const why =
       code === 'forbidden'
         ? 'Google Chat refused it (the account may need linking again to start new chats)'

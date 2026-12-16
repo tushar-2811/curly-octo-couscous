@@ -409,7 +409,21 @@ describe.skipIf(!url)('google chat', () => {
     expect(await note()).toBeNull();
   });
 
-  it('marks the account for reconnecting when Google refuses the refresh token', async () => {
+  it('marks the account for reconnecting when Google refuses the refresh token, and suspends the employee', async () => {
+    const statusOf = () =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('workforce.members')
+          .select(['status', 'suspension_reason'])
+          .where('id', '=', nova.id)
+          .executeTakeFirstOrThrow(),
+      );
+    const original = (await statusOf()).status;
+    await db
+      .updateTable('workforce.members')
+      .set({ status: 'active' })
+      .where('id', '=', nova.id)
+      .execute();
     broker.invalidate(nova.id);
     fake.refreshError = 'invalid_grant';
     await expect(broker.get(ctx.orgId, nova.id)).rejects.toMatchObject({ code: 'reauth_required' });
@@ -429,9 +443,24 @@ describe.skipIf(!url)('google chat', () => {
         .execute(),
     );
     expect(audit).toHaveLength(1);
+    // It can't work without its account: suspended until it is linked again.
+    expect(await statusOf()).toEqual({ status: 'suspended', suspension_reason: 'token_invalid' });
     // No more refresh attempts once marked.
     const before = fake.calls.length;
     await expect(broker.get(ctx.orgId, nova.id)).rejects.toBeInstanceOf(GoogleApiError);
     expect(fake.calls.length).toBe(before);
+    // An employee whose account was refused before it went active is suspended on its next call.
+    await db
+      .updateTable('workforce.members')
+      .set({ status: 'active', suspension_reason: null })
+      .where('id', '=', nova.id)
+      .execute();
+    await expect(broker.get(ctx.orgId, nova.id)).rejects.toMatchObject({ code: 'reauth_required' });
+    expect(await statusOf()).toEqual({ status: 'suspended', suspension_reason: 'token_invalid' });
+    await db
+      .updateTable('workforce.members')
+      .set({ status: original, suspension_reason: null })
+      .where('id', '=', nova.id)
+      .execute();
   });
 });

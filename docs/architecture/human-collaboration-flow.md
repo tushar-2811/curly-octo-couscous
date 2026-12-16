@@ -242,8 +242,10 @@ stateDiagram-v2
 
 The worker's sweep (`followUpOverdueQuestions`, every `MESSAGE_SWEEP_SECONDS`) finds
 questions open longer than 4 hours (`ANSWER_WAIT_MINUTES`). It tells the person who was
-waiting that the colleague has not answered, and closes the question. There is no reminder
-to the colleague and no escalation to someone else.
+waiting that the colleague has not answered, and closes the question. Halfway through, after
+2 hours (`REMIND_AFTER_MINUTES`), `remindColleagues` sends the colleague one short reminder
+in the same direct chat (`colleague_questions.reminder_outbound_id`, `reminded_at`). There
+is no escalation to someone else.
 
 ### 8.2 Ticket work questions
 

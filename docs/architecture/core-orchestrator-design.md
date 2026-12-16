@@ -281,8 +281,12 @@ Specified in [task-lifecycle.md §5](task-lifecycle.md):
 
 - One TicketWorkWorkflow per run; one branch and one open pull request per ticket.
 - `WORK_PER_DAY` runs per employee per day; one revision at a time per pull request.
-- `ai_profiles.max_concurrency` and `max_open_tasks` are stored but not enforced. Admission
-  control is planned, not built yet.
+- `ai_profiles.max_concurrency` (default 2): runs going at once per employee. A queued run
+  takes a slot (`claimWorkSlot`, under a lock on the employee) or waits a minute and asks
+  again. A run that hasn't moved for 90 minutes no longer holds a slot.
+- `ai_profiles.max_open_tasks` (default 6): tickets in progress per employee (runs queued,
+  running or waiting, and open pull requests). A new ticket past it is refused with a reason;
+  more work on a ticket it already has is not.
 
 ## 9. Questions to people and resuming work
 
@@ -528,7 +532,7 @@ that were not built. Where they touch the code:
 | ID   | Topic                 | Where it stands                                                                                                                       |
 | ---- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | C-1  | Identity table names  | The code uses `members`, `ai_profiles`, `external_identities`                                                                         |
-| C-2  | Capacity unit         | Not enforced. `max_concurrency` and `max_open_tasks` are stored only                                                                  |
+| C-2  | Capacity unit         | Running runs (`max_concurrency`) and tickets in progress (`max_open_tasks`), both enforced                                            |
 | C-6  | Who pushes the branch | The engine commits and pushes after the checks pass. The agent cannot use git (`.git` is read-only in its sandbox) and has no network |
 | C-8  | Policy engine         | No Cedar. Plain rules in code                                                                                                         |
 | C-12 | Settings storage      | `organizations.settings` and `members.onboarding_checks` are JSONB columns; `org_units` has no settings column                        |
@@ -544,7 +548,7 @@ supervisor, QA, plan approval) do not apply: those parts were not built.
 | #    | Decision                                                              | Status today                                                                                       |
 | ---- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | D-1  | Contradiction resolutions                                             | See §16                                                                                            |
-| D-2  | Capacity: running executions, `max_concurrency` 2, `max_open_tasks` 6 | Columns exist with these defaults. Not enforced. Planned, not built yet                            |
+| D-2  | Capacity: running executions, `max_concurrency` 2, `max_open_tasks` 6 | Built: runs wait for a free slot; new tickets past the open limit are refused                      |
 | D-3  | Only the orchestrator publishes code                                  | Built: the engine commits, pushes and opens the pull request. The agent has no git and no network  |
 | D-4  | Every question is a consultation; approvals separate                  | Not built. Questions use simpler paths. Approvals decided against: AI employees act on their own   |
 | D-5  | Task state machine                                                    | Not built. Task states are derived for the Tasks page                                              |
@@ -625,7 +629,10 @@ stored in it yet.
 AI employee states (`workforce/src/lifecycle.ts`): `draft` → `external_identity_pending` →
 `identity_connected` → `integrations_pending` → `permissions_configured` →
 `environment_ready` → `active`, with `onboarding_failed`, `suspended` and `terminated`.
-Every change goes through `transition`, which refuses moves the diagram does not allow and
+Once its required tools are connected, onboarding walks the employee on to `active`. A
+suspended or terminated employee takes on no work (`aiAllowance` with the employee). When
+Google refuses its token, the employee is suspended (`token_invalid`); disconnecting and
+linking the account again brings it back. Every change goes through `transition`, which refuses moves the diagram does not allow and
 writes an audit entry.
 
 ### 19.2 Platform tools reach the right workflow

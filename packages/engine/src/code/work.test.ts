@@ -29,7 +29,13 @@ import {
 import { LocalSandbox, type CheckoutRequest, type Sandbox } from './sandbox';
 import { checkPullRequest, type ReviewDeps } from './reviews';
 import type { CodeHostClient, NewPullRequest, PullRequestComment, PullRequestState } from './types';
-import { queueTicketWork, resumeTicketWork, runTicketWork, type WorkDeps } from './work';
+import {
+  claimWorkSlot,
+  queueTicketWork,
+  resumeTicketWork,
+  runTicketWork,
+  type WorkDeps,
+} from './work';
 
 const url = process.env.TEST_DATABASE_URL;
 const silent = createLogger({
@@ -1547,5 +1553,145 @@ describe.skipIf(!url)('ticket work', () => {
       repoHints: [],
     });
     expect(r).toEqual({ reason: 'you reached your limit of 2 pieces of ticket work a day' });
+  });
+
+  it('runs no more sessions at once than its limit, and frees the slot when one ends', async () => {
+    const profile = (values: { max_concurrency?: number; max_open_tasks?: number }) =>
+      db
+        .updateTable('workforce.ai_profiles')
+        .set(values)
+        .where('member_id', '=', nova.id)
+        .execute();
+    const status = (id: string) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select('status')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow(),
+      ).then((r) => r.status);
+    const end = (id: string) =>
+      db
+        .updateTable('conversations.code_sessions')
+        .set({ status: 'done' })
+        .where('id', '=', id)
+        .execute();
+    // Earlier tests' sessions are over.
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'failed' })
+      .where('employee_id', '=', nova.id)
+      .where('status', 'in', ['queued', 'running', 'waiting'])
+      .execute();
+    await profile({ max_concurrency: 1 });
+    try {
+      const a = await queue('@Nova please fix PF-1');
+      const b = await queue('@Nova and this part of PF-1 too');
+      const claim = (sessionId: string) => claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId });
+      expect(await claim(a.sessionId)).toBe('claimed');
+      expect(await status(a.sessionId)).toBe('running');
+      expect(await claim(b.sessionId)).toBe('busy');
+      expect(await status(b.sessionId)).toBe('queued');
+      // A session already claimed is simply run.
+      expect(await claim(a.sessionId)).toBe('go');
+      await end(a.sessionId);
+      expect(await claim(b.sessionId)).toBe('claimed');
+      await end(b.sessionId);
+    } finally {
+      await profile({ max_concurrency: 2 });
+    }
+  });
+
+  it('takes no new ticket past its open ticket limit, but keeps working on the ones it has', async () => {
+    await db
+      .updateTable('workforce.ai_profiles')
+      .set({ max_open_tasks: 1 })
+      .where('member_id', '=', nova.id)
+      .execute();
+    try {
+      const { sessionId } = await queue('@Nova please fix PF-1');
+      const ask = async (issueKey: string) => {
+        const { message } = await withTenant(db, ctx.orgId, (trx) =>
+          recordInbound(trx, {
+            orgId: ctx.orgId,
+            employeeId: nova.id,
+            source: 'google_chat',
+            externalId: `w-${run}-open-${++n}`,
+            threadKey: null,
+            spaceName: 'spaces/eng',
+            spaceType: 'space',
+            senderEmail: `mia@${domain}`,
+            senderName: 'Mia Wong',
+            subject: null,
+            body: `please fix ${issueKey}`,
+            mentions: [],
+            to: [],
+            cc: [],
+            sentAt: new Date(),
+          }),
+        );
+        return queueTicketWork(deps(), {
+          orgId: ctx.orgId,
+          employeeId: nova.id,
+          messageId: message.id,
+          issueKey,
+          request: `please fix ${issueKey}`,
+          repoHints: [],
+        });
+      };
+      expect(await ask('PF-3')).toEqual({
+        reason:
+          'you already have 1 ticket in progress (your limit is 1); ask them to send this again once one of those is merged or closed',
+      });
+      // More work on the ticket it already has is not a new ticket.
+      expect(await ask('PF-1')).toHaveProperty('sessionId');
+      await db
+        .updateTable('conversations.code_sessions')
+        .set({ status: 'failed' })
+        .where('employee_id', '=', nova.id)
+        .where('status', 'in', ['queued', 'running', 'waiting'])
+        .execute();
+      expect(sessionId).toBeTruthy();
+    } finally {
+      await db
+        .updateTable('workforce.ai_profiles')
+        .set({ max_open_tasks: 6 })
+        .where('member_id', '=', nova.id)
+        .execute();
+    }
+  });
+
+  it('starts no work for a suspended employee, and says why', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    const { sessionId } = await queue('@Nova please fix PF-1');
+    const setStatus = (status: Member['status'], reason: Member['suspension_reason']) =>
+      db
+        .updateTable('workforce.members')
+        .set({ status, suspension_reason: reason })
+        .where('id', '=', nova.id)
+        .execute();
+    await setStatus('suspended', 'token_invalid');
+    try {
+      expect(await claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId })).toBe('go');
+      const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId });
+      expect(out).toMatchObject({ status: 'failed', prUrl: null });
+      expect(containers.runs).toHaveLength(0);
+      const row = await withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select(['status', 'error'])
+          .where('id', '=', sessionId)
+          .executeTakeFirstOrThrow(),
+      );
+      expect(row).toEqual({
+        status: 'failed',
+        error: 'Nova is suspended until its Google account is linked again',
+      });
+    } finally {
+      await setStatus(nova.status, null);
+    }
   });
 });

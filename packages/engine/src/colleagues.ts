@@ -22,6 +22,8 @@ export const MAX_OPEN_QUESTIONS = 3;
 export const MAX_PER_COLLEAGUE_PER_DAY = 5;
 /** After this long without an answer, the person waiting is told and the question closes. */
 export const ANSWER_WAIT_MINUTES = 4 * 60;
+/** Halfway through the wait, the colleague is reminded once in the same chat. */
+export const REMIND_AFTER_MINUTES = ANSWER_WAIT_MINUTES / 2;
 /** How many colleagues the reply model is offered, at most. */
 const MAX_OFFERED = 40;
 
@@ -232,6 +234,81 @@ export async function overdueQuestions(
   });
 }
 
+/** Questions asked longer ago than `minutes`, not answered or reminded yet, in every organization. */
+export async function questionsToRemind(
+  db: Kysely<Database>,
+  minutes = REMIND_AFTER_MINUTES,
+  max = 50,
+): Promise<{ org_id: string; question_id: string }[]> {
+  return asApp(db, async (trx) => {
+    const r = await sql<{ org_id: string; question_id: string }>`
+      select org_id, question_id from app.colleague_questions_to_remind(${minutes}, ${max})
+    `.execute(trx);
+    return r.rows;
+  });
+}
+
+/**
+ * Queue one reminder to the colleague, in the direct chat the question went to. Returns the
+ * reminder message to send; null when the question was answered, closed or already reminded.
+ */
+export async function queueReminder(
+  deps: { db: Kysely<Database>; logger: Logger },
+  orgId: string,
+  questionId: string,
+): Promise<{ reminderId: string } | null> {
+  return withTenant(deps.db, orgId, async (trx) => {
+    // Claim it first: one reminder per question, even when two sweeps overlap.
+    const claimed = await trx
+      .updateTable('conversations.colleague_questions')
+      .set({ reminded_at: new Date(), updated_at: new Date() })
+      .where('id', '=', questionId)
+      .where('status', '=', 'open')
+      .where('reminded_at', 'is', null)
+      .returning('id')
+      .executeTakeFirst();
+    if (!claimed) return null;
+    const q = await trx
+      .selectFrom('conversations.colleague_questions as q')
+      .innerJoin('workforce.members as c', 'c.id', 'q.colleague_id')
+      .innerJoin('conversations.inbound_messages as m', 'm.id', 'q.message_id')
+      .select(['q.id', 'q.employee_id', 'q.message_id', 'q.question', 'c.display_name', 'm.source'])
+      .where('q.id', '=', questionId)
+      .executeTakeFirstOrThrow();
+    const first = q.display_name.split(/\s+/)[0] ?? q.display_name;
+    const question = q.question.length > 300 ? `${q.question.slice(0, 297)}...` : q.question;
+    const reminder = await trx
+      .insertInto('conversations.outbound_messages')
+      .values({
+        org_id: orgId,
+        employee_id: q.employee_id,
+        in_reply_to: q.message_id,
+        kind: 'ask',
+        body: `Hi ${first}, following up on my question from earlier: "${question}" Someone is waiting on the answer, so even a short reply helps.`,
+        status: q.source === 'simulated' ? 'draft' : 'queued',
+        answered: 'no',
+        sources: '[]',
+        model: null,
+        latency_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        error_code: null,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await trx
+      .updateTable('conversations.colleague_questions')
+      .set({ reminder_outbound_id: reminder.id })
+      .where('id', '=', q.id)
+      .execute();
+    deps.logger.info(
+      { question_id: q.id, colleague: q.display_name },
+      'no answer from the colleague yet: reminding them',
+    );
+    return { reminderId: reminder.id };
+  });
+}
+
 /**
  * Tell the person waiting that a colleague hasn't answered (or couldn't be reached), as a later
  * message in their conversation, and close the question. Returns the update to send, if any.
@@ -295,6 +372,8 @@ export async function questionTarget(
   email: string | null;
   name: string;
   spaceName: string | null;
+  /** The message is the reminder, not the question itself. */
+  reminder: boolean;
 } | null> {
   const q = await trx
     .selectFrom('conversations.colleague_questions as q')
@@ -305,8 +384,18 @@ export async function questionTarget(
         .on('i.provider', '=', 'google_workspace')
         .on('i.connection_status', '=', 'connected'),
     )
-    .select(['q.id', 'q.space_name', 'c.display_name', 'c.type', 'c.email', 'i.email_address'])
-    .where('q.outbound_id', '=', outboundId)
+    .select([
+      'q.id',
+      'q.space_name',
+      'q.outbound_id',
+      'c.display_name',
+      'c.type',
+      'c.email',
+      'i.email_address',
+    ])
+    .where((eb) =>
+      eb.or([eb('q.outbound_id', '=', outboundId), eb('q.reminder_outbound_id', '=', outboundId)]),
+    )
     .executeTakeFirst();
   if (!q) return null;
   return {
@@ -314,6 +403,7 @@ export async function questionTarget(
     email: (q.type === 'ai' ? q.email_address : q.email) ?? null,
     name: q.display_name,
     spaceName: q.space_name,
+    reminder: q.outbound_id !== outboundId,
   };
 }
 

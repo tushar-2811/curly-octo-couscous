@@ -1,5 +1,6 @@
 import { CheckCircle2, XCircle } from 'lucide-react';
 import { Suspense } from 'react';
+import { AccountAlerts } from '@/components/employees/account-alerts';
 import { PageHeader } from '@/components/page-header';
 import { RetryButton } from '@/components/retry-button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -7,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState, ErrorState } from '@/components/ui/states';
 import { apiFetch, getMe } from '@/lib/api';
 import { ApiError } from '@/lib/api-error';
+import { listEmployees } from '@/lib/structure';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,6 +22,9 @@ export default async function OverviewPage() {
         description={`${me.organization?.name ?? 'Your organization'} · your AI workforce at a glance.`}
       />
       <div className="grid gap-6">
+        <Suspense fallback={null}>
+          <StoppedEmployees isAdmin={me.member?.role === 'admin'} />
+        </Suspense>
         <Suspense fallback={<SystemStatusSkeleton />}>
           <SystemStatus />
         </Suspense>
@@ -37,6 +42,13 @@ export default async function OverviewPage() {
       </div>
     </>
   );
+}
+
+/** Employees whose Google account stopped working. A failed load shows nothing extra here. */
+async function StoppedEmployees({ isAdmin }: { isAdmin: boolean }) {
+  const employees = await listEmployees().catch(() => null);
+  if (!employees) return null;
+  return <AccountAlerts employees={employees} isAdmin={isAdmin} />;
 }
 
 interface Meta {

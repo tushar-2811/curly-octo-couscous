@@ -178,14 +178,26 @@ export async function listInbox(
       : await trx
           .selectFrom('conversations.colleague_questions as q')
           .innerJoin('workforce.members as c', 'c.id', 'q.colleague_id')
-          .select(['q.outbound_id', 'q.status', 'q.error', 'c.display_name'])
-          .where('q.outbound_id', 'in', asks)
+          .select([
+            'q.outbound_id',
+            'q.reminder_outbound_id',
+            'q.status',
+            'q.error',
+            'c.display_name',
+          ])
+          .where((eb) =>
+            eb.or([eb('q.outbound_id', 'in', asks), eb('q.reminder_outbound_id', 'in', asks)]),
+          )
           .execute();
+  // A reminder shows with its question.
   const asked = new Map(
-    questions.map((q) => [
-      q.outbound_id,
-      { colleague: q.display_name, status: q.status, error: q.error },
-    ]),
+    questions.flatMap((q) => {
+      const info = { colleague: q.display_name, status: q.status, error: q.error };
+      return [
+        [q.outbound_id, info] as const,
+        ...(q.reminder_outbound_id ? [[q.reminder_outbound_id, info] as const] : []),
+      ];
+    }),
   );
   const latest = new Map(decisions.map((d) => [d.message_id, d] as const));
   return {

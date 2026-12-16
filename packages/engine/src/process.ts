@@ -197,8 +197,9 @@ export async function processMessage(
   }
 
   const { message, employee, org, identities, thread } = loaded;
-  // Guardrail: the organization's AI work is paused, or this month's token limit is used.
-  const allowance = await withTenant(deps.db, orgId, (trx) => aiAllowance(trx, orgId));
+  // Guardrail: the organization's AI work is paused, this month's token limit is used, or the
+  // employee is suspended.
+  const allowance = await withTenant(deps.db, orgId, (trx) => aiAllowance(trx, orgId, employee.id));
   const blocked = allowance.allowed ? null : allowance;
   if (blocked) {
     log.warn(

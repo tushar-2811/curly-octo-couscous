@@ -238,9 +238,12 @@ There is no admission control. The limits are:
 - On the server, each run's containers get `WORK_CPUS` (2) and `WORK_MEMORY_MB` (4096). The
   deploy guide sizes the server for about two runs at a time.
 
-`ai_profiles.max_concurrency` (2) and `ai_profiles.max_open_tasks` (6) are stored per
-employee but not enforced. A priority order and a queue position message are planned, not
-built yet.
+- `ai_profiles.max_concurrency` (2): runs going at once per employee. The TicketWorkWorkflow
+  takes a slot first (`claimWorkSlot`) and otherwise waits a minute and asks again.
+- `ai_profiles.max_open_tasks` (6): tickets in progress per employee. A new ticket past it
+  is refused, and the reason is given to the person who asked.
+
+A priority order and a queue position message are planned, not built yet.
 
 ### 5.3 Interactions between an employee's tasks
 
@@ -250,7 +253,7 @@ built yet.
 | Two tasks in the same repository                        | Separate branches. Conflicts are left to the pull request review                               |
 | Asked again about a ticket with an open pull request    | The new run builds on that pull request's branch                                               |
 | Asked again after the pull request was merged or closed | A follow-up on a branch of its own                                                             |
-| Employee suspended                                      | Admin action (`POST /v1/employees/:id/suspend`). Running work is not interrupted               |
+| Employee suspended                                      | Admin action, or Google refusing its token. New work is not started; running work finishes     |
 | Organization paused or token limit reached              | New work is refused before it starts. A run already going finishes                             |
 
 Task dependencies and rebasing onto the target branch are planned, not built yet.

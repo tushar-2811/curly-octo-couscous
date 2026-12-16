@@ -1,5 +1,5 @@
 import { aiAllowance } from '../allowance';
-import { sql, withTenant, type Database, type Kysely, type WorkCheck } from '@aiw/db';
+import { sql, withTenant, type Database, type Kysely, type Tx, type WorkCheck } from '@aiw/db';
 import { roleKit, type EvidenceKind, type RoleKit } from './kits';
 import { startServices, type StartedServices } from './services';
 import { listOf } from '../voice/house';
@@ -102,6 +102,85 @@ export type QueueResult =
     }
   | { reason: string };
 
+/**
+ * Tickets the employee has in progress, other than `except`: work queued, running or
+ * waiting for an answer, and pull requests still open. With its limit (max_open_tasks).
+ */
+export async function openTickets(
+  trx: Tx,
+  employeeId: string,
+  except: string,
+): Promise<{ count: number; limit: number }> {
+  const r = await sql<{ n: string; lim: number }>`
+    select
+      (select count(distinct k) from (
+        select issue_key as k from conversations.code_sessions
+        where employee_id = ${employeeId} and kind = 'change'
+          and status in ('queued', 'running', 'waiting') and issue_key is not null
+        union
+        select issue_key from conversations.pull_requests
+        where employee_id = ${employeeId} and state = 'open' and issue_key is not null
+      ) t where k <> ${except})::text as n,
+      (select max_open_tasks from workforce.ai_profiles where member_id = ${employeeId}) as lim
+  `.execute(trx);
+  const row = r.rows[0];
+  return { count: Number(row?.n ?? 0), limit: Number(row?.lim ?? 6) };
+}
+
+/** A running session that hasn't moved for this long no longer holds a slot (a lost worker). */
+const STALE_RUNNING_MINUTES = 90;
+
+/**
+ * Take one of the employee's work slots (max_concurrency) for a queued session: marks it
+ * running when fewer than its limit are running, under a lock on the employee so two
+ * sessions can't take the last slot at once. 'busy' means wait and try again; 'go' means
+ * run it as it is (not queued any more, or not allowed to start: runTicketWork says why).
+ */
+export async function claimWorkSlot(
+  deps: Pick<WorkDeps, 'db' | 'logger'>,
+  input: { orgId: string; sessionId: string },
+): Promise<'claimed' | 'busy' | 'go'> {
+  return withTenant(deps.db, input.orgId, async (trx) => {
+    const session = await trx
+      .selectFrom('conversations.code_sessions')
+      .select(['status', 'employee_id'])
+      .where('id', '=', input.sessionId)
+      .executeTakeFirst();
+    if (!session || session.status !== 'queued') return 'go';
+    if (!(await aiAllowance(trx, input.orgId, session.employee_id)).allowed) return 'go';
+    const profile = await trx
+      .selectFrom('workforce.ai_profiles')
+      .select('max_concurrency')
+      .where('member_id', '=', session.employee_id)
+      .forUpdate()
+      .executeTakeFirst();
+    const limit = profile?.max_concurrency ?? 2;
+    const running = await trx
+      .selectFrom('conversations.code_sessions')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('employee_id', '=', session.employee_id)
+      .where('kind', '=', 'change')
+      .where('status', '=', 'running')
+      .where('id', '<>', input.sessionId)
+      .where('updated_at', '>', sql<Date>`now() - make_interval(mins => ${STALE_RUNNING_MINUTES})`)
+      .executeTakeFirstOrThrow();
+    if (Number(running.n) >= limit) {
+      deps.logger.info(
+        { session_id: input.sessionId, running: Number(running.n), limit },
+        'ticket work waiting for a free slot',
+      );
+      return 'busy';
+    }
+    const claimed = await trx
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'running', started_at: new Date(), updated_at: new Date() })
+      .where('id', '=', input.sessionId)
+      .where('status', '=', 'queued')
+      .executeTakeFirst();
+    return Number(claimed.numUpdatedRows) > 0 ? 'claimed' : 'go';
+  });
+}
+
 /** Queue ticket work for a message. Called by the ticket action plan. */
 export async function queueTicketWork(
   deps: Pick<WorkDeps, 'db' | 'secrets' | 'agent' | 'perDay' | 'logger'> &
@@ -203,6 +282,19 @@ export async function queueTicketWork(
     if (Number(today.n) >= deps.perDay) {
       deps.logger.warn({ limit: deps.perDay }, 'daily ticket work limit reached');
       return { reason: `you reached your limit of ${deps.perDay} pieces of ticket work a day` };
+    }
+    // A new ticket: no more tickets in progress at once than the employee's limit.
+    if (!openPr) {
+      const open = await openTickets(trx, input.employeeId, input.issueKey);
+      if (open.count >= open.limit) {
+        deps.logger.warn(
+          { key: input.issueKey, open: open.count, limit: open.limit },
+          'open ticket limit reached',
+        );
+        return {
+          reason: `you already have ${open.count} ${open.count === 1 ? 'ticket' : 'tickets'} in progress (your limit is ${open.limit}); ask them to send this again once one of those is merged or closed`,
+        };
+      }
     }
     const row = await trx
       .insertInto('conversations.code_sessions')
@@ -506,10 +598,11 @@ export async function runTicketWork(
       notify: false,
     };
   }
-  // Guardrail: paused, or this month's token limit used up. Not started; the request says why.
+  // Guardrail: paused, this month's token limit used up, or the employee suspended. Not
+  // started; the request says why.
   if (session.status === 'queued') {
     const allowance = await withTenant(deps.db, input.orgId, (trx) =>
-      aiAllowance(trx, input.orgId),
+      aiAllowance(trx, input.orgId, session.employee_id),
     );
     if (!allowance.allowed) {
       log.warn(

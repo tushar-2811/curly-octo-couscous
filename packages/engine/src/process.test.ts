@@ -4,7 +4,7 @@ import { createLogger } from '@aiw/logger';
 import type { ActorContext } from '@aiw/platform';
 import { addPerson, hireEmployee, registerOrganization } from '@aiw/workforce';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { followUpOverdueQuestions } from './channels/delivery';
+import { followUpOverdueQuestions, remindColleagues } from './channels/delivery';
 import { LlmError, type StructuredLlm, type StructuredRequest } from './llm';
 import { listInbox, recordInbound, type InboundInput } from './messages';
 import { processMessage } from './process';
@@ -185,6 +185,10 @@ describe.skipIf(!url)('processing messages', () => {
       monthly_token_limit?: number | null;
     }) =>
       db.updateTable('workforce.organizations').set(values).where('id', '=', ctx.orgId).execute();
+    const setNova = (values: {
+      status: Member['status'];
+      suspension_reason: Member['suspension_reason'];
+    }) => db.updateTable('workforce.members').set(values).where('id', '=', nova.id).execute();
     const before = llm.requests.length;
     try {
       await setOrg({ ai_paused_at: new Date(), ai_paused_reason: 'beta check' });
@@ -204,8 +208,19 @@ describe.skipIf(!url)('processing messages', () => {
         /This month's AI usage limit is reached \(\d[\d,]* of 0 tokens\)/,
       );
       expect(llm.requests.length).toBe(before);
+
+      // A suspended employee takes on no work either, and says why.
+      await setOrg({ monthly_token_limit: 50_000_000 });
+      await setNova({ status: 'suspended', suspension_reason: 'manual' });
+      const held = await receive({ mentions: [`nova@${domain}`] });
+      const h = await processMessage({ db, llm, logger: silent }, ctx.orgId, held.message.id);
+      expect(h.decision.action).toBe('remember');
+      expect(h.decision.reasons[0]).toContain('Nova is suspended by an admin');
+      expect(h.replies).toHaveLength(0);
+      expect(llm.requests.length).toBe(before);
     } finally {
       await setOrg({ ai_paused_at: null, ai_paused_reason: null, monthly_token_limit: 50_000_000 });
+      await setNova({ status: nova.status, suspension_reason: null });
     }
   });
 
@@ -817,6 +832,39 @@ describe.skipIf(!url)('processing messages', () => {
     llm.replies.push(asks('Mia is asking about WEB-13. Do you know?'));
     const r3 = await processMessage({ db, llm, logger: silent }, ctx.orgId, later.message.id);
     const second = r3.replies.find((r) => r.kind === 'ask')!;
+    // Halfway through the wait, Raj is reminded once, in the same chat.
+    await inOrg((trx) =>
+      trx
+        .updateTable('conversations.colleague_questions')
+        .set({ space_name: 'spaces/dm-raj', asked_at: new Date(Date.now() - 3 * 3_600_000) })
+        .where('outbound_id', '=', second.id)
+        .execute(),
+    );
+    await remindColleagues({ db, senders: {}, logger: silent });
+    await remindColleagues({ db, senders: {}, logger: silent });
+    const reminded = await inOrg((trx) =>
+      Promise.all([
+        trx
+          .selectFrom('conversations.colleague_questions')
+          .select(['status', 'reminded_at', 'reminder_outbound_id'])
+          .where('outbound_id', '=', second.id)
+          .executeTakeFirstOrThrow(),
+        trx
+          .selectFrom('conversations.outbound_messages')
+          .select(['id', 'kind', 'body'])
+          .where('in_reply_to', '=', later.message.id)
+          .where('kind', '=', 'ask')
+          .orderBy('id')
+          .execute(),
+      ]),
+    );
+    expect(reminded[0].status).toBe('open');
+    expect(reminded[0].reminded_at).not.toBeNull();
+    expect(reminded[1]).toHaveLength(2);
+    expect(reminded[1][1]!.id).toBe(reminded[0].reminder_outbound_id);
+    expect(reminded[1][1]!.body).toBe(
+      'Hi Raj, following up on my question from earlier: "Mia is asking about WEB-13. Do you know?" Someone is waiting on the answer, so even a short reply helps.',
+    );
     await inOrg((trx) =>
       trx
         .updateTable('conversations.colleague_questions')

@@ -396,30 +396,41 @@ export async function noteToolCheck(
 
 /**
  * Onboarding step 3: once every required tool that can be connected today is connected,
- * the employee moves on from "connecting its tools". Safe to call any time.
+ * the employee is set up and goes active (repositories are added per employee later and
+ * are checked when ticket work starts). An employee left part-way through these last
+ * steps is walked on too. Safe to call any time.
  */
 export async function advanceOnboarding(
   trx: Tx,
   ctx: ActorContext,
   memberId: string,
 ): Promise<AiState> {
-  const member = await loadAi(trx, memberId);
-  if (member.status !== 'integrations_pending') return member.status as AiState;
-  const profile = await trx
-    .selectFrom('workforce.ai_profiles')
-    .select('role_key')
-    .where('member_id', '=', memberId)
-    .executeTakeFirst();
-  const template = profile ? findRoleTemplate(profile.role_key) : undefined;
-  const needed = (template?.integrations ?? [])
-    .filter((i) => i.required && toolAvailable(i.key))
-    .map((i) => i.key as string);
-  const connected = new Set(
-    (await listTools(trx, memberId)).filter((t) => t.status === 'connected').map((t) => t.kind),
-  );
-  if (!needed.every((k) => connected.has(k))) return member.status as AiState;
-  const after = await transition(trx, ctx, member, 'permissions_configured', {
-    reason: 'tools_connected',
-  });
-  return after.status as AiState;
+  let member = await loadAi(trx, memberId);
+  if (member.status === 'integrations_pending') {
+    const profile = await trx
+      .selectFrom('workforce.ai_profiles')
+      .select('role_key')
+      .where('member_id', '=', memberId)
+      .executeTakeFirst();
+    const template = profile ? findRoleTemplate(profile.role_key) : undefined;
+    const needed = (template?.integrations ?? [])
+      .filter((i) => i.required && toolAvailable(i.key))
+      .map((i) => i.key as string);
+    const connected = new Set(
+      (await listTools(trx, memberId)).filter((t) => t.status === 'connected').map((t) => t.kind),
+    );
+    if (!needed.every((k) => connected.has(k))) return member.status as AiState;
+    member = await transition(trx, ctx, member, 'permissions_configured', {
+      reason: 'tools_connected',
+    });
+  }
+  if (member.status === 'permissions_configured') {
+    member = await transition(trx, ctx, member, 'environment_ready', {
+      reason: 'onboarding_complete',
+    });
+  }
+  if (member.status === 'environment_ready') {
+    member = await transition(trx, ctx, member, 'active', { reason: 'onboarding_complete' });
+  }
+  return member.status as AiState;
 }

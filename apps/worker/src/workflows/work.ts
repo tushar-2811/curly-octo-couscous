@@ -4,7 +4,14 @@
  * takes minutes (install, the coding agent, checks, the pull request); then the update for
  * the conversation that asked is sent.
  */
-import { ActivityFailure, ApplicationFailure, log, proxyActivities } from '@temporalio/workflow';
+import {
+  ActivityFailure,
+  ApplicationFailure,
+  log,
+  patched,
+  proxyActivities,
+  sleep,
+} from '@temporalio/workflow';
 import type { Activities } from '../activities';
 
 const { doTicketWork } = proxyActivities<Activities>({
@@ -16,6 +23,15 @@ const { doTicketWork } = proxyActivities<Activities>({
     nonRetryableErrorTypes: ['WorkOff'],
   },
 });
+
+const { claimWorkSlot } = proxyActivities<Activities>({
+  startToCloseTimeout: '30 seconds',
+  retry: { initialInterval: '5 seconds', backoffCoefficient: 2, maximumAttempts: 5 },
+});
+
+/** How often a session waiting for a free slot asks again, and how long it waits at most. */
+const SLOT_POLL = '1 minute';
+const SLOT_MAX_WAITS = 24 * 60;
 
 const { sendReplies } = proxyActivities<Activities>({
   startToCloseTimeout: '1 minute',
@@ -38,6 +54,20 @@ export async function ticketWorkWorkflow(
   input: TicketWorkInput,
 ): Promise<{ status: string; prUrl: string | null } | { failed: true; reason: string }> {
   try {
+    // No more sessions running at once than the employee's limit (max_concurrency): wait for
+    // a free slot. Workflows started before this check run without it.
+    if (patched('work-slot')) {
+      let waits = 0;
+      while ((await claimWorkSlot(input)) === 'busy') {
+        if (waits === 0)
+          log.info('ticket work waiting for a free slot', { session_id: input.sessionId });
+        if (++waits >= SLOT_MAX_WAITS) {
+          log.warn('no free slot after a day; starting anyway', { session_id: input.sessionId });
+          break;
+        }
+        await sleep(SLOT_POLL);
+      }
+    }
     const outcome = await doTicketWork(input);
     log.info('ticket work finished', { session_id: input.sessionId, ...outcome });
     if (outcome.notify) {

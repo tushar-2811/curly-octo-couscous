@@ -688,6 +688,9 @@ export interface ColleagueQuestionsTable {
   answer_message_id: ColumnType<string | null, string | null | undefined, string | null>;
   answer: ColumnType<string | null, string | null | undefined, string | null>;
   error: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The 'ask' message that reminds the colleague, halfway through the wait (at most one). */
+  reminder_outbound_id: ColumnType<string | null, string | null | undefined, string | null>;
+  reminded_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
