@@ -24,7 +24,9 @@ import { fillerIn } from './voice/house';
 import { personaBlock } from './voice/persona';
 import { classifyMessage } from './classifier';
 import type { Embedder } from './embeddings';
-import { loadConversation } from './context';
+import { loadConversation, toPromptLines } from './context';
+import { alreadyDoneFor, burstOf, readTogether, repeatOf } from './bursts';
+import { currentWork } from './code/current';
 import { channelFor, handlesForIdentity } from './channels/registry';
 import { orgChartEvidence } from './org-chart';
 import { roleKit } from './code/kits';
@@ -44,7 +46,7 @@ import {
   recordQuestion,
   type Colleague,
 } from './colleagues';
-import { computeFacts, type AddressingFacts } from './facts';
+import { computeFacts, copiedOnly, type AddressingFacts } from './facts';
 import { LlmError, type LlmErrorCode, type StructuredLlm, type StructuredResult } from './llm';
 
 export interface EngineDeps {
@@ -127,6 +129,8 @@ export async function processMessage(
       .selectFrom('conversations.inbound_messages')
       .selectAll()
       .where('id', '=', messageId)
+      // Locked while it is loaded, so a message being merged into it waits (bursts.ts).
+      .forUpdate()
       .executeTakeFirst();
     if (!message) throw new EngineError('not_found', 'Message not found');
     if (message.status === 'decided') {
@@ -160,7 +164,10 @@ export async function processMessage(
       .where('m.type', '=', 'ai')
       .executeTakeFirst();
     if (!employee) throw new EngineError('not_ai_employee', 'The recipient is not an AI employee');
-    const [org, identities, thread] = await Promise.all([
+    // Messages the same person sent just before this one: read with it, as one.
+    const burst = await burstOf(trx, message.id);
+    const burstIds = burst.map((b) => b.id);
+    const [org, identities, thread, repeat, alreadyDone] = await Promise.all([
       trx
         .selectFrom('workforce.organizations')
         .select('domain')
@@ -172,14 +179,26 @@ export async function processMessage(
         .where('member_id', '=', employee.id)
         .where('connection_status', 'in', ['connected', 'reauth_required'])
         .execute(),
-      loadConversation(trx, message, { id: employee.id, name: employee.display_name }),
+      loadConversation(trx, message, { id: employee.id, name: employee.display_name }, burstIds),
+      burst.length === 0 ? repeatOf(trx, message, employee.display_name) : Promise.resolve(null),
+      alreadyDoneFor(trx, burstIds),
     ]);
     await trx
       .updateTable('conversations.inbound_messages')
       .set({ status: 'processing' })
       .where('id', '=', messageId)
       .execute();
-    return { done: false as const, message, employee, org, identities, thread };
+    return {
+      done: false as const,
+      message: readTogether(message, burst),
+      burst,
+      employee,
+      org,
+      identities,
+      thread,
+      repeat,
+      alreadyDone,
+    };
   });
 
   if (loaded.done) {
@@ -197,7 +216,14 @@ export async function processMessage(
     };
   }
 
-  const { message, employee, org, identities, thread } = loaded;
+  const { message, burst, employee, org, identities, thread, repeat, alreadyDone } = loaded;
+  if (burst.length > 0) {
+    log.info(
+      { merged: burst.map((b) => b.id), messages: burst.length + 1 },
+      'reading their messages together, as one',
+    );
+  }
+  if (repeat) log.info({ repeat_of: repeat.id }, 'the same message again: answered already');
   // Guardrail: the organization's AI work is paused, or this month's token limit is used.
   const allowance = await withTenant(deps.db, orgId, (trx) => aiAllowance(trx, orgId));
   const blocked = allowance.allowed ? null : allowance;
@@ -298,7 +324,10 @@ export async function processMessage(
   }
 
   // Skip the model when the rules already decide without it.
+  const ccOnly = copiedOnly(facts);
   const skipModel =
+    repeat !== null ||
+    ccOnly ||
     facts.from_self ||
     (!facts.sender_is_member && !facts.sender_in_domain) ||
     aiCapped ||
@@ -324,7 +353,7 @@ export async function processMessage(
           body: message.body,
         },
         facts,
-        thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
+        thread: toPromptLines(thread),
       });
       ({ classification, corrections, call } = result);
       if (corrections.length > 0) log.info({ corrections }, 'classification corrected by facts');
@@ -357,7 +386,16 @@ export async function processMessage(
           needs: [],
           ackFirst: false,
         }
-      : decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
+      : repeat && !facts.from_self
+        ? {
+            action: 'remember',
+            reasons: [
+              `The same as their message at ${repeat.at.toISOString().slice(11, 16)} UTC, answered already: no second reply`,
+            ],
+            needs: [],
+            ackFirst: false,
+          }
+        : decide(facts, classification, deps.policy ?? DEFAULT_POLICY);
   // The ticket for work asked for earlier in this conversation (it asked for one): start it.
   const namedKeys = ticketKeysIn([message.subject, message.body].filter(Boolean).join('\n'));
   const ticketFor =
@@ -434,7 +472,9 @@ export async function processMessage(
       })
       .where('id', '=', messageId)
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirstOrThrow()
+      // What the rest of the work reads: this message with the ones read together with it.
+      .then((row) => readTogether(row, burst));
     if (decision.action === 'decline') {
       await recordChange(
         trx,
@@ -560,7 +600,7 @@ export async function processMessage(
       own !== undefined ? (own?.canAct ? own.tracker : null) : (deps.ticketWriter ?? null);
     // A comment on a ticket is about that ticket, even when it does not name it.
     const ticketOfMessage = channel.ticketOf?.(message) ?? null;
-    const [memoryHits, tickets, orgChart] = await Promise.all([
+    const [memoryHits, tickets, orgChart, working] = await Promise.all([
       withTenant(deps.db, orgId, (trx) =>
         searchMemory(trx, {
           employeeId: employee.id,
@@ -596,6 +636,10 @@ export async function processMessage(
             return { items: [], notes: ['The org chart could not be read just now.'] };
           })
         : Promise.resolve({ items: [], notes: [] }),
+      withTenant(deps.db, orgId, (trx) => currentWork(trx, employee.id)).catch((err: unknown) => {
+        log.error({ err }, 'could not list the current work; replying without it');
+        return [] as string[];
+      }),
     ]);
     if (wantsOrgChart) {
       log.info(
@@ -676,7 +720,10 @@ export async function processMessage(
             employee: { id: employee.id, name: employee.display_name },
             work: roleKit(employee.role_key).work,
             message: saved.updated,
-            thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
+            thread: toPromptLines(thread),
+            memory: memoryHits.slice(0, MEMORY_FOR_PLAN).map((h) => h.content),
+            currentWork: working,
+            alreadyDone,
             tickets: tickets.tickets,
             via: channel.name,
             repoHints: classification?.references.repos ?? [],
@@ -811,7 +858,9 @@ export async function processMessage(
               ? 'direct message to you'
               : (message.space_name ?? 'a shared space'),
         body: queryText,
-        thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
+        thread: toPromptLines(thread),
+        currentWork: working,
+        alreadyDone,
         task,
         evidence,
         unavailable: decision.needs.filter(
@@ -1129,6 +1178,9 @@ const TICKET_WAIT_DAYS = 3;
 
 /** Replies to the same other AI employee per window; after that it only remembers. */
 export const AI_REPLY_LIMIT = 1;
+
+/** Memory items the ticket action plan reads with the conversation. */
+const MEMORY_FOR_PLAN = 5;
 const AI_REPLY_WINDOW_MS = 60 * 60_000;
 
 /**

@@ -9,7 +9,9 @@ import {
   ApplicationFailure,
   log,
   ParentClosePolicy,
+  patched,
   proxyActivities,
+  sleep,
   startChild,
 } from '@temporalio/workflow';
 import { WorkflowExecutionAlreadyStartedError } from '@temporalio/common';
@@ -25,6 +27,17 @@ const { sendReplies } = proxyActivities<Activities>({
     maximumAttempts: 8,
   },
 });
+
+const { messageQuietWait, standDownForNewerMessage, holdRepliesForNewerMessage } =
+  proxyActivities<Activities>({
+    startToCloseTimeout: '30 seconds',
+    retry: {
+      initialInterval: '2 seconds',
+      backoffCoefficient: 2,
+      maximumInterval: '30 seconds',
+      maximumAttempts: 6,
+    },
+  });
 
 const { processInboundMessage } = proxyActivities<Activities>({
   // Classification, embeddings, lookups (a code question can take a few minutes) and a
@@ -50,9 +63,42 @@ export const messageWorkflowId = (messageId: string) => `message-${messageId}`;
 
 export async function messageWorkflow(input: MessageInput): Promise<MessageResult> {
   try {
+    // People write in bursts: wait until the sender stops typing (10 s in Chat, 2 minutes
+    // for email). When they wrote again meanwhile, their newer message answers for both.
+    const bursts = patched('message-bursts');
+    if (bursts) {
+      const wait = await messageQuietWait(input);
+      if (wait > 0) await sleep(wait);
+      const stood = await standDownForNewerMessage(input);
+      if (stood.mergedInto) {
+        log.info('read together with a newer message', {
+          message_id: input.messageId,
+          merged_into: stood.mergedInto,
+        });
+        return {
+          action: 'ignore',
+          status: 'decided',
+          replies: 0,
+          alreadyDecided: false,
+          workIds: [],
+          mergedInto: stood.mergedInto,
+        };
+      }
+    }
     const outcome = await processInboundMessage(input);
     log.info('message processed', { message_id: input.messageId, ...outcome });
-    if (outcome.replies > 0) {
+    // They wrote again while the reply was written: one reply, from the newer message.
+    const held =
+      bursts && outcome.replies > 0 && !outcome.alreadyDecided
+        ? await holdRepliesForNewerMessage(input)
+        : { held: 0, mergedInto: null };
+    if (held.held > 0) {
+      log.info('reply held for a newer message', {
+        message_id: input.messageId,
+        merged_into: held.mergedInto,
+        held: held.held,
+      });
+    } else if (outcome.replies > 0) {
       const sent = await sendReplies(input);
       log.info('replies sent', { message_id: input.messageId, ...sent });
     }

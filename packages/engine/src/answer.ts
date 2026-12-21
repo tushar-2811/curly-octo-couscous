@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Classification, Need } from './classification';
 import type { Decision } from './decide';
+import { conversationBlock, type PromptLine } from './context';
 import { LlmError, type StructuredLlm, type StructuredResult } from './llm';
 import { HOUSE_VOICE, pick } from './voice/house';
 
@@ -18,7 +19,7 @@ export interface Evidence {
   url?: string;
 }
 
-export const ANSWER_PROMPT_VERSION = 'answer-v11';
+export const ANSWER_PROMPT_VERSION = 'answer-v12';
 
 export const ANSWER_JSON_SCHEMA = {
   type: 'object',
@@ -107,7 +108,11 @@ export interface AnswerInput {
   senderName: string;
   where: string;
   body: string;
-  thread: { sender: string; text: string }[];
+  thread: PromptLine[];
+  /** What the employee is working on now, one line each (code/current.ts). */
+  currentWork?: string[];
+  /** Ticket changes already made for earlier messages read with this one. */
+  alreadyDone?: string[];
   task: ReplyTask;
   evidence: Evidence[];
   /** Sources the question needs that are not connected yet. */
@@ -149,7 +154,6 @@ export function answerPrompt(input: AnswerInput): string {
               }`,
           )
           .join('\n');
-  const thread = input.thread.map((t) => `- ${t.sender}: ${t.text}`).join('\n');
   return [
     `You are ${input.employee.name}, ${input.employee.role}.`,
     input.employee.persona ?? '',
@@ -168,7 +172,13 @@ export function answerPrompt(input: AnswerInput): string {
       ? `Colleagues you can ask (in a direct chat):\n${input.colleagues.map((c) => `- ${c}`).join('\n')}`
       : '',
     `Sources:\n<sources>\n${sources}\n</sources>`,
-    thread ? `Earlier in this conversation (oldest first):\n<thread>\n${thread}\n</thread>` : '',
+    input.currentWork && input.currentWork.length > 0
+      ? `What you are working on now:\n${input.currentWork.map((w) => `- ${w}`).join('\n')}\nIf they ask for something here again, say you are already on it and where it stands; never say you started it again.`
+      : '',
+    input.alreadyDone && input.alreadyDone.length > 0
+      ? `Already done for their earlier messages here: ${input.alreadyDone.join('; ')}.`
+      : '',
+    conversationBlock(input.employee.name, input.thread),
     `${input.senderName} wrote (${input.where}):\n<message>\n${input.body.slice(0, 6000)}\n</message>`,
   ]
     .filter(Boolean)

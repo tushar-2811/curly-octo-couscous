@@ -60,7 +60,7 @@ export interface InboxReply {
   /** ask: a question it sent a colleague (see question). */
   kind: 'reply' | 'ack' | 'update' | 'ask';
   body: string;
-  status: 'draft' | 'queued' | 'sent' | 'failed';
+  status: 'draft' | 'queued' | 'sent' | 'failed' | 'held';
   answered: 'yes' | 'partly' | 'no' | null;
   /** Older drafts only have memory_id. */
   sources: {

@@ -248,6 +248,11 @@ export interface InboundMessagesTable {
   email_references: ColumnType<string | null, string | null | undefined, string | null>;
   /** The sender's account on the source, e.g. their Jira account id. */
   sender_external_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /**
+   * The later message from the same person in the same conversation that this one is read
+   * with (sent before they stopped typing, or while its reply was written). Null otherwise.
+   */
+  merged_into: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
 /** What the employee decided to do with a message, and why. */
@@ -328,7 +333,8 @@ export interface ConversationDigestsTable {
   last_error: string | null;
 }
 
-export type OutboundStatus = 'draft' | 'queued' | 'sent' | 'failed';
+/** held: not sent, because a newer message from the same person came while it was written. */
+export type OutboundStatus = 'draft' | 'queued' | 'sent' | 'failed' | 'held';
 
 /** A reply or "looking into it" note from an AI employee. */
 export interface OutboundMessagesTable {

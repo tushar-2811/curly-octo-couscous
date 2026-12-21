@@ -3,6 +3,9 @@ import {
   claimWorkSlot,
   EngineError,
   extractConversationFacts,
+  holdForNewer,
+  settleWait,
+  standDownForNewer,
   checkRepoSetup,
   processMessage,
   queueTicketWork,
@@ -57,6 +60,8 @@ export interface MessageOutcome {
   alreadyDecided: boolean;
   /** Ticket work the message queued: each runs in its own workflow. */
   workIds: string[];
+  /** Read together with this newer message from the same sender (not processed alone). */
+  mergedInto?: string;
 }
 
 /** Activities get their dependencies injected, so tests can pass fakes. */
@@ -308,6 +313,36 @@ export function createActivities(deps: ActivityDeps) {
       } finally {
         clearInterval(beat);
       }
+    },
+
+    /**
+     * How long a message still waits for the sender to stop typing (ms; 0: go on now). The
+     * workflow sleeps that long with a durable timer.
+     */
+    async messageQuietWait(input: { orgId: string; messageId: string }): Promise<number> {
+      return settleWait(requireDb(), input.orgId, input.messageId);
+    },
+
+    /**
+     * After the wait: when the sender wrote again in this conversation, this message is read
+     * with their newer one and is not processed on its own.
+     */
+    async standDownForNewerMessage(input: {
+      orgId: string;
+      messageId: string;
+    }): Promise<{ mergedInto: string | null }> {
+      return standDownForNewer(requireDb(), input.orgId, input.messageId, deps.logger);
+    },
+
+    /**
+     * Before sending: when the sender wrote again while the reply was written, hold the
+     * reply; the newer message's reply covers both.
+     */
+    async holdRepliesForNewerMessage(input: {
+      orgId: string;
+      messageId: string;
+    }): Promise<{ held: number; mergedInto: string | null }> {
+      return holdForNewer(requireDb(), input.orgId, input.messageId, deps.logger);
     },
 
     /**

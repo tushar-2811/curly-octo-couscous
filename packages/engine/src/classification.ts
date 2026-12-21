@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import type { AddressingFacts } from './facts';
+import { conversationBlock, type PromptLine } from './context';
 
 /** Bump when the prompt or schema changes, so decisions can be compared by version. */
-export const PROMPT_VERSION = 'classify-v4';
+export const PROMPT_VERSION = 'classify-v5';
 
 export const INTENTS = [
   'question',
@@ -118,8 +119,8 @@ export interface ClassifierInput {
     body: string;
   };
   facts: AddressingFacts;
-  /** Earlier messages in the thread, oldest first, already shortened. */
-  thread?: { sender: string; text: string }[];
+  /** Earlier messages in the conversation, oldest first, already shortened. */
+  thread?: PromptLine[];
 }
 
 /** Long bodies are cut: the classifier needs the gist, not the whole email. */
@@ -130,14 +131,11 @@ export function classifierPrompt(input: ClassifierInput): string {
     input.message.body.length > MAX_CLASSIFIER_BODY
       ? `${input.message.body.slice(0, MAX_CLASSIFIER_BODY)}\n[…cut]`
       : input.message.body;
-  const thread = (input.thread ?? []).map((t) => `- ${t.sender}: ${t.text}`).join('\n');
   return [
     `Employee: ${input.employee.name} (${input.employee.role})`,
     `Channel: ${input.message.source}${input.message.spaceType ? `, ${input.message.spaceType}` : ''}`,
     `Facts worked out by code (trust these): ${JSON.stringify(input.facts)}`,
-    thread
-      ? `Earlier in this conversation (oldest first):\n<thread>\n${thread}\n</thread>`
-      : 'Earlier in this conversation: nothing recent',
+    conversationBlock(input.employee.name, input.thread ?? []),
     `From: ${input.message.senderName ?? 'unknown'}`,
     input.message.subject ? `Subject: ${input.message.subject}` : '',
     `<message>\n${body}\n</message>`,
