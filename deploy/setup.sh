@@ -10,9 +10,9 @@ if ! command -v docker >/dev/null; then
 fi
 
 # Folder for checkouts, at the same path inside the worker and on the server.
-mkdir -p /srv/ontenure/work /srv/ontenure/backups
-chown 1000:1000 /srv/ontenure/work  # the image's "node" user
-chmod 700 /srv/ontenure/work /srv/ontenure/backups
+mkdir -p /srv/ontenure/work /srv/ontenure/backups /srv/ontenure/secrets
+chown 1000:1000 /srv/ontenure/work /srv/ontenure/secrets  # the image's "node" user
+chmod 700 /srv/ontenure/work /srv/ontenure/backups /srv/ontenure/secrets
 
 # The coding agent's sandbox (bubblewrap) needs unprivileged user namespaces. Ubuntu 24.04
 # limits them by default for unconfined programs such as the worker; allow them.

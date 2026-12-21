@@ -14,6 +14,9 @@ import {
   GoogleTokenBroker,
   GoogleDrive,
   GoogleWorkspace,
+  PubSubEvents,
+  readServiceAccountKey,
+  ServiceAccountTokens,
   TicketDirectory,
   ticketCommentSender,
   type ChannelSender,
@@ -360,12 +363,39 @@ if (ga) {
   logger.info('Google Analytics is not set up: product events are stored only');
 }
 
+// The event queue is read as Ontenure's service account, for every company at once.
+let events: PubSubEvents | null = null;
+if (chatSettings) {
+  if (!config.GOOGLE_EVENTS_KEY_FILE) {
+    logger.error(
+      'google chat and gmail intake is off: set GOOGLE_EVENTS_KEY_FILE to the service account key that reads the event queue',
+    );
+  } else {
+    try {
+      const tokens = new ServiceAccountTokens(
+        await readServiceAccountKey(config.GOOGLE_EVENTS_KEY_FILE),
+      );
+      events = new PubSubEvents(tokens, logger);
+      logger.info(
+        { service_account: tokens.email, subscription: chatSettings.subscription },
+        'google events are read as the service account',
+      );
+    } catch (err) {
+      logger.error(
+        { err },
+        'google chat and gmail intake is off: the service account key is unusable',
+      );
+    }
+  }
+}
+
 const googleIntake =
-  chatSettings && broker && google
+  chatSettings && broker && google && events
     ? new GoogleRunner({
         db,
         google,
         broker,
+        events,
         client,
         logger,
         taskQueue: config.TEMPORAL_TASK_QUEUE,

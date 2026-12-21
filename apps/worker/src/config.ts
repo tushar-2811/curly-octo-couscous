@@ -21,6 +21,12 @@ export const workerEnvSchema = baseEnvSchema
   .extend(googleEnvSchema.shape)
   .extend({
     TEMPORAL_TASK_QUEUE: z.string().default(TASK_QUEUE_WORKFLOWS),
+    /**
+     * The JSON key of the service account that reads the Chat and Gmail event queue
+     * (Pub/Sub Subscriber on CHAT_EVENTS_SUBSCRIPTION only). Without it, Chat and Gmail
+     * intake is off.
+     */
+    GOOGLE_EVENTS_KEY_FILE: z.preprocess(emptyIsUnset, z.string().optional()),
     /** How often to look for messages that were never processed or should be retried. */
     MESSAGE_SWEEP_SECONDS: z.coerce.number().int().min(10).max(3600).default(120),
     /** A conversation quiet this long gets its facts extracted. */

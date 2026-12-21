@@ -22,3 +22,18 @@ describe('worker config: Google Analytics', () => {
     );
   });
 });
+
+describe('worker config: the event queue key', () => {
+  it('is optional, and empty means not set', () => {
+    expect(loadWorkerConfig(base).GOOGLE_EVENTS_KEY_FILE).toBeUndefined();
+    expect(loadWorkerConfig({ ...base, GOOGLE_EVENTS_KEY_FILE: ' ' }).GOOGLE_EVENTS_KEY_FILE).toBe(
+      undefined,
+    );
+    expect(
+      loadWorkerConfig({
+        ...base,
+        GOOGLE_EVENTS_KEY_FILE: '/run/secrets/ontenure/google-events.json',
+      }).GOOGLE_EVENTS_KEY_FILE,
+    ).toBe('/run/secrets/ontenure/google-events.json');
+  });
+});

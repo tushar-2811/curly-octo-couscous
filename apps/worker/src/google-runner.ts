@@ -12,6 +12,7 @@ import {
   noteSubscriptionError,
   syncMailbox,
   type ChatDeps,
+  type PubSubEvents,
   type GoogleTokenBroker,
   type PulledMessage,
 } from '@aiw/engine';
@@ -35,8 +36,9 @@ const messageOf = (err: unknown) => (err instanceof Error ? err.message : String
  * - the pull loop reads events, stores the messages and starts a MessageWorkflow for each.
  *   Events are acknowledged only after their messages are safely stored.
  *
- * Local testing pulls with the first linked employee's own sign-in (it was given Pub/Sub
- * Subscriber on the subscription). Production would pull with a service account.
+ * The pull loop reads as Ontenure's service account, for every company at once: each
+ * event names its Chat subscription or mailbox, and that decides whose it is. Employees
+ * only create their own subscriptions and watches.
  */
 export class GoogleRunner {
   private stopped = false;
@@ -49,6 +51,7 @@ export class GoogleRunner {
   constructor(
     private readonly deps: ChatDeps & {
       broker: GoogleTokenBroker;
+      events: PubSubEvents;
       client: Client;
       taskQueue: string;
       logger: Logger;
@@ -146,11 +149,6 @@ export class GoogleRunner {
     }
   }
 
-  /** Whose sign-in pulls from Pub/Sub: the first Chat employee, else the first Gmail one. */
-  private async puller(): Promise<Auth | undefined> {
-    return (await chatEmployees(this.deps.db))[0] ?? (await gmailEmployees(this.deps.db))[0];
-  }
-
   private async handle(p: PulledMessage): Promise<{ auth: Auth | null; messageIds: string[] }> {
     const note = gmailNotification(p);
     if (note) return handleGmailEvent(this.deps, note);
@@ -165,12 +163,7 @@ export class GoogleRunner {
     let failures = 0;
     while (!this.stopped) {
       try {
-        const puller = await this.puller();
-        if (!puller) {
-          await this.sleep(30_000);
-          continue;
-        }
-        const pulled = await this.deps.google.pull(puller, this.deps.subscription, MAX_PULL);
+        const pulled = await this.deps.events.pull(this.deps.subscription, MAX_PULL);
         failures = 0;
         if (pulled.length === 0) continue;
         const done: string[] = [];
@@ -199,7 +192,7 @@ export class GoogleRunner {
             );
           }
         }
-        await this.deps.google.ack(puller, this.deps.subscription, done);
+        await this.deps.events.ack(this.deps.subscription, done);
       } catch (err) {
         failures++;
         const wait = Math.min(60_000, 1000 * 2 ** Math.min(failures, 6));
