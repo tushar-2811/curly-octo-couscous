@@ -1,6 +1,6 @@
 # Session Management
 
-Updated 16 Dec 2026 to match the code.
+Updated 21 Dec 2026 to match the code.
 
 Part of the Core Orchestrator design set. The first version of this document (approved
 23 Nov 2026) designed Claude Agent SDK sessions that live across sandboxes, with
@@ -19,13 +19,13 @@ built. Labels are explained in [core-orchestrator-design.md §0](core-orchestrat
 
 ## 1. Concepts
 
-| Term             | Meaning today                                                                                                                                                | Where                                     |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
-| **Run**          | One piece of ticket work or one code question: a row in `conversations.code_sessions` (`kind = 'change'` or `'question'`)                                    | `engine/src/code/work.ts`, `questions.ts` |
-| **Agent thread** | One Codex conversation (`@openai/codex-sdk`), started by `CodexAgent.startWork` or `CodexAgent.ask`. It lives only for one run                               | `engine/src/code/agent.ts`                |
-| **Round**        | One turn of the thread in ticket work: the agent changes code, the checks run. Failures go back as the next turn of the same thread, up to `WORK_MAX_ROUNDS` | `code_sessions.rounds`                    |
-| **Carrying on**  | A new run that continues earlier work: after an answer (`continues` → the waiting run), or a revision of an open pull request (`pull_request_id`)            | `code_sessions.continues`, `continued_by` |
-| **Checkout**     | A fresh temporary folder with the repository, plus a private folder for the agent's own state (`HOME`, `CODEX_HOME`). Both are deleted at the end of the run | `engine/src/code/sandbox.ts`              |
+| Term             | Meaning today                                                                                                                                                                                                                                               | Where                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| **Run**          | One piece of ticket work or one code question: a row in `conversations.code_sessions` (`kind = 'change'` or `'question'`)                                                                                                                                   | `engine/src/code/work.ts`, `questions.ts`           |
+| **Agent thread** | One Codex conversation (`@openai/codex-sdk`), started by `CodexAgent.startWork` or `CodexAgent.ask`. It lives only for one run                                                                                                                              | `engine/src/code/agent.ts`                          |
+| **Round**        | One turn of the thread in ticket work: the agent changes code, the checks run. Failures go back as the next turn of the same thread, up to `WORK_MAX_ROUNDS`                                                                                                | `code_sessions.rounds`                              |
+| **Carrying on**  | A new run that continues earlier work: after an answer (`continues` → the waiting run), a revision of an open pull request (`pull_request_id`), a developer's fix after failed QA (`qa_for` → the QA run), or a QA retest (`continues` → the failed QA run) | `code_sessions.continues`, `continued_by`, `qa_for` |
+| **Checkout**     | A fresh temporary folder with the repository, plus a private folder for the agent's own state (`HOME`, `CODEX_HOME`). Both are deleted at the end of the run                                                                                                | `engine/src/code/sandbox.ts`                        |
 
 Planned, not built yet: task briefs, generations, checkpoints and assignments. The design's
 rule "never share a session across tasks or employees" holds trivially: a thread never
@@ -58,6 +58,9 @@ through a stored conversation:
 | Review comments on its pull request                       | The pull request's branch, with the earlier change. The revision prompt with the comments. Never starts over                                                      |
 | A new request in a conversation, pull request open        | Treated like review comments on that pull request's branch                                                                                                        |
 | A new request after the pull request was merged or closed | A follow-up on a branch of its own                                                                                                                                |
+| A QA engineer is asked to test a ticket                   | The ticket's open pull request's branch (or the base branch). The QA prompt: the ticket, the request, what is tested                                              |
+| QA failed and the developer is an AI employee             | A fix run on the developer's pull request branch. The request is the QA report: each problem's steps, expected and actual result, test output                     |
+| The fix was pushed                                        | A QA retest on the same branch. The request names the commit, the problems found last time and what the developer says it changed                                 |
 | A code question                                           | A read-only thread on a fresh checkout. A retried message reuses its stored answer                                                                                |
 
 Within one run, the thread is reused across rounds, so the agent sees its own earlier
@@ -75,6 +78,7 @@ nothing to apply to while threads end with their run.
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | Ticket work (`change`)                     | New per run, reused across rounds                                                                         | Codex `workspace-write`, no network, `.git` read-only |
 | Revision (`change` with `pull_request_id`) | New per run                                                                                               | Same                                                  |
+| QA run (`change`, QA engineer)             | New per run, reused across test-fix rounds                                                                | Same; anything changed outside `.aiw-qa/` is put back |
 | Code question (`question`)                 | New per question                                                                                          | Codex `read-only`, no network                         |
 | Chat reply                                 | No agent thread: a structured model call (`engine/src/llm.ts`) with the conversation, memory and evidence | None                                                  |
 
@@ -109,10 +113,11 @@ Mid-run instructions are planned, not built yet. A message that arrives while a 
 going is handled as a normal message:
 
 - An answer to a question of a run that is not waiting yet is not attached to it.
-- A new request for a ticket whose pull request is being updated is refused. The employee
-  asks the person to send it again once the update is pushed.
-- Other requests start their own work, within the limits in
-  [task-lifecycle.md §5.2](task-lifecycle.md).
+- A new request for a ticket whose pull request is being updated is queued. It starts on
+  the same branch once that update is pushed, and builds on it.
+- Other requests are queued as their own work. The employee works on one thing at a time,
+  so the reply says what it is working on now and that it picks this up next. The limits
+  are in [task-lifecycle.md §5.2](task-lifecycle.md).
 
 ---
 
@@ -131,12 +136,17 @@ going is handled as a normal message:
 | `question`                                     | What it asked, while waiting                                 |
 | `continues`, `continued_by`                    | The run it carries on from, and the one that carried it on   |
 | `pull_request_id`                              | For a revision: the pull request it updates                  |
+| `qa_for`                                       | For a fix after failed QA: the QA run whose report it fixes  |
+| `qa_report`                                    | For a QA run: verdict, what was tested, test cases, bugs     |
+| `evidence_url`                                 | The run's evidence folder in the employee's Google Drive     |
 | `rounds`, `checks`                             | Check-fix rounds, and the checks of the last round           |
 | `input_tokens`, `output_tokens`, `duration_ms` | Usage, counted toward the monthly token limit                |
 | `answer`, `error`                              | The answer (questions), or what was tried and why it stopped |
 
 Only one answer can carry a waiting run on: the claim (`waiting` → `resumed`) is a
-conditional update.
+conditional update. One run per message and repository is a unique index; it leaves out
+revisions and runs that continue another (QA retests share their message with the run
+before them).
 
 ---
 
@@ -150,6 +160,7 @@ conditional update.
 | The agent asks a question                              | `waiting`. The checkout and containers are deleted. The answer starts a new run                |
 | The pull request is merged or closed during a revision | Nothing is pushed; the pull request is told                                                    |
 | The employee is suspended or terminated                | Running work is not interrupted                                                                |
+| The employee is busy with other work                   | The run stays `queued` and asks for the slot every minute. It starts when the other run ends   |
 | Model or Codex version changes                         | No effect: no thread is kept between runs                                                      |
 
 ---
@@ -187,6 +198,7 @@ sequenceDiagram
 | Project keys           | Stored encrypted. Mounted read-only into containers for the steps they are meant for, never given to the agent                      |
 | Running project code   | In containers: no secrets from the worker, no network for checks, unprivileged user, limits on CPU, memory and processes            |
 | Prompt injection       | The ticket, the request and the repository are marked as data in the prompt. Review rules and the migration guard run on the result |
+| Evidence               | Kept in the employee's own Drive with the `drive.file` scope (only files the app made). Folders shared read-only with the company   |
 
 ---
 

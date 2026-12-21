@@ -1,6 +1,6 @@
 # Core Orchestrator Design
 
-Updated 16 Dec 2026 to match the code.
+Updated 21 Dec 2026 to match the code.
 
 The first version of this document was approved on 23 Nov 2026, before the code existed. It
 designed a TaskWorkflow per task, Claude Agent SDK sessions in VM sandboxes, an egress
@@ -13,7 +13,7 @@ This is the main document of a set of four:
 | Document                                                   | Covers                                                                                                                                       |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | **core-orchestrator-design.md** (this file)                | Components, intake, which employee and which task, context, Temporal workflows, the coding agent, APIs, events, tables, guardrails, settings |
-| [task-lifecycle.md](task-lifecycle.md)                     | Ticket work from request to pull request, several tasks per employee, failures and limits, the review loop                                   |
+| [task-lifecycle.md](task-lifecycle.md)                     | Ticket work from request to pull request, several tasks per employee, failures and limits, the review loop, QA                               |
 | [session-management.md](session-management.md)             | Agent threads, carrying work on after an answer or a review, what survives a failure                                                         |
 | [human-collaboration-flow.md](human-collaboration-flow.md) | Questions to people and colleagues, how answers come back, follow-ups, why there are no approvals                                            |
 
@@ -67,6 +67,7 @@ Different from the design:
 flowchart TB
   subgraph EXT[External systems]
     GC[Google Chat and Gmail, via Pub/Sub]
+    GD[Google Drive: evidence]
     JI[Jira]
     GH[GitHub or Bitbucket]
     FG[Figma]
@@ -87,7 +88,7 @@ flowchart TB
     GR[Google runner: Chat and Gmail pull]
     TR[Ticket runner: Jira comment polling]
     RR[Review runner: pull request polling]
-    SW[Sweep: stuck messages, overdue questions, facts]
+    SW[Sweep: stuck messages, colleague questions, facts]
     AF[Analytics forwarder]
     MW[MessageWorkflow]
     TW[TicketWorkWorkflow]
@@ -113,27 +114,28 @@ flowchart TB
   ENG --> DK
   CX --> OA
   ENG --> OA & VY
-  ENG --> GC & JI & GH & FG
+  ENG --> GC & GD & JI & GH & FG
   AF --> GA
   API & ENG --- PG
 ```
 
 ### Component responsibilities
 
-| Component           | Responsibility                                                                                                                                                    | Where                                                              |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| web                 | REST API, sign-in, Google OAuth callback, dashboard data. Starts MessageWorkflows for test messages, OnboardingWorkflows and RepoSetupWorkflows                   | `apps/web/src`                                                     |
-| Google runner       | Keeps each employee's Chat subscription and Gmail watch alive. Pulls events from one Pub/Sub subscription, stores the messages, starts a MessageWorkflow for each | `apps/worker/src/google-runner.ts`                                 |
-| Ticket runner       | Polls recently updated Jira tickets for comments that name or @mention an AI employee. Stores them as messages                                                    | `apps/worker/src/ticket-runner.ts`, `engine/src/tickets/intake.ts` |
-| Review runner       | Polls open pull requests the employees opened. Queues a revision when reviewers have gone quiet                                                                   | `apps/worker/src/review-runner.ts`, `engine/src/code/reviews.ts`   |
-| Sweep               | Restarts messages that were never processed or failed; follows up overdue colleague questions; starts FactsWorkflows for quiet conversations                      | `apps/worker/src/sweep.ts`, `worker.ts`                            |
-| Analytics forwarder | Sends stored product events to Google Analytics 4                                                                                                                 | `apps/worker/src/analytics.ts`                                     |
-| MessageWorkflow     | Decides and answers one message; starts any ticket work it queued                                                                                                 | `apps/worker/src/workflows/message.ts`                             |
-| TicketWorkWorkflow  | Runs one piece of ticket work, start to pull request, then sends the update                                                                                       | `apps/worker/src/workflows/work.ts`                                |
-| Engine              | Message processing, models, memory, channels, tickets, code work, designs, voice, colleagues, AI limits                                                           | `packages/engine/src`                                              |
-| Coding agent        | Codex (`@openai/codex-sdk`) behind the `CodeAgent` interface. Runs on the worker host in a temporary checkout, in Codex's own sandbox, with no network            | `engine/src/code/agent.ts`, `sandbox.ts`                           |
-| Work containers     | Docker containers for install, checks, test databases, the app preview and Playwright screenshots                                                                 | `engine/src/code/container.ts`, `services.ts`, `evidence.ts`       |
-| egress              | Placeholder that reports health only                                                                                                                              | `apps/egress/src/server.ts`                                        |
+| Component           | Responsibility                                                                                                                                                    | Where                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| web                 | REST API, sign-in, Google OAuth callback, dashboard data. Starts MessageWorkflows for test messages, OnboardingWorkflows and RepoSetupWorkflows                   | `apps/web/src`                                                        |
+| Google runner       | Keeps each employee's Chat subscription and Gmail watch alive. Pulls events from one Pub/Sub subscription, stores the messages, starts a MessageWorkflow for each | `apps/worker/src/google-runner.ts`                                    |
+| Ticket runner       | Polls recently updated Jira tickets for comments that name or @mention an AI employee. Stores them as messages                                                    | `apps/worker/src/ticket-runner.ts`, `engine/src/tickets/intake.ts`    |
+| Review runner       | Polls open pull requests the employees opened. Queues a revision when reviewers have gone quiet                                                                   | `apps/worker/src/review-runner.ts`, `engine/src/code/reviews.ts`      |
+| Sweep               | Restarts messages that were never processed or failed; reminds colleagues and follows up overdue questions; starts FactsWorkflows for quiet conversations         | `apps/worker/src/sweep.ts`, `worker.ts`                               |
+| Analytics forwarder | Sends stored product events to Google Analytics 4                                                                                                                 | `apps/worker/src/analytics.ts`                                        |
+| MessageWorkflow     | Decides and answers one message; starts any ticket work it queued                                                                                                 | `apps/worker/src/workflows/message.ts`                                |
+| TicketWorkWorkflow  | Waits for the employee's work slot, runs one piece of ticket work (a change or a QA run), sends the update, starts QA follow-ups                                  | `apps/worker/src/workflows/work.ts`                                   |
+| Engine              | Message processing, models, memory, channels, tickets, code work, designs, voice, colleagues, AI limits                                                           | `packages/engine/src`                                                 |
+| Coding agent        | Codex (`@openai/codex-sdk`) behind the `CodeAgent` interface. Runs on the worker host in a temporary checkout, in Codex's own sandbox, with no network            | `engine/src/code/agent.ts`, `sandbox.ts`                              |
+| Work containers     | Docker containers for install, checks, test databases, the app preview, Playwright screenshots and QA tests                                                       | `engine/src/code/container.ts`, `services.ts`, `evidence.ts`, `qa.ts` |
+| Evidence in Drive   | Each run's screenshots, reports and QA results in a folder in the employee's own Google Drive, linked on the ticket                                               | `engine/src/google/drive.ts`, `code/evidence.ts`                      |
+| egress              | Placeholder that reports health only                                                                                                                              | `apps/egress/src/server.ts`                                           |
 
 Not built: the runtime tool API, the execution supervisor, admission control, the escalation
 resolver and brokers. The egress credential proxy is planned, not built yet. Work
@@ -265,7 +267,12 @@ flowchart LR
 ```
 
 There is no separate plan run. Plan approval was decided against: AI employees act on their
-own. QA hand-off is planned, not built yet.
+own.
+
+A QA engineer's run takes the same path up to the checks, then serves the app, writes and
+runs Playwright tests in `.aiw-qa/`, and posts a QA report instead of a pull request. A
+failed report goes back to the developer: an AI developer gets a fix run on its pull request,
+and QA retests when it is pushed, at most 3 failed rounds (task-lifecycle §8).
 
 ## 7. New session versus carried-on work
 
@@ -283,9 +290,11 @@ Specified in [task-lifecycle.md §5](task-lifecycle.md):
 - `WORK_PER_DAY` runs per employee per day; one revision at a time per pull request.
 - One run at a time per employee, oldest first. A queued run takes the employee's slot
   (`claimWorkSlot`, under a lock on the employee) or waits a minute and asks again. A run
-  that hasn't moved for 90 minutes no longer holds the slot. Asked while busy, the employee
-  queues the request and says what it is working on. (`ai_profiles.max_concurrency` is no
-  longer used.)
+  that hasn't moved for 90 minutes no longer holds the slot, nor does queued work older
+  than a day. Asked while busy, the employee queues the request and says what it is working
+  on. A run never starts beside other work: after a day of waiting the workflow continues
+  as new and keeps waiting. (The old `ai_profiles.max_concurrency` setting was dropped in
+  0038.)
 - `ai_profiles.max_open_tasks` (default 6): tickets in progress per employee (runs queued,
   running or waiting, and open pull requests). A new ticket past it is refused with a reason;
   more work on a ticket it already has is not.
@@ -305,14 +314,14 @@ Specified in [human-collaboration-flow.md](human-collaboration-flow.md):
 
 ### 10.1 Workflow catalogue
 
-| Workflow             | Id                                                       | Started by                                                | Lifetime           | Does                                                                   |
-| -------------------- | -------------------------------------------------------- | --------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------- |
-| `messageWorkflow`    | `message-{messageId}`                                    | Google runner, ticket runner, web (test messages), sweep  | Seconds to minutes | `processInboundMessage`, `sendReplies`, starts ticket work as children |
-| `ticketWorkWorkflow` | `ticket-work-{sessionId}`                                | MessageWorkflow (child, `ABANDON`), review runner         | Minutes            | `doTicketWork`, then `sendReplies` for the update                      |
-| `repoSetupWorkflow`  | `repo-setup-{setupId}`                                   | web, when a repository is added, changed or checked again | Minutes            | `checkRepoSetup`: stack, install and checks in containers              |
-| `onboardingWorkflow` | `onboarding-{memberId}`                                  | web (`signalWithStart`) when the Google account is linked | Up to 7 days idle  | Signals `identityLinked`, `identityDisconnected`                       |
-| `factsWorkflow`      | `facts-{employee}-{conversation hash}-{last message id}` | Sweep, for quiet conversations                            | Minutes            | `extractFacts` into memory                                             |
-| `pingWorkflow`       | any                                                      | `pnpm --filter @aiw/worker ping`                          | Seconds            | End-to-end check                                                       |
+| Workflow             | Id                                                       | Started by                                                                | Lifetime                                   | Does                                                                                                     |
+| -------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `messageWorkflow`    | `message-{messageId}`                                    | Google runner, ticket runner, web (test messages), sweep                  | Seconds to minutes                         | `processInboundMessage`, `sendReplies`, starts ticket work as children                                   |
+| `ticketWorkWorkflow` | `ticket-work-{sessionId}`                                | MessageWorkflow (child, `ABANDON`), review runner, itself (QA follow-ups) | Minutes; waiting for the slot, up to a day | `claimWorkSlot`, `doTicketWork`, `sendReplies` for the update, then starts a QA fix or retest as a child |
+| `repoSetupWorkflow`  | `repo-setup-{setupId}`                                   | web, when a repository is added, changed or checked again                 | Minutes                                    | `checkRepoSetup`: stack, install and checks in containers                                                |
+| `onboardingWorkflow` | `onboarding-{memberId}`                                  | web (`signalWithStart`) when the Google account is linked                 | Up to 7 days idle                          | Signals `identityLinked`, `identityDisconnected`                                                         |
+| `factsWorkflow`      | `facts-{employee}-{conversation hash}-{last message id}` | Sweep, for quiet conversations                                            | Minutes                                    | `extractFacts` into memory                                                                               |
+| `pingWorkflow`       | any                                                      | `pnpm --filter @aiw/worker ping`                                          | Seconds                                    | End-to-end check                                                                                         |
 
 Not built: TaskWorkflow, ExecutionWorkflow, ConsultationWorkflow, ProjectWorkflow,
 TerminationWorkflow, MeetingWorkflow, RepoSyncWorkflow.
@@ -340,6 +349,7 @@ Built:
 | ----------------------- | -------------- | -------- | ----------------------------------- |
 | `processInboundMessage` | 10 minutes     | 6        | Backoff 5 s to 2 min                |
 | `sendReplies`           | 1 minute       | 8        | Backoff 3 s to 1 min                |
+| `claimWorkSlot`         | 30 seconds     | 5        | Backoff from 5 s                    |
 | `doTicketWork`          | 75 minutes     | 2        | Heartbeat every 20 s, timeout 2 min |
 | `checkRepoSetup`        | 45 minutes     | 2        | Heartbeat timeout 2 min             |
 | `extractFacts`          | 3 minutes      | 5        |                                     |
@@ -349,7 +359,9 @@ Built:
   again later.
 - In production the workflows are bundled at build time.
 
-Workflows are short, so continue-as-new and patching are not used.
+Workflows are short, so continue-as-new is not used. The TicketWorkWorkflow uses
+`patched` for the work slot (`work-slot`) and QA follow-ups (`work-follow-ups`), so runs
+started before those changes replay as before.
 
 ---
 
@@ -370,13 +382,13 @@ flowchart LR
 
 ### 11.2 Interfaces
 
-| Interface        | Methods                                                                         | Implementation                    |
-| ---------------- | ------------------------------------------------------------------------------- | --------------------------------- |
-| `Sandbox`        | `checkout(request)` → `Checkout` (`dir`, `home`, `commit`, `branch`, `cleanup`) | `LocalSandbox`                    |
-| `CodeAgent`      | `ask(question)` → `CodeAnswer`; `startWork(setup)` → `WorkThread`               | `CodexAgent`                      |
-| `WorkThread`     | `run(prompt, timeoutMs)` → `WorkTurn`                                           | Codex thread                      |
-| `WorkContainers` | `available()`, session setup, runs, services, running containers                | `DockerContainers`                |
-| `CodeHostClient` | Pull requests, comments, state                                                  | `GitHubClient`, `BitbucketClient` |
+| Interface        | Methods                                                                                          | Implementation                    |
+| ---------------- | ------------------------------------------------------------------------------------------------ | --------------------------------- |
+| `Sandbox`        | `checkout(request)` → `Checkout` (`dir`, `home`, `commit`, `branch`, `cleanup`)                  | `LocalSandbox`                    |
+| `CodeAgent`      | `ask(question)` → `CodeAnswer`; `startWork(setup)` → `WorkThread`; `startQa(setup)` → `QaThread` | `CodexAgent`                      |
+| `WorkThread`     | `run(prompt, timeoutMs)` → `WorkTurn`                                                            | Codex thread                      |
+| `WorkContainers` | `available()`, session setup, runs, services, running containers                                 | `DockerContainers`                |
+| `CodeHostClient` | Pull requests, comments, state                                                                   | `GitHubClient`, `BitbucketClient` |
 
 ### 11.3 What the agent gets
 
@@ -388,6 +400,9 @@ flowchart LR
   the checks that will run, and the rules (no dependencies, no git, additive migrations,
   ask one question when unclear).
 - Optionally the Figma tool, with the token given only to the MCP server process.
+- For a QA run: the ticket, the request and what is tested (pull request or branch), and the
+  rule to write Playwright tests in `.aiw-qa/` only. Its turn returns test cases and bugs
+  (`QaThread`), not a change.
 
 ### 11.4 What the agent returns (`WorkTurn`)
 
@@ -427,13 +442,18 @@ the path. Errors are RFC 7807 problems with `request_id`.
 | Organization         | `POST /v1/orgs`, `GET /v1/orgs/current`, `PATCH /v1/orgs/current`                                                                                                                                                                                                                                                       |
 | People and structure | `GET/POST /v1/members`, `GET/PATCH /v1/members/:id`, `GET/POST /v1/org-units`, `PATCH/DELETE /v1/org-units/:id`                                                                                                                                                                                                         |
 | AI employees         | `GET /v1/role-templates`, `GET/POST /v1/employees`, `GET/PATCH /v1/employees/:id`, `POST /v1/employees/:id/suspend`, `/resume`, `/terminate`, `PUT /v1/employees/:id/company-email`, `POST /v1/employees/:id/onboarding/continue`                                                                                       |
-| Google account       | `POST /v1/employees/:id/identities/link-start`, `POST /v1/employees/:id/identities/:identityId/disconnect`                                                                                                                                                                                                              |
+| Google account       | `POST /v1/employees/:id/identities/link-start` (also reconnects a linked account to add permissions such as Drive), `POST /v1/employees/:id/identities/:identityId/disconnect`                                                                                                                                          |
 | Tools                | `GET /v1/integrations`, `PUT /v1/integrations/:kind`, `POST/PATCH/DELETE /v1/employees/:id/tools/:kind`, `POST /v1/employees/:id/tools/:kind/check`                                                                                                                                                                     |
 | Repositories         | `GET /v1/employees/:id/repos/available`, `GET /v1/employees/:id/repos/:repo/branches`, `PUT /v1/employees/:id/repos`, `GET /v1/repo-setups`, `PATCH /v1/repo-setups/:id`, `POST /v1/repo-setups/:id/check`, `PUT /v1/repo-setups/:id/keys`, `PUT /v1/repo-setups/:id/keys/env`, `DELETE /v1/repo-setups/:id/keys/:name` |
-| Inbox, memory, work  | `GET /v1/employees/:id/inbox`, `POST /v1/employees/:id/inbox/test`, `GET /v1/employees/:id/memory`, `POST /v1/employees/:id/memory/extract`, `GET /v1/employees/:id/work`                                                                                                                                               |
+| Inbox, memory, work  | `GET /v1/employees/:id/inbox`, `POST /v1/employees/:id/inbox/test`, `GET /v1/employees/:id/memory`, `POST /v1/employees/:id/memory/extract`, `GET /v1/employees/:id/work` (with each run's `evidence_url` and, for QA, a `qa` summary)                                                                                  |
 | Tasks                | `GET /v1/tasks?days=7\|30\|90&employee_id=` (read-only list and scorecard)                                                                                                                                                                                                                                              |
 | Audit                | `GET /v1/audit`, `GET /v1/audit/filters`                                                                                                                                                                                                                                                                                |
 | Browser logs         | `POST /v1/client-logs`                                                                                                                                                                                                                                                                                                  |
+
+The dashboard has one route of its own: `POST /api/waitlist`, used only when
+`NEXT_PUBLIC_LANDING_ONLY=true` (the website on Vercel,
+[deploy/README.md §10](../../deploy/README.md)). Otherwise it answers 404 and the form uses
+`POST /v1/beta/waitlist`.
 
 Planned, not built yet: task commands (cancel, reassign, retry, pause, resume), a task
 timeline, SSE progress, answering a question from the dashboard. The approvals endpoint was
@@ -487,7 +507,7 @@ over its token limit, messages are decided without the model.
 
 ## 14. Database entities [Built]
 
-Postgres 18 with pgvector. Migrations `0001` to `0033` in `packages/db/src/migrations`. One
+Postgres 18 with pgvector. Migrations `0001` to `0038` in `packages/db/src/migrations`. One
 schema per module. Row-level security limits every query to one organization:
 `withTenant(db, orgId, fn)` sets `app.org_id` for the transaction; `asApp` is for
 cross-organization jobs (sweeps, pollers).
@@ -500,6 +520,10 @@ cross-organization jobs (sweeps, pollers).
 | `platform`                           | `audit_logs`, `outbox_events`, `secrets`, `beta_waitlist`, `beta_access`, `product_events`                                                                                                                                                                              |
 | `access`                             | Created in `0005` and dropped in `0006`. Empty                                                                                                                                                                                                                          |
 | `work`, `orchestration`, `execution` | Created in `0001`. Empty                                                                                                                                                                                                                                                |
+
+Columns added since 0033: `colleague_questions.reminder_outbound_id` and `reminded_at`
+(0034), `code_sessions.qa_report` (0035), `code_sessions.evidence_url` (0036) and
+`code_sessions.qa_for` (0037). Dropped: `ai_profiles.max_concurrency` (0038).
 
 None of the design's orchestration tables exist: `tasks`, `task_links`, `approvals`,
 `side_effects`, `executions`, `agent_sessions`, `task_workspaces`, `repositories`,
@@ -541,29 +565,30 @@ that were not built. Where they touch the code:
 | C-22 | Review loop           | Built as a poller with a quiet window and a revision limit (task-lifecycle §7)                                                        |
 
 The other items (task states, consultations, sessions, signals, the runtime tool API, the
-supervisor, QA, plan approval) do not apply: those parts were not built.
+supervisor, plan approval) do not apply: those parts were not built. QA was built without a
+QA task state: a QA engineer is an employee whose runs test instead of change code.
 
 ---
 
 ## 17. Decisions from 23 Nov 2026, and where they stand
 
-| #    | Decision                                             | Status today                                                                                       |
-| ---- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| D-1  | Contradiction resolutions                            | See §16                                                                                            |
-| D-2  | Capacity: one run at a time, `max_open_tasks` 6      | Built: runs wait their turn, oldest first; new tickets past the open limit are refused             |
-| D-3  | Only the orchestrator publishes code                 | Built: the engine commits, pushes and opens the pull request. The agent has no git and no network  |
-| D-4  | Every question is a consultation; approvals separate | Not built. Questions use simpler paths. Approvals decided against: AI employees act on their own   |
-| D-5  | Task state machine                                   | Not built. Task states are derived for the Tasks page                                              |
-| D-6  | Completion criteria                                  | Not built. A run is done when its pull request is opened or updated; merge and close are recorded  |
-| D-7  | Plan approval for sensitive repositories             | Decided against: no human approval step                                                            |
-| D-8  | Session resume policy                                | Not built: threads end with their run                                                              |
-| D-9  | Review loop limits                                   | Built differently: `REVIEW_QUIET_MINUTES` 2, `REVIEW_MAX_REVISIONS` 5, any person's comments count |
-| D-10 | Retry and timeout policies                           | Built differently: see task-lifecycle §6                                                           |
-| D-11 | Correlation threshold 0.75                           | Not built. The classifier's confidence floor is 0.6; the ticket action plan's is 0.7               |
-| D-12 | Contact policy                                       | Built as fixed limits for colleague questions: 3 open, 5 per colleague per day, 4 hours to answer  |
-| D-13 | Versioned JSONB settings                             | The `settings` document shape exists on `organizations`. Not used for policies                     |
-| D-14 | Phase 0 spikes S3 and S6                             | Not run: no runtime stream or tool API                                                             |
-| D-15 | Hand-back threshold 0.6                              | Not built. The agent says `done = false` and asks                                                  |
+| #    | Decision                                             | Status today                                                                                                                |
+| ---- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| D-1  | Contradiction resolutions                            | See §16                                                                                                                     |
+| D-2  | Capacity: one run at a time, `max_open_tasks` 6      | Built: runs wait their turn, oldest first; new tickets past the open limit are refused                                      |
+| D-3  | Only the orchestrator publishes code                 | Built: the engine commits, pushes and opens the pull request. The agent has no git and no network                           |
+| D-4  | Every question is a consultation; approvals separate | Not built. Questions use simpler paths. Approvals decided against: AI employees act on their own                            |
+| D-5  | Task state machine                                   | Not built. Task states are derived for the Tasks page                                                                       |
+| D-6  | Completion criteria                                  | Not built. A run is done when its pull request is opened or updated; merge and close are recorded                           |
+| D-7  | Plan approval for sensitive repositories             | Decided against: no human approval step                                                                                     |
+| D-8  | Session resume policy                                | Not built: threads end with their run                                                                                       |
+| D-9  | Review loop limits                                   | Built differently: `REVIEW_QUIET_MINUTES` 2, `REVIEW_MAX_REVISIONS` 5, any person's comments count                          |
+| D-10 | Retry and timeout policies                           | Built differently: see task-lifecycle §6                                                                                    |
+| D-11 | Correlation threshold 0.75                           | Not built. The classifier's confidence floor is 0.6; the ticket action plan's is 0.7                                        |
+| D-12 | Contact policy                                       | Built as fixed limits for colleague questions: 3 open, 5 per colleague per day, a reminder after 2 hours, 4 hours to answer |
+| D-13 | Versioned JSONB settings                             | The `settings` document shape exists on `organizations`. Not used for policies                                              |
+| D-14 | Phase 0 spikes S3 and S6                             | Not run: no runtime stream or tool API                                                                                      |
+| D-15 | Hand-back threshold 0.6                              | Not built. The agent says `done = false` and asks                                                                           |
 
 ---
 
@@ -571,13 +596,13 @@ supervisor, QA, plan approval) do not apply: those parts were not built.
 
 ### 18.1 Where settings live
 
-| Scope        | Settings                                                                              | Set with                                  |
-| ------------ | ------------------------------------------------------------------------------------- | ----------------------------------------- |
-| Platform     | Environment variables, validated with Zod (`packages/config`, `apps/*/src/config.ts`) | `.env`, `deploy/.env`                     |
-| Organization | `ai_paused_at`, `ai_paused_reason`, `monthly_token_limit`                             | `pnpm beta pause`, `resume`, `limit`      |
-| Organization | Tools (`workforce.integrations`): Jira site, Git host, Figma                          | Dashboard, an employee's Tools tab        |
-| Employee     | Instructions, title, repositories, and per tool `can_act` and `answer_comments`       | Dashboard, the employee's page            |
-| Repository   | Branch, install and check overrides, keys (stored encrypted)                          | Dashboard, an employee's Repositories tab |
+| Scope        | Settings                                                                                                            | Set with                                  |
+| ------------ | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| Platform     | Environment variables, validated with Zod (`packages/config`, `apps/*/src/config.ts`)                               | `.env`, `deploy/.env`                     |
+| Organization | `ai_paused_at`, `ai_paused_reason`, `monthly_token_limit`                                                           | `pnpm beta pause`, `resume`, `limit`      |
+| Organization | Tools (`workforce.integrations`): Jira site, Git host, Figma                                                        | Dashboard, an employee's Tools tab        |
+| Employee     | Instructions, title, open task limit (`max_open_tasks`), repositories, and per tool `can_act` and `answer_comments` | Dashboard, the employee's page            |
+| Repository   | Branch, install and check overrides, keys (stored encrypted)                                                        | Dashboard, an employee's Repositories tab |
 
 Main environment settings for the AI work:
 
@@ -631,6 +656,10 @@ stored in it yet.
 AI employee states (`workforce/src/lifecycle.ts`): `draft` → `external_identity_pending` →
 `identity_connected` → `integrations_pending` → `permissions_configured` →
 `environment_ready` → `active`, with `onboarding_failed`, `suspended` and `terminated`.
+Onboarding stops at `permissions_configured` once the required tools are connected; the
+employee works from there. Suspension is an admin action only. It does not stop work
+already queued or running, and Chat and email still reach the employee; Jira comment intake
+and colleague reminders skip a suspended employee.
 Every change goes through `transition`, which refuses moves the diagram does not allow and
 writes an audit entry.
 
@@ -645,7 +674,9 @@ mTLS from egress, `callId` idempotency) do not apply.
 | -------------------------------------- | ---------------------------------- | ------------------------------------------------- |
 | A message not yet processed, or failed | Sweep every 120 s                  | Its MessageWorkflow is started again              |
 | Reviewers still commenting             | `REVIEW_QUIET_MINUTES`             | A revision is queued                              |
+| A colleague question                   | 2 hours                            | One reminder to the colleague in the same chat    |
 | A colleague question                   | 4 hours                            | The person waiting is told; the question closes   |
+| Ticket work waiting for the slot       | Every minute, at most a day        | It runs when the employee's other work ends       |
 | A quiet conversation                   | `FACT_QUIET_MINUTES`               | Facts are extracted                               |
 | Onboarding with nothing to do          | 7 days                             | The workflow ends; the next link starts a new one |
 | Ticket work waiting for an answer      | None                               | It waits until someone answers                    |
@@ -670,6 +701,8 @@ mTLS from egress, `callId` idempotency) do not apply.
 | Ticket comments, moves, assignment         | `runTicketActions` and `runTicketWork`, with the employee's own Jira account | —                              |
 | Commits, pushes, pull requests, PR replies | `runTicketWork`, with the employee's own code host account                   | Change files in its checkout   |
 | Screenshots and reports on the ticket      | `runTicketWork`                                                              | Name the pages and API changes |
+| Evidence folders in Google Drive           | `runTicketWork`, with the employee's own Google account (`drive.file`)       | —                              |
+| QA report, sending a ticket back           | `runQaWork` and `sendBack`, with the QA engineer's Jira account              | Write tests in `.aiw-qa/`      |
 
 Guardrails, all automatic:
 
@@ -690,7 +723,8 @@ Guardrails, all automatic:
    conversation, in allowed projects, for people in the organization.
 6. **Rate limits.** `TICKET_ACTIONS_PER_HOUR`, `WORK_PER_DAY`, `CODE_SESSIONS_PER_DAY`,
    `REVIEW_MAX_REVISIONS`, colleague question limits, one reply an hour to another AI
-   employee.
+   employee. One run at a time per employee and `max_open_tasks` tickets in progress. At
+   most 3 failed QA rounds on a branch (`MAX_QA_ROUNDS`) before the product managers decide.
 7. **Organization limits.** A pause switch and a monthly token limit (`aiAllowance`,
    `engine/src/allowance.ts`), checked before each message's model calls and each run.
 8. **Audit.** Every change writes `platform.audit_logs`. The Audit page searches them.
@@ -745,7 +779,7 @@ flowchart TB
   end
 
   subgraph EXT[External systems]
-    GW[Google Workspace: Chat, Gmail, Pub/Sub]
+    GW[Google Workspace: Chat, Gmail, Drive, Pub/Sub]
     JI[Jira]
     GH[GitHub or Bitbucket]
     FG[Figma]

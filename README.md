@@ -5,6 +5,19 @@ account. It answers in Google Chat, Gmail and Jira comments, comments on and mov
 tickets, writes the code for a ticket and opens a pull request on GitHub or Bitbucket, and
 addresses review comments. It acts on its own, within automatic guardrails.
 
+Roles that can be hired today (`packages/workforce/src/role-templates.ts`):
+
+- **Frontend engineer**: web UIs, with screenshots of the change as dev evidence.
+- **Backend engineer**: Node.js APIs and services, with a report of tests and API changes.
+- **QA engineer**: asked to test a ticket, it tests the ticket's pull request end to end with
+  Playwright and posts a QA report. Failed work goes back to the developer; an AI developer
+  fixes it and QA retests, for at most 3 rounds before the product managers decide.
+
+The full-stack engineer is shown as coming soon. Each employee works on one piece of ticket
+work at a time; work asked for meanwhile is queued and the asker told. Evidence of each run
+(screenshots, reports, QA results) is kept in the employee's own Google Drive and linked on
+the ticket.
+
 The code packages still use the working name `@aiw/*` (AI Workforce).
 
 Design documents live in [`docs/`](docs/). Start with
@@ -14,19 +27,19 @@ which describes what is built and what is still planned. How the employees write
 
 ## Layout
 
-| Path                 | What it is                                                                                                                                |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web`           | **web** process: REST API on port 4000 (Fastify). Sign-in, dashboard API, Google OAuth callback                                           |
-| `apps/worker`        | **worker** process: Temporal workflows and activities, plus the intake loops (Google Chat and Gmail, Jira comments, pull request reviews) |
-| `apps/egress`        | **egress** process: a placeholder that only reports health on port 4100. The credential proxy it was meant to be is not built             |
-| `apps/dashboard`     | Public website and organization dashboard (Next.js) on port 3000                                                                          |
-| `packages/config`    | Validated environment config (Zod)                                                                                                        |
-| `packages/logger`    | Structured logging (pino) with correlation ids and OpenTelemetry                                                                          |
-| `packages/db`        | Postgres access (Kysely), migrations, row-level security per organization, and the `pnpm beta` operations CLI                             |
-| `packages/platform`  | Audit log, outbox events, encrypted secrets, product events                                                                               |
-| `packages/workforce` | Organizations, people, teams, AI employees, role templates, lifecycle, linked accounts, tools and repositories                            |
-| `packages/engine`    | What AI employees do: message handling, models, memory, channels, tickets, code work, designs, voice, colleague questions, AI limits      |
-| `deploy/`            | Production setup on one server with Docker Compose. Runbook: [deploy/README.md](deploy/README.md)                                         |
+| Path                 | What it is                                                                                                                                               |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web`           | **web** process: REST API on port 4000 (Fastify). Sign-in, dashboard API, Google OAuth callback                                                          |
+| `apps/worker`        | **worker** process: Temporal workflows and activities, plus the intake loops (Google Chat and Gmail, Jira comments, pull request reviews)                |
+| `apps/egress`        | **egress** process: a placeholder that only reports health on port 4100. The credential proxy it was meant to be is not built                            |
+| `apps/dashboard`     | Public website and organization dashboard (Next.js) on port 3000. With `NEXT_PUBLIC_LANDING_ONLY=true`, the website and waitlist only                    |
+| `packages/config`    | Validated environment config (Zod)                                                                                                                       |
+| `packages/logger`    | Structured logging (pino) with correlation ids and OpenTelemetry                                                                                         |
+| `packages/db`        | Postgres access (Kysely), migrations, row-level security per organization, and the `pnpm beta` operations CLI                                            |
+| `packages/platform`  | Audit log, outbox events, encrypted secrets, product events                                                                                              |
+| `packages/workforce` | Organizations, people, teams, AI employees, role templates, lifecycle, linked accounts, tools and repositories                                           |
+| `packages/engine`    | What AI employees do: message handling, models, memory, channels, tickets, code work, QA, Drive evidence, designs, voice, colleague questions, AI limits |
+| `deploy/`            | Production setup on one server with Docker Compose, and the website alone on Vercel. Runbook: [deploy/README.md](deploy/README.md)                       |
 
 ## Run it locally
 
@@ -56,7 +69,8 @@ Then open:
 
 Locally you sign in by email (`AUTH_DEV_LOGIN=true`). Models need `OPENAI_API_KEY`;
 memory embeddings need `VOYAGE_API_KEY`. Ticket work needs Docker running on your machine
-(`WORK_SANDBOX=docker`). Google Chat and Gmail need the Google settings in `.env.example`.
+(`WORK_SANDBOX=docker`). Google Chat, Gmail and evidence in Google Drive need the Google
+settings in `.env.example`.
 Without them, the worker logs what is off and the rest still runs.
 
 Check the worker end to end with `pnpm --filter @aiw/worker ping`.
@@ -93,6 +107,10 @@ server, run it through the `tools` service (see [deploy/README.md](deploy/README
 | `pnpm beta events [days]`                        | Product funnel: events and organizations                  |
 
 Sign-up is invite-only during the beta (`BETA_INVITE_ONLY`, on by default outside local).
+
+Before the server is up, the website and its waitlist can run on Vercel by themselves
+(`NEXT_PUBLIC_LANDING_ONLY=true`; waitlist requests go to `apps/dashboard/app/api/waitlist`
+and the Postgres in `DATABASE_URL`). See [deploy/README.md §10](deploy/README.md).
 
 ## Logging conventions
 
