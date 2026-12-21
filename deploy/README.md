@@ -22,6 +22,11 @@ Cloudflare (DNS, TLS, tunnel)
   In the same Google Cloud project, enable the Google Drive API and add the
   `https://www.googleapis.com/auth/drive.file` scope to the OAuth consent screen: employees
   keep their work evidence (screenshots, reports, QA tests) in their own Drive.
+- For Google Chat and Gmail: a Pub/Sub topic (publishers `chat-api-push@system.gserviceaccount.com`
+  and `gmail-api-push@system.gserviceaccount.com`), a pull subscription on it, and a service
+  account (`ontenure-events`) with **Pub/Sub Subscriber on that subscription only** and a
+  JSON key. The worker reads every company's events with it, so customers need no access
+  to our Cloud project.
 - Optional: a Cloudflare R2 bucket for backups, and an incoming webhook (Google Chat, Slack
   or Discord) for alerts.
 
@@ -62,6 +67,23 @@ getent group docker | cut -d: -f3   # DOCKER_GID
 
 Keep a copy of `TOKEN_ENCRYPTION_KEY` in a password manager: database backups are no use
 for linked accounts without it.
+
+The event queue's service account key goes next to the settings, not in them. From your
+own computer:
+
+```bash
+scp ~/Downloads/ontenure-events-*.json root@SERVER:/srv/ontenure/secrets/google-events.json
+```
+
+Then on the server, so only the worker's user can read it:
+
+```bash
+chown 1000:1000 /srv/ontenure/secrets/google-events.json && chmod 600 /srv/ontenure/secrets/google-events.json
+```
+
+Delete the downloaded copy afterwards, or keep it only in a password manager. The worker
+logs `google events are read as the service account` when it starts; if the file is
+missing or wrong it logs an error instead and Chat and Gmail stay off.
 
 ## 4. Start
 

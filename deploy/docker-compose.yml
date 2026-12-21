@@ -115,6 +115,9 @@ services:
       # containers it starts (through the host's Docker) can mount them.
       TMPDIR: /srv/ontenure/work
       WORK_NETWORK: aiw-work
+      # The service account that reads the Chat and Gmail event queue for every company
+      # (README §3). Without the file, Chat and Gmail intake is off and the worker says so.
+      GOOGLE_EVENTS_KEY_FILE: /run/secrets/ontenure/google-events.json
     group_add:
       - ${DOCKER_GID:?set DOCKER_GID in deploy/.env (getent group docker)}
     # The coding agent (Codex) runs each step in its own sandbox (bubblewrap: read-only or
@@ -128,6 +131,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /srv/ontenure/work:/srv/ontenure/work
+      - /srv/ontenure/secrets:/run/secrets/ontenure:ro
 
   dashboard:
     build:

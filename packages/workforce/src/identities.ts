@@ -19,7 +19,8 @@ export const IDENTITY_SCOPES = ['openid', 'email', 'profile'] as const;
 
 /**
  * Asked for as well when Google Chat is set up (Phase 2): read and post Chat messages, see
- * space names, look up people in the company directory, and read the Chat event queue.
+ * space names, and look up people in the company directory. The event queue (Pub/Sub) is
+ * read by Ontenure's own service account, so the employee grants no Pub/Sub access.
  */
 export const CHAT_SCOPES = [
   'https://www.googleapis.com/auth/chat.messages.readonly',
@@ -28,7 +29,6 @@ export const CHAT_SCOPES = [
   // Start a direct chat with a colleague it needs to ask something.
   'https://www.googleapis.com/auth/chat.spaces.create',
   'https://www.googleapis.com/auth/directory.readonly',
-  'https://www.googleapis.com/auth/pubsub',
 ] as const;
 
 /** Requested with Chat: read the employee's inbox and send email as it. */

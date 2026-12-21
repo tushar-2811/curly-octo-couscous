@@ -68,12 +68,12 @@ type Auth = { orgId: string; employeeId: string };
 const CHAT = 'https://chat.googleapis.com/v1';
 const PEOPLE = 'https://people.googleapis.com/v1';
 const EVENTS = 'https://workspaceevents.googleapis.com/v1';
-const PUBSUB = 'https://pubsub.googleapis.com/v1';
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 /**
  * Google Workspace calls made as an AI employee (user authentication): Chat, People,
- * Workspace Events, Gmail and Pub/Sub. A 401 drops the cached token and tries once more.
+ * Workspace Events and Gmail. A 401 drops the cached token and tries once more. The event
+ * queue (Pub/Sub) is read as Ontenure's service account instead: see pubsub.ts.
  */
 export class GoogleWorkspace {
   private readonly spaces = new Map<string, { space: ChatSpace; at: number }>();
@@ -288,26 +288,6 @@ export class GoogleWorkspace {
 
   getSubscription(auth: Auth, name: string): Promise<WorkspaceSubscription> {
     return this.call(auth, 'Workspace Events', 'GET', `${EVENTS}/${name}`);
-  }
-
-  // ── Pub/Sub ───────────────────────────────────────────────────────────────────────
-
-  /** Wait for up to `max` events on the subscription (Pub/Sub holds the call open briefly). */
-  async pull(auth: Auth, subscription: string, max: number): Promise<PulledMessage[]> {
-    const out = await this.call<{ receivedMessages?: PulledMessage[] }>(
-      auth,
-      'Pub/Sub',
-      'POST',
-      `${PUBSUB}/${subscription}:pull`,
-      { maxMessages: max },
-      40_000,
-    );
-    return out.receivedMessages ?? [];
-  }
-
-  async ack(auth: Auth, subscription: string, ackIds: string[]): Promise<void> {
-    if (ackIds.length === 0) return;
-    await this.call(auth, 'Pub/Sub', 'POST', `${PUBSUB}/${subscription}:acknowledge`, { ackIds });
   }
 
   // ── Gmail ─────────────────────────────────────────────────────────────────────────

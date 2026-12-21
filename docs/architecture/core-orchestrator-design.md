@@ -174,8 +174,11 @@ sequenceDiagram
   MW->>TW: start child ticket-work-{sessionId} (abandoned on close)
 ```
 
-- **Intake.** Chat and Gmail events arrive on one Pub/Sub subscription that the worker
-  pulls. Nothing needs a public webhook URL. Jira comments are polled. The dashboard's
+- **Intake.** Chat and Gmail events from every company arrive on one Pub/Sub subscription.
+  The worker pulls it as Ontenure's own service account (`ontenure-events`, Subscriber on
+  that subscription only), never with an employee's sign-in, and each event is matched to
+  its company and employee by its Chat subscription or mailbox. Nothing needs a public
+  webhook URL. Jira comments are polled. The dashboard's
   inbox test message uses the `simulated` channel.
 - **Acknowledgement.** There is no 10-second target. When the reply needs tickets or code,
   a short "Looking into it…" goes out first in Chat.
