@@ -14,6 +14,7 @@ import {
   listIdentities,
   recordLinkFailure,
   saveLinkedIdentity,
+  saveReconnectedIdentity,
   type LinkErrorCode,
   type VerifiedGoogleIdentity,
 } from '@aiw/workforce';
@@ -152,8 +153,8 @@ export function registerIdentityRoutes(app: FastifyInstance, deps: AuthDeps): vo
       hostedDomain: started.domain,
     });
     request.log.info(
-      { employee_id: id, expected_email: started.expectedEmail },
-      'google link started',
+      { employee_id: id, expected_email: started.expectedEmail, reconnect: started.reconnect },
+      started.reconnect ? 'google reconnect started' : 'google link started',
     );
     return {
       authorization_url: authorizationUrl,
@@ -254,16 +255,27 @@ export function registerIdentityRoutes(app: FastifyInstance, deps: AuthDeps): vo
       return fail(reason === 'invalid_grant' ? 'link_expired' : 'google_error', { reason });
     }
 
-    // 3. Our checks, then store the token and link, all in one transaction.
+    // 3. Our checks, then store the token and link (or reconnect), all in one transaction.
     let linked;
+    let mode: 'link' | 'reconnect';
     try {
-      linked = await withTenant(db, ctx.orgId, async (trx) => {
-        await checkLinkedIdentity(trx, ctx, linkRequest, identity);
+      ({ linked, mode } = await withTenant(db, ctx.orgId, async (trx) => {
+        const kind = await checkLinkedIdentity(trx, ctx, linkRequest, identity);
         const ref = refreshToken
           ? await storeSecret(trx, google.secrets, ctx.orgId, 'google_refresh_token', refreshToken)
           : null;
-        return saveLinkedIdentity(trx, ctx, linkRequest, identity, ref);
-      });
+        if (kind === 'link') {
+          return {
+            linked: await saveLinkedIdentity(trx, ctx, linkRequest, identity, ref),
+            mode: kind,
+          };
+        }
+        const r = await saveReconnectedIdentity(trx, ctx, linkRequest, identity, ref);
+        // The replaced token's secret goes; the token itself is not revoked (that would end
+        // the new grant too).
+        if (r.previousRef) await deleteSecret(trx, r.previousRef);
+        return { linked: r.identity, mode: kind };
+      }));
     } catch (err) {
       await revokeQuietly(deps, request.log, refreshToken, { employee_id: memberId });
       if (err instanceof IdentityLinkError) {
@@ -281,8 +293,9 @@ export function registerIdentityRoutes(app: FastifyInstance, deps: AuthDeps): vo
         email: linked.email_address,
         has_refresh_token: refreshToken !== null,
       },
-      'google account linked',
+      mode === 'link' ? 'google account linked' : 'google account reconnected',
     );
+    if (mode === 'reconnect') return back('link=reconnected');
     await signalLinked(deps, request.log, ctx.orgId, memberId);
     return back('link=connected');
   });

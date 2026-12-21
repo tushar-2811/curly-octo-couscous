@@ -135,19 +135,19 @@ sequenceDiagram
 
 ### 3.2 Phase details
 
-| Phase                 | What happens                                                                                                                                                                                                                                          | Where                                                 |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| **Acknowledge**       | When the reply needs slow lookups (tickets, code), a short "Looking into it…" goes out first, then the reply                                                                                                                                          | `engine/src/process.ts`, `decide.ts`                  |
-| **Ticket actions**    | A model call plans up to 4 actions on up to 3 named tickets: `comment`, `transition`, `assign_to_me`, `work`. Below confidence 0.7 it asks instead. Each action is stored once per message and step in `conversations.ticket_actions`                 | `engine/src/tickets/actions.ts`                       |
-| **Queue**             | `queueTicketWork` refuses with a reason when Docker is down, no code host account is linked, the repository is unknown or its setup check has not passed, the employee is at `WORK_PER_DAY`, or the ticket's pull request is already being updated    | `engine/src/code/work.ts`                             |
-| **Checkout**          | A fresh checkout of the repository in a temporary folder, made with the employee's own GitHub or Bitbucket account. The credential is removed before the agent starts. A new branch from the organization's branch, or the open pull request's branch | `code/sandbox.ts`, `code/git.ts`                      |
-| **Baseline**          | Dependencies install in a container (the only step with network, on `WORK_NETWORK`). The checks run once before any change. A check that already fails is reported, not required. Test databases (Postgres, Redis…) start next to the checks          | `code/container.ts`, `code/services.ts`               |
-| **Change**            | The Codex agent changes files in the checkout (its sandbox: workspace write, no network, `.git` read-only). It may read Figma through an MCP tool when the employee has Figma connected                                                               | `code/agent.ts`, `design/mcp-server.ts`               |
-| **Checks and rounds** | The checks run in containers with no network and no secrets. Failures go back to the agent, up to `WORK_MAX_ROUNDS` (default 3). The migration guard sends back migrations that could lose data                                                       | `code/work.ts`, `code/migrations.ts`                  |
-| **Review rules**      | Before commit: no secrets, CI settings, environment files or links; at most 40 files and 2,000 changed lines                                                                                                                                          | `code/git.ts` (`reviewChanges`)                       |
-| **Publish**           | The engine commits as the employee and pushes its own branch. It opens a pull request into the branch it started from. It never merges                                                                                                                | `code/work.ts`, `code/github.ts`, `code/bitbucket.ts` |
-| **Dev evidence**      | Frontend: the app runs in a container and a Playwright container takes screenshots of the pages the agent named. Backend: a report of checks, tests and API changes. Posted on the Jira ticket. A failure here never fails the work                   | `code/evidence.ts`, `code/kits.ts`                    |
-| **Tell**              | The ticket moves to a "Code Review" (or "Review") status if the workflow offers one. A comment @mentions the requester and the people on the ticket. The conversation that asked gets an update with the link                                         | `code/work.ts` (`moveToReview`, `tell`)               |
+| Phase                 | What happens                                                                                                                                                                                                                                                                              | Where                                                 |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Acknowledge**       | When the reply needs slow lookups (tickets, code), a short "Looking into it…" goes out first, then the reply                                                                                                                                                                              | `engine/src/process.ts`, `decide.ts`                  |
+| **Ticket actions**    | A model call plans up to 4 actions on up to 3 named tickets: `comment`, `transition`, `assign_to_me`, `work`. Below confidence 0.7 it asks instead. Each action is stored once per message and step in `conversations.ticket_actions`                                                     | `engine/src/tickets/actions.ts`                       |
+| **Queue**             | `queueTicketWork` refuses with a reason when Docker is down, no code host account is linked, the repository is unknown or its setup check has not passed, the employee is at `WORK_PER_DAY`, or the ticket's pull request is already being updated                                        | `engine/src/code/work.ts`                             |
+| **Checkout**          | A fresh checkout of the repository in a temporary folder, made with the employee's own GitHub or Bitbucket account. The credential is removed before the agent starts. A new branch from the organization's branch, or the open pull request's branch                                     | `code/sandbox.ts`, `code/git.ts`                      |
+| **Baseline**          | Dependencies install in a container (the only step with network, on `WORK_NETWORK`). The checks run once before any change. A check that already fails is reported, not required. Test databases (Postgres, Redis…) start next to the checks                                              | `code/container.ts`, `code/services.ts`               |
+| **Change**            | The Codex agent changes files in the checkout (its sandbox: workspace write, no network, `.git` read-only). It may read Figma through an MCP tool when the employee has Figma connected                                                                                                   | `code/agent.ts`, `design/mcp-server.ts`               |
+| **Checks and rounds** | The checks run in containers with no network and no secrets. Failures go back to the agent, up to `WORK_MAX_ROUNDS` (default 3). The migration guard sends back migrations that could lose data                                                                                           | `code/work.ts`, `code/migrations.ts`                  |
+| **Review rules**      | Before commit: no secrets, CI settings, environment files or links; at most 40 files and 2,000 changed lines                                                                                                                                                                              | `code/git.ts` (`reviewChanges`)                       |
+| **Publish**           | The engine commits as the employee and pushes its own branch. It opens a pull request into the branch it started from. It never merges                                                                                                                                                    | `code/work.ts`, `code/github.ts`, `code/bitbucket.ts` |
+| **Dev evidence**      | Frontend: the app runs in a container and a Playwright container takes screenshots of the pages the agent named. Backend: a report of checks, tests and API changes. Kept in the employee's Google Drive and linked on the Jira ticket (section 8.3). A failure here never fails the work | `code/evidence.ts`, `code/kits.ts`, `code/notify.ts`  |
+| **Tell**              | The ticket moves to a "Code Review" (or "Review") status if the workflow offers one. A comment @mentions the requester and the people on the ticket. The conversation that asked gets an update with the link                                                                             | `code/work.ts` (`moveToReview`, `tell`)               |
 
 Planned, not built yet: a readiness check, a separate read-only plan run, context bundles,
 and a completion step that writes learnings and an outcome record. Plan approval was
@@ -238,12 +238,18 @@ There is no admission control. The limits are:
 - On the server, each run's containers get `WORK_CPUS` (2) and `WORK_MEMORY_MB` (4096). The
   deploy guide sizes the server for about two runs at a time.
 
-- `ai_profiles.max_concurrency` (2): runs going at once per employee. The TicketWorkWorkflow
-  takes a slot first (`claimWorkSlot`) and otherwise waits a minute and asks again.
+- **One thing at a time.** An AI employee runs one piece of ticket work at a time, like a
+  person. The TicketWorkWorkflow takes the employee's slot first (`claimWorkSlot`, under a
+  lock on the employee) and otherwise waits a minute and asks again. Queued work runs oldest
+  first; work queued more than a day ago, or running with no progress for 90 minutes, no
+  longer holds its place. `ai_profiles.max_concurrency` is no longer used.
+- **Asked while busy.** The request is queued, not refused. The reply names what the
+  employee is working on now and says it will pick the new request up when that's done
+  (`queueTicketWork` returns `behind`). Code questions are still answered right away.
 - `ai_profiles.max_open_tasks` (6): tickets in progress per employee. A new ticket past it
   is refused, and the reason is given to the person who asked.
 
-A priority order and a queue position message are planned, not built yet.
+A priority order is planned, not built yet.
 
 ### 5.3 Interactions between an employee's tasks
 
@@ -350,7 +356,9 @@ revision run. Comments are not classified one by one.
 - If the pull request was merged or closed meanwhile, nothing is pushed.
 - A question waits like any other run. An answer in a review comment carries it on.
 - Requests for more changes in a conversation ("Nova, also fix the spacing") also become
-  revisions of the open pull request.
+  revisions of the open pull request. If an update to it is already running, the request
+  waits for it to push and then builds on it; it is never refused.
+- Comments from bots (deploy previews, CI, coverage) are read but never start a revision.
 
 ### 7.5 Completion
 
@@ -360,9 +368,75 @@ watching it. Configurable completion criteria are planned, not built yet.
 
 ---
 
-## 8. QA hand-off
+## 8. QA engineer
 
-Planned, not built yet. The QA engineer role template exists but is not available to hire.
+### 8.1 What it does
+
+The QA engineer (`qa_engineer`, kit `work: 'qa'`) is hired like any engineer. Asked "can
+you test PF-12?" (Chat, email or a Jira comment), it tests the ticket end to end and posts
+a QA report. It never changes the app's code, never takes or moves the ticket.
+`runTicketWork` hands its sessions to `runQaWork` (`code/qa.ts`).
+
+### 8.2 A QA run
+
+1. **What to test**: the ticket's open pull request (one an employee opened, else one on
+   GitHub or Bitbucket whose title or branch names the key), else the base branch.
+2. Check out that branch, install, start test databases, run the project's checks.
+3. Serve the app with its preview command, without network. A Playwright container on the
+   app's network waits for it and signs the test user in once, when the repository has one.
+4. The coding agent writes Playwright tests from the ticket, in `.aiw-qa/` only. Anything
+   it changes outside that folder is put back, so the app is tested as the developer left it.
+5. The tests run with two retries. A test that passes on a retry is "flaky", not failed.
+6. Failures go back to the agent: it fixes its own wrong tests, or keeps a real bug with a
+   severity. Up to `WORK_MAX_ROUNDS`; it stops early when the tests did not change.
+7. The report: verdict (`passed`, `failed` or `blocked`), what was tested, each test with its
+   steps, each bug with steps, expected, actual and test output. Stored in
+   `code_sessions.qa_report`, posted on the ticket, the people on it @mentioned, and the
+   conversation told. The dashboard's Work tab shows it.
+8. **Blocked** (the app would not start, install failed, no preview command): the report
+   says so and that nothing goes back to the developer.
+9. **Failed**: it goes back to the developer (§8.4).
+
+Not built yet: picking tickets up from a QA status, committing the tests, and testing a
+staging URL.
+
+### 8.4 Sending failed work back
+
+`code/qa-send-back.ts`. After a failed run:
+
+1. **The developer**: the AI employee whose open pull request was tested, else the ticket's
+   assignee. When the employee may change tickets, the ticket is assigned back to them and
+   moved to a working status (Reopened, In Progress, In Development or To Do; never Done, QA
+   or Review). The developer is @mentioned first in the result comment.
+2. **An AI developer fixes it.** A fix run is queued on its pull request (`code_sessions.qa_for`
+   = the QA run), with each problem's steps, expected and actual result, and test output as
+   the work. One fix run at a time per pull request. It runs like a review revision: same
+   branch, checks, a reply on the pull request.
+3. **Retest.** When the fix is pushed, a new QA run is queued for the same QA engineer
+   (`continues` = the failed run). It checks the problems it found first, then the rest of
+   the ticket. A person developer asks QA again when it's fixed.
+4. **At most 3 rounds** (`MAX_QA_ROUNDS`) of failed QA on the same branch. On the third, it
+   stops sending the ticket back, @mentions the product managers (by title in the org chart)
+   and the reporter, and says it needs a decision.
+
+Each step is logged and audited (`qa.sent_back`, `qa.escalated`). A tracker that refuses an
+assignment or move is logged and does not fail the run.
+
+### 8.3 Evidence in Google Drive
+
+Every run keeps its evidence in the employee's own Google Drive, in
+`Ontenure evidence/<ticket>/<date time> <kind>/`: screenshots, the comment text, the backend
+report, and for QA the failure screenshots, Playwright's results, the report and the tests.
+The folder is shared read-only with the company's domain (not listed in search) and its link
+goes on the ticket above the signature and in `code_sessions.evidence_url`.
+
+- The scope is `drive.file`: the app sees only files it made, never the rest of the Drive.
+- Shared folder: the ticket gets the text and the link, no attachments.
+- No Drive access, Google failing, or sharing turned off in the Workspace: the pictures are
+  attached on the ticket as before. Drive never stops the work.
+- Employees linked before Drive was asked for show a warning on their Google account card;
+  **Reconnect** signs in to the same account again and adds the permission without changing
+  the employee's state (`saveReconnectedIdentity`).
 
 ---
 
@@ -397,5 +471,11 @@ record.
   containers. A VM sandbox with the Claude Agent SDK was not built. Claude Code can be a
   second adapter behind the same `CodeAgent` interface.
 - Polling instead of webhooks for pull requests and Jira, so no public URL is needed.
-- Still planned: capacity enforcement, cancel and retry commands, QA hand-off, task
-  dependencies.
+- Evidence lives in the employee's own Drive, not in storage we run: the customer keeps
+  their data, under their own Workspace rules.
+- One piece of work at a time per employee, like a person. Running several at once made it
+  hard to follow what an employee was doing and raced on shared branches. Work asked for
+  meanwhile is queued and the asker told, never refused.
+- QA hand-back is automatic, without a person in between, and capped at 3 rounds: after that
+  a product manager decides, so an AI developer and an AI QA engineer can't loop forever.
+- Still planned: cancel and retry commands, a priority order, task dependencies.

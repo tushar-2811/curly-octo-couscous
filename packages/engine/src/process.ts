@@ -27,6 +27,7 @@ import type { Embedder } from './embeddings';
 import { loadConversation } from './context';
 import { channelFor, handlesForIdentity } from './channels/registry';
 import { orgChartEvidence } from './org-chart';
+import { roleKit } from './code/kits';
 import { runTicketActions, type WorkQueue } from './tickets/actions';
 import { ticketEvidence } from './tickets/evidence';
 import type { TicketDirectory } from './tickets/directory';
@@ -673,6 +674,7 @@ export async function processMessage(
           {
             orgId,
             employee: { id: employee.id, name: employee.display_name },
+            work: roleKit(employee.role_key).work,
             message: saved.updated,
             thread: thread.map((t) => ({ sender: t.sender, text: t.text })),
             tickets: tickets.tickets,

@@ -36,7 +36,6 @@ export function HireForm({
     manager_id: '',
     email: '',
     instructions: '',
-    max_concurrency: '2',
   });
   const template = templates.find((t) => t.key === values.role_key);
 
@@ -60,7 +59,6 @@ export function HireForm({
           manager_id: values.manager_id || null,
           email: values.email.trim(),
           instructions: values.instructions,
-          max_concurrency: Number(values.max_concurrency),
         },
       });
       router.push(`/employees/${employee.id}`);
@@ -218,20 +216,10 @@ export function HireForm({
               : 'Added to the role’s own instructions. Optional.'
           }
         />
-        <Field
-          id="max_concurrency"
-          type="number"
-          inputMode="numeric"
-          min={1}
-          max={10}
-          label="Tasks it can work on at once"
-          value={values.max_concurrency}
-          onChange={set('max_concurrency')}
-          disabled={pending}
-          error={fe.max_concurrency}
-          hint="1 to 10. Each running task uses its own environment."
-          className="max-w-48"
-        />
+        <p className="text-sm text-gray-600">
+          It works on one task at a time, like a person. Tasks asked for meanwhile wait their turn,
+          and it says so when asked.
+        </p>
       </fieldset>
 
       <div className="flex gap-2 border-t border-gray-300 pt-6">

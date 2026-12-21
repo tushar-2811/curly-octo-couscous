@@ -69,7 +69,7 @@ export function Profile({
             />
             <Row
               label="Capacity"
-              value={`${employee.max_concurrency} at once · up to ${employee.max_open_tasks} open tasks`}
+              value={`One task at a time · up to ${employee.max_open_tasks} open tasks`}
             />
             {template && (
               <Row
@@ -122,7 +122,6 @@ function EditForm({
     org_unit_id: employee.org_unit?.id ?? '',
     manager_id: employee.manager?.id ?? '',
     instructions: employee.instructions,
-    max_concurrency: String(employee.max_concurrency),
     max_open_tasks: String(employee.max_open_tasks),
   });
   const set = (key: keyof typeof values) => (e: { target: { value: string } }) => {
@@ -143,7 +142,6 @@ function EditForm({
           org_unit_id: values.org_unit_id || null,
           manager_id: values.manager_id || null,
           instructions: values.instructions,
-          max_concurrency: Number(values.max_concurrency),
           max_open_tasks: Number(values.max_open_tasks),
         },
       });
@@ -202,19 +200,6 @@ function EditForm({
           onChange={set('manager_id')}
           disabled={pending}
           error={fe.manager_id}
-        />
-        <Field
-          id="max_concurrency"
-          type="number"
-          inputMode="numeric"
-          min={1}
-          max={10}
-          label="Tasks at once"
-          value={values.max_concurrency}
-          onChange={set('max_concurrency')}
-          disabled={pending}
-          error={fe.max_concurrency}
-          hint="1 to 10"
         />
         <Field
           id="max_open_tasks"

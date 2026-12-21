@@ -19,13 +19,72 @@ const STATUS: Record<
   failed: { label: 'Not finished', variant: 'danger' },
 };
 
+/** A QA run's badge: its verdict, not the session's status. */
+function qaStatus(qa: NonNullable<TicketWork['qa']>): (typeof STATUS)[TicketWork['status']] {
+  return qa.verdict === 'passed'
+    ? { label: 'QA passed', variant: 'solid' }
+    : qa.verdict === 'failed'
+      ? { label: 'QA found problems', variant: 'danger' }
+      : { label: 'Couldn’t test', variant: 'danger' };
+}
+
+/** What a QA run tested and found. Problems are in red; the rest stays grey. */
+function QaResult({ qa }: { qa: NonNullable<TicketWork['qa']> }) {
+  const total = qa.passed + qa.failed + qa.flaky;
+  return (
+    <div className="space-y-1">
+      <p className="text-gray-600">
+        Tested{' '}
+        {qa.tested_url ? (
+          <a
+            href={qa.tested_url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 underline underline-offset-2 [overflow-wrap:anywhere]"
+          >
+            {qa.tested_url}
+            <ExternalLink className="size-3" aria-hidden />
+          </a>
+        ) : (
+          `the ${qa.tested_branch} branch (no open pull request)`
+        )}
+        {qa.verdict !== 'blocked' &&
+          ` · ${qa.failed === 0 ? `all ${total} tests passed` : `${qa.failed} of ${total} tests failed`}${qa.flaky > 0 ? ` · ${qa.flaky} passed on a retry` : ''}`}
+      </p>
+      {qa.verdict === 'blocked' && qa.blocked && (
+        <p role="alert" className="text-red-600">
+          Couldn’t test: {qa.blocked}
+        </p>
+      )}
+      {qa.bugs.length > 0 && (
+        <ul role="alert" className="list-disc pl-5 text-red-600">
+          {qa.bugs.map((b) => (
+            <li key={b.title}>
+              {b.title} ({b.severity})
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 const minutes = (ms: number | null) => (ms ? `${Math.max(1, Math.round(ms / 60_000))} min` : null);
 
 /**
  * Ticket work: tickets the employee was asked to do, each ending in a pull request or in
  * what stopped it. Read-only: the work runs on its own, within its guardrails.
  */
-export async function TicketWorkCard({ employeeId, name }: { employeeId: string; name: string }) {
+export async function TicketWorkCard({
+  employeeId,
+  name,
+  qa = false,
+}: {
+  employeeId: string;
+  name: string;
+  /** A QA engineer: it tests tickets instead of writing their code. */
+  qa?: boolean;
+}) {
   let work: TicketWork[];
   try {
     ({ work } = await apiFetch<{ work: TicketWork[] }>(`/v1/employees/${employeeId}/work`));
@@ -52,16 +111,16 @@ export async function TicketWorkCard({ employeeId, name }: { employeeId: string;
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p className="text-gray-600">
-          Ask {name} to do a ticket (“can you do PF-123?”) in Chat, email or a Jira comment. It
-          writes the code on its own branch, runs the checks in a container and opens a pull request
-          for review. It never merges.
+          {qa
+            ? `Ask ${name} to test a ticket (“can you test PF-123?”) in Chat, email or a Jira comment. It tests the ticket’s pull request end to end in a browser and posts a QA report on the ticket. It never changes the app’s code.`
+            : `Ask ${name} to do a ticket (“can you do PF-123?”) in Chat, email or a Jira comment. It writes the code on its own branch, runs the checks in a container and opens a pull request for review. It never merges.`}
         </p>
         {work.length === 0 ? (
           <p className="text-gray-600">No ticket work yet.</p>
         ) : (
           <ul className="divide-y divide-gray-300 rounded-md border border-gray-300">
             {work.map((w) => {
-              const s = STATUS[w.status];
+              const s = w.qa ? qaStatus(w.qa) : STATUS[w.status];
               const failedChecks = w.checks.filter((c) => !c.ok);
               return (
                 <li key={w.id} className="space-y-1 px-4 py-3">
@@ -82,6 +141,18 @@ export async function TicketWorkCard({ employeeId, name }: { employeeId: string;
                       <ExternalLink className="size-3" aria-hidden />
                     </a>
                   )}
+                  {w.qa && <QaResult qa={w.qa} />}
+                  {w.evidence_url && (
+                    <a
+                      href={w.evidence_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-gray-600 underline underline-offset-2 hover:text-black"
+                    >
+                      Evidence in Google Drive
+                      <ExternalLink className="size-3" aria-hidden />
+                    </a>
+                  )}
                   {w.status === 'waiting' && w.question && (
                     <p role="alert" className="text-red-600">
                       Asked: {w.question} Reply in the conversation or on the ticket and it carries
@@ -95,7 +166,7 @@ export async function TicketWorkCard({ employeeId, name }: { employeeId: string;
                   ) : (
                     w.continues && <p className="text-gray-600">Carrying on after an answer.</p>
                   )}
-                  {w.status === 'failed' && w.error && (
+                  {w.status === 'failed' && w.error && w.qa?.verdict !== 'blocked' && (
                     <p role="alert" className="text-red-600">
                       Error: {w.error}
                     </p>

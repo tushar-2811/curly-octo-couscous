@@ -273,6 +273,34 @@ describe.skipIf(!url)('code questions', () => {
     });
     expect(sandbox.cleaned).toBe(1);
 
+    // Work on the ticket has its own branch (its pull request's): that is read first.
+    const later = await message('is the badge on the left now?');
+    await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .insertInto('conversations.code_sessions')
+        .values({
+          org_id: ctx.orgId,
+          employee_id: nova.id,
+          message_id: later.id,
+          kind: 'change',
+          host: 'bitbucket',
+          repo: 'web',
+          agent: 'fake',
+          status: 'done',
+          issue_key: 'PF-7643',
+          work_branch: 'feature/PF-7643-nova-2',
+          request: 'do PF-7643',
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+        .execute(),
+    );
+    await answerCodeQuestion(deps(), { ...input, message: later, question: later.body });
+    expect(sandbox.requests.at(-1)!.branches!.slice(0, 2)).toEqual([
+      'feature/PF-7643-nova-2',
+      'feature/PF-7643',
+    ]);
+
     const session = await withTenant(db, ctx.orgId, (trx) =>
       trx
         .selectFrom('conversations.code_sessions')

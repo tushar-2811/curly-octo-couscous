@@ -19,6 +19,9 @@ Cloudflare (DNS, TLS, tunnel)
 - `ontenure.com` on Cloudflare (nameservers moved to Cloudflare).
 - A Google OAuth client (Web application) with this redirect URI:
   `https://ontenure.com/api/v1/oauth/google/callback`.
+  In the same Google Cloud project, enable the Google Drive API and add the
+  `https://www.googleapis.com/auth/drive.file` scope to the OAuth consent screen: employees
+  keep their work evidence (screenshots, reports, QA tests) in their own Drive.
 - Optional: a Cloudflare R2 bucket for backups, and an incoming webhook (Google Chat, Slack
   or Discord) for alerts.
 
@@ -171,3 +174,33 @@ list is in [docs/analytics.md](../docs/analytics.md).
 
 Check it: open the site, allow analytics in the banner, and watch GA → Reports → Realtime. The
 worker logs `product events forwarded to Google Analytics` every minute while events flow.
+
+## 10. Website only, on Vercel (before the server is up)
+
+The landing page, Terms, Privacy and the waitlist can run on Vercel by themselves. With
+`NEXT_PUBLIC_LANDING_ONLY=true` the dashboard hides Sign in, sends every app page back to `/`,
+drops the `/api/v1` proxy, and saves waitlist requests itself (`app/api/waitlist`) to the
+Postgres in `DATABASE_URL`. It creates `platform.beta_waitlist` on first use, with the same
+columns as migration 0031, so the rows can be copied into the main database later.
+
+1. Vercel → Add New → Project → import the repository. **Root Directory**: `apps/dashboard`.
+   Leave the build and install commands as they are.
+2. Environment variables (Production and Preview):
+
+   | Name                            | Value          |
+   | ------------------------------- | -------------- |
+   | `NEXT_PUBLIC_LANDING_ONLY`      | `true`         |
+   | `NEXT_PUBLIC_GA_MEASUREMENT_ID` | `G-PSKDHSZ3TM` |
+   | `APP_ENV`                       | `production`   |
+   | `ENABLE_EXPERIMENTAL_COREPACK`  | `1`            |
+   | `HUSKY`                         | `0`            |
+
+3. Project → Storage → Create Database → **Neon**, region closest to your visitors, connected
+   to Production and Preview. This adds `DATABASE_URL` for you; don't copy it anywhere else.
+4. Settings → Build and Deployment → Node.js Version **22.x**, then redeploy.
+5. Check it: send the form on the live site, then Storage → your database → Open in Neon →
+   Tables → `beta_waitlist`. Each request is one JSON log line (`beta access requested`) in
+   Vercel → Logs; failures are `waitlist_save_failed` / `waitlist_not_configured` errors.
+
+The per-IP limit (5 a minute) is kept in memory, so on Vercel it holds per running instance
+only; the hidden form field and the unique email keep bots and repeats out of the list.

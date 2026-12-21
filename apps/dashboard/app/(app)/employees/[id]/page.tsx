@@ -32,8 +32,8 @@ export default async function EmployeePage({
   const query = await searchParams;
   // Set by the API's Google callback redirect.
   const linkResult: LinkResult | null =
-    query.link === 'connected'
-      ? { status: 'connected' }
+    query.link === 'connected' || query.link === 'reconnected'
+      ? { status: query.link }
       : query.link_error
         ? {
             status: 'error',
@@ -150,7 +150,11 @@ export default async function EmployeePage({
         )}
         {detail.tools?.connected.some((t) => t.kind === 'git_host') && (
           <Suspense fallback={<TicketWorkSkeleton />}>
-            <TicketWorkCard employeeId={employee.id} name={employee.display_name} />
+            <TicketWorkCard
+              employeeId={employee.id}
+              name={employee.display_name}
+              qa={template?.evidence === 'e2e'}
+            />
           </Suspense>
         )}
         <Profile

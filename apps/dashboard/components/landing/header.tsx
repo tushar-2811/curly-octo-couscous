@@ -4,6 +4,7 @@ import { ArrowRight, Menu, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { LANDING_ONLY } from '@/lib/site';
 import { BRAND, Logo } from './icons';
 
 const SECTIONS = [
@@ -81,7 +82,7 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
         </nav>
 
         <div className="flex shrink-0 items-center gap-2">
-          {!signedIn && (
+          {!signedIn && !LANDING_ONLY && (
             <Link
               href="/sign-in"
               className="hidden rounded-lg px-3 py-2 text-sm font-medium text-gray-600 hover:text-black sm:inline-flex"
@@ -123,7 +124,7 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
               {s.label}
             </a>
           ))}
-          {!signedIn && (
+          {!signedIn && !LANDING_ONLY && (
             <Link
               href="/sign-in"
               className="block rounded-lg px-3 py-2 text-sm font-medium text-gray-600 hover:bg-[#fafafa] hover:text-black"

@@ -18,7 +18,9 @@ export default function config(phase: string): NextConfig {
     },
     // Browser calls go to /api/v1/* on the dashboard's own origin and are proxied to the
     // web process, so no CORS is needed and the API address stays server-side.
+    // The website-only deployment (NEXT_PUBLIC_LANDING_ONLY) has no API behind it.
     async rewrites() {
+      if (process.env.NEXT_PUBLIC_LANDING_ONLY === 'true') return [];
       return [{ source: '/api/v1/:path*', destination: `${apiUrl}/v1/:path*` }];
     },
   };

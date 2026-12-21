@@ -176,6 +176,30 @@ describe('dev evidence', () => {
     );
     expect(wiki).toContain('opened {{/login}} instead: it may need a signed-in user');
     expect(wiki).not.toContain('Signed in as the test user first');
+    // With the pictures in a shared Drive folder: named, not shown.
+    const linked = evidenceComment({
+      employee: 'Nova',
+      prUrl: 'https://github.com/o/r/pull/4',
+      commit: null,
+      revision: false,
+      inDrive: true,
+      result: {
+        ok: true,
+        command: 'npm run dev',
+        skipped: [],
+        shots: [
+          {
+            page: '/orders',
+            finalPath: '/orders',
+            status: 200,
+            name: 'PF-2-1-orders.png',
+            data: Buffer.from('x'),
+          },
+        ],
+      },
+    });
+    expect(linked).toContain('*{{/orders}}*: {{PF-2-1-orders.png}} in the Drive folder');
+    expect(linked).not.toContain('|width=900!');
   });
 
   it('uploads the pictures to Jira, then comments with them inline', async () => {

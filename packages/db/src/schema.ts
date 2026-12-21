@@ -618,6 +618,12 @@ export interface CodeSessionsTable {
   continues: ColumnType<string | null, string | null | undefined, string | null>;
   /** A revision: the pull request whose review comments this session addresses. */
   pull_request_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** A QA run: its report (null for other work). */
+  qa_report: ColumnType<QaReport | null, string | null | undefined, string | null>;
+  /** A developer's fix run: the QA session whose report it fixes (migration 0037). */
+  qa_for: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The employee's Google Drive folder with this work's evidence (migration 0036). */
+  evidence_url: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -746,6 +752,31 @@ export type PullRequestRow = Selectable<PullRequestsTable>;
 
 /** waiting: asked a question; resumed: answered, and continued in another session. */
 export type CodeSessionStatus = 'queued' | 'running' | 'waiting' | 'resumed' | 'done' | 'failed';
+
+/** What a QA run found: the verdict, what it tested, each case and the bugs. */
+export interface QaReport {
+  /** passed: every test passed; failed: a bug was found; blocked: it could not test. */
+  verdict: 'passed' | 'failed' | 'blocked';
+  tested: {
+    /** A pull request, or the base branch when the ticket has no open pull request. */
+    kind: 'pull_request' | 'branch';
+    url: string | null;
+    number: string | null;
+    branch: string;
+    base: string | null;
+    commit: string | null;
+  };
+  cases: {
+    test: string;
+    result: 'passed' | 'failed' | 'flaky' | 'skipped';
+    steps: string[];
+    expected: string;
+    error: string | null;
+  }[];
+  bugs: { test: string; title: string; actual: string; severity: 'high' | 'medium' | 'low' }[];
+  /** Why it could not test, when blocked. */
+  blocked: string | null;
+}
 
 export interface WorkCheck {
   name: string;

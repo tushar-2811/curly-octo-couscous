@@ -13,7 +13,7 @@ import type { ChatStatus, Employee, ExternalIdentity, GmailStatus } from '@/lib/
 import { formatDate, formatDateTime } from '@/lib/utils';
 
 export interface LinkResult {
-  status: 'connected' | 'error';
+  status: 'connected' | 'reconnected' | 'error';
   code?: string;
   requestId?: string;
 }
@@ -27,11 +27,15 @@ const SCOPE_LABELS: Record<string, string> = {
   'https://www.googleapis.com/auth/chat.messages.readonly': 'Read Chat messages',
   'https://www.googleapis.com/auth/chat.messages.create': 'Post Chat messages',
   'https://www.googleapis.com/auth/chat.spaces.readonly': 'See Chat spaces',
+  'https://www.googleapis.com/auth/chat.spaces.create': 'Start direct chats',
   'https://www.googleapis.com/auth/directory.readonly': 'Company directory',
   'https://www.googleapis.com/auth/pubsub': 'Chat and Gmail event queue',
   'https://www.googleapis.com/auth/gmail.readonly': 'Read email',
   'https://www.googleapis.com/auth/gmail.send': 'Send email',
+  'https://www.googleapis.com/auth/drive.file': 'Its own Drive folders',
 };
+
+const DRIVE_FILE = 'https://www.googleapis.com/auth/drive.file';
 
 const CHAT_READ = 'https://www.googleapis.com/auth/chat.messages.readonly';
 const GMAIL_SCOPES = [
@@ -86,6 +90,16 @@ export function GoogleAccount({
           >
             <Check className="size-4 shrink-0" aria-hidden />
             Linked {connected.email}. Onboarding moves on to connecting its tools.
+          </p>
+        )}
+        {result?.status === 'reconnected' && connected && (
+          <p
+            role="status"
+            className="flex items-center gap-2 rounded-md border border-black px-4 py-3 text-sm"
+          >
+            <Check className="size-4 shrink-0" aria-hidden />
+            Reconnected {connected.email} with the permissions listed below. Its work carried on
+            throughout.
           </p>
         )}
         {result?.status === 'error' && result.code && (
@@ -199,7 +213,7 @@ function NotLinked({
         , not your own account, and allow the permissions it lists: sign-in, email address, name and
         photo
         {chatConfigured
-          ? ', reading and posting its Google Chat messages, and reading and sending its email'
+          ? ', reading and posting its Google Chat messages, reading and sending its email, and keeping files in folders it creates in its Drive'
           : ''}
         .
       </p>
@@ -226,10 +240,39 @@ function Linked({
 }) {
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
-  const [pending, setPending] = useState<'disconnect' | 'retry' | null>(null);
+  const [pending, setPending] = useState<'disconnect' | 'retry' | 'reconnect' | null>(null);
   const [error, setError] = useState<ClientApiError | null>(null);
   const scopes = [...new Set(identity.granted_scopes.map((s) => SCOPE_LABELS[s] ?? s))];
   const stuck = employee.status === 'identity_connected';
+
+  /** Sign in to the same account again: new permissions, or Google stopped accepting it. */
+  async function reconnect() {
+    setPending('reconnect');
+    setError(null);
+    try {
+      const res = await clientFetch<{ authorization_url: string }>(
+        `/v1/employees/${employee.id}/identities/link-start`,
+        { method: 'POST' },
+      );
+      // Leave for Google; the button stays busy until the page unloads.
+      window.location.assign(res.authorization_url);
+    } catch (err) {
+      if (!(err instanceof ClientApiError)) throw err;
+      setError(err);
+      setPending(null);
+    }
+  }
+  const granted = (s: string) => identity.granted_scopes.includes(s);
+  const missingDrive = Boolean(chat?.configured) && !granted(DRIVE_FILE);
+  const missingChat = Boolean(chat?.configured) && !granted(CHAT_READ);
+  const missingGmail = Boolean(gmail?.configured) && !GMAIL_SCOPES.every(granted);
+  const canReconnect =
+    isAdmin &&
+    employee.status !== 'terminated' &&
+    (identity.connection_status === 'reauth_required' ||
+      missingDrive ||
+      missingChat ||
+      missingGmail);
 
   async function act(kind: 'disconnect' | 'retry') {
     setPending(kind);
@@ -269,22 +312,32 @@ function Linked({
           </p>
           <p className="mt-0.5 text-gray-600">Allowed: {scopes.join(', ') || 'nothing'}</p>
         </div>
-        {isAdmin && employee.status !== 'terminated' && !confirming && (
-          <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
-            <Unlink className="size-4" aria-hidden />
-            Disconnect
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {canReconnect && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={pending === 'reconnect'}
+              disabled={pending !== null && pending !== 'reconnect'}
+              onClick={() => void reconnect()}
+            >
+              <ExternalLink className="size-4" aria-hidden />
+              {pending === 'reconnect' ? 'Opening Google' : 'Reconnect'}
+            </Button>
+          )}
+          {isAdmin && employee.status !== 'terminated' && !confirming && (
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
+              <Unlink className="size-4" aria-hidden />
+              Disconnect
+            </Button>
+          )}
+        </div>
       </div>
 
+      {chat?.configured && <ChatLine chat={chat} granted={!missingChat} />}
+      {gmail?.configured && <GmailLine gmail={gmail} granted={!missingGmail} />}
       {chat?.configured && (
-        <ChatLine chat={chat} granted={identity.granted_scopes.includes(CHAT_READ)} />
-      )}
-      {gmail?.configured && (
-        <GmailLine
-          gmail={gmail}
-          granted={GMAIL_SCOPES.every((s) => identity.granted_scopes.includes(s))}
-        />
+        <DriveLine granted={!missingDrive} email={identity.email} isAdmin={isAdmin} />
       )}
 
       {stuck && (
@@ -355,7 +408,7 @@ function ChatLine({ chat, granted }: { chat: ChatStatus; granted: boolean }) {
   if (!granted) {
     return (
       <p role="alert" className="text-sm font-semibold text-red-600">
-        Error: Chat access wasn’t granted. Disconnect and link the account again to allow it.
+        Error: Chat access wasn’t granted. Reconnect the account and allow it.
       </p>
     );
   }
@@ -388,8 +441,8 @@ function GmailLine({ gmail, granted }: { gmail: GmailStatus; granted: boolean })
   if (!granted) {
     return (
       <p role="alert" className="text-sm font-semibold text-red-600">
-        Error: Gmail access wasn’t granted. Disconnect and link the account again to allow reading
-        and sending its email.
+        Error: Gmail access wasn’t granted. Reconnect the account and allow reading and sending its
+        email.
       </p>
     );
   }
@@ -412,6 +465,36 @@ function GmailLine({ gmail, granted }: { gmail: GmailStatus; granted: boolean })
       Gmail: watching the inbox of {box.email}
       {box.last_event_at ? ` · last email ${formatDateTime(box.last_event_at)}` : ''}
       {box.watch_expiration ? ` · renews before ${formatDateTime(box.watch_expiration)}` : ''}
+    </p>
+  );
+}
+
+/** Whether the employee may keep its work evidence in its own Google Drive. */
+function DriveLine({
+  granted,
+  email,
+  isAdmin,
+}: {
+  granted: boolean;
+  email: string;
+  isAdmin: boolean;
+}) {
+  if (!granted) {
+    return (
+      <p role="alert" className="text-sm text-red-600">
+        Warning: Drive access isn’t allowed yet, so screenshots and QA reports stay on the ticket
+        only.{' '}
+        {isAdmin
+          ? `Reconnect and sign in as ${email} to allow it. Its work carries on meanwhile.`
+          : 'An admin can reconnect the account to allow it.'}
+      </p>
+    );
+  }
+  return (
+    <p className="text-sm text-gray-600">
+      Google Drive: keeps the evidence of each piece of work (screenshots, reports, tests) in an
+      “Ontenure evidence” folder in its Drive, shared inside the company, and links it on the
+      ticket.
     </p>
   );
 }

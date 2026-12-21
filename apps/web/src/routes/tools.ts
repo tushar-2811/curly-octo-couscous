@@ -420,6 +420,8 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
           'question',
           'continues',
           'pull_request_id',
+          'qa_report',
+          'evidence_url',
           'duration_ms',
           'input_tokens',
           'output_tokens',
@@ -436,6 +438,20 @@ export function registerToolRoutes(app: FastifyInstance, deps: AuthDeps): void {
       work: rows.map((r) => ({
         ...r,
         checks: r.checks.map((c) => ({ name: c.name, command: c.command, ok: c.ok })),
+        // A QA run's result, without the test output.
+        qa: r.qa_report
+          ? {
+              verdict: r.qa_report.verdict,
+              tested_url: r.qa_report.tested.url,
+              tested_branch: r.qa_report.tested.branch,
+              passed: r.qa_report.cases.filter((c) => c.result === 'passed').length,
+              failed: r.qa_report.cases.filter((c) => c.result === 'failed').length,
+              flaky: r.qa_report.cases.filter((c) => c.result === 'flaky').length,
+              bugs: r.qa_report.bugs.map((b) => ({ title: b.title, severity: b.severity })),
+              blocked: r.qa_report.blocked,
+            }
+          : null,
+        qa_report: undefined,
         created_at: new Date(r.created_at).toISOString(),
         finished_at: r.finished_at ? new Date(r.finished_at).toISOString() : null,
       })),

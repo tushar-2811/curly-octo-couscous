@@ -371,7 +371,12 @@ describe.skipIf(!url)('ticket work', () => {
       repoHints: [],
     });
     if (!('sessionId' in r)) throw new Error(r.reason);
-    return { message, sessionId: r.sessionId };
+    return {
+      message,
+      sessionId: r.sessionId,
+      afterCurrent: r.afterCurrent ?? false,
+      ...(r.behind ? { behind: r.behind } : {}),
+    };
   }
 
   beforeAll(async () => {
@@ -1085,6 +1090,11 @@ describe.skipIf(!url)('ticket work', () => {
     const at = (s: number) => new Date(t0 + s * 1000);
     host.comments = [
       comment('l1', 'This should return 3', at(0), 'raj', { path: 'widget.ts', line: 1 }),
+      // A deploy preview bot's notice is not a review: never a revision of its own.
+      {
+        ...comment('c1', '[vc]: #abc The latest updates on your projects.', at(2), 'vercel[bot]'),
+        bot: true,
+      },
       comment('c2', 'LGTM otherwise', at(5), 'mia'),
       comment('c3', 'LGTM', at(6), 'mia'),
     ];
@@ -1108,15 +1118,67 @@ describe.skipIf(!url)('ticket work', () => {
         files: ['widget.ts'],
       };
     };
+    // These comments came from a QA report: once the fix is pushed, QA tests it again.
+    const qaRun = await withTenant(db, ctx.orgId, async (trx) => {
+      const asked = await trx
+        .selectFrom('conversations.code_sessions')
+        .select('message_id')
+        .where('id', '=', queued.sessionId)
+        .executeTakeFirstOrThrow();
+      const qa = await trx
+        .insertInto('conversations.code_sessions')
+        .values({
+          org_id: ctx.orgId,
+          employee_id: nova.id,
+          message_id: asked.message_id,
+          kind: 'change',
+          host: 'bitbucket',
+          repo: 'qa-only',
+          agent: 'codex',
+          status: 'done',
+          issue_key: 'PF-1',
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await trx
+        .updateTable('conversations.code_sessions')
+        .set({ qa_for: qa.id })
+        .where('id', '=', queued.sessionId)
+        .execute();
+      return qa.id;
+    });
     const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: queued.sessionId });
     expect(out).toMatchObject({ status: 'done', prUrl: pr.url, notify: false });
+    expect(out.followUps).toHaveLength(1);
+    const retest = await withTenant(db, ctx.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.code_sessions')
+        .select(['status', 'continues', 'request'])
+        .where('id', '=', out.followUps![0]!)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(retest).toMatchObject({ status: 'queued', continues: qaRun });
+    expect(retest.request).toContain('Test PF-1 again: Nova pushed fixes');
+    // The stand-in QA run and its retest are gone again; they aren't part of the ticket's work.
+    await db
+      .deleteFrom('conversations.code_sessions')
+      .where('id', '=', out.followUps![0]!)
+      .execute();
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ qa_for: null })
+      .where('id', '=', queued.sessionId)
+      .execute();
+    await db.deleteFrom('conversations.code_sessions').where('id', '=', qaRun).execute();
     expect(agent.prompts[1]).toContain('reviewers left comments');
     expect(agent.prompts[1]).toContain('<comment author="raj" file="widget.ts" line="1">');
     expect(agent.prompts[1]).not.toContain('\nLGTM\n');
     // Pushed on top of the pull request's branch (not replacing it); no new pull request.
     const head = sh(bare, 'rev-parse', 'refs/heads/feature/PF-1-nova');
     expect(sh(bare, 'rev-parse', `${head}^`)).toBe(opened);
-    expect(sh(bare, 'log', '-1', '--format=%s', head)).toBe('PF-1: address review comments');
+    expect(sh(bare, 'log', '-1', '--format=%s', head)).toBe('PF-1: fix the problems QA found');
     expect(sh(bare, 'show', `${head}:widget.ts`)).toBe('export const widget = () => 3;');
     expect(host.opened).toHaveLength(1);
     expect(host.replies[0]).toContain(head.slice(0, 7));
@@ -1204,6 +1266,24 @@ describe.skipIf(!url)('ticket work', () => {
         .executeTakeFirstOrThrow(),
     );
     expect(revision).toEqual({ number: '60', work_branch: 'feature/PF-1-nova' });
+
+    // Asked once more while that update runs: queued behind it, never refused.
+    const setStatus = (id: string, status: 'queued' | 'running' | 'failed') =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .updateTable('conversations.code_sessions')
+          .set({ status, updated_at: new Date() })
+          .where('id', '=', id)
+          .execute(),
+      );
+    await setStatus(again.sessionId, 'running');
+    const third = await queue('@Nova and make the badge a bit more left', 'google_chat', false);
+    expect(third.afterCurrent).toBe(true);
+    expect(await claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId: third.sessionId })).toBe(
+      'busy',
+    );
+    await setStatus(third.sessionId, 'failed');
+    await setStatus(again.sessionId, 'queued');
     agent.turn = (dir) => {
       writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 4;\n');
       return { summary: '- `widget` returns 4 now', done: true, files: ['widget.ts'] };
@@ -1397,9 +1477,29 @@ describe.skipIf(!url)('ticket work', () => {
       host = new FakeHost();
       host.nextPr = '80';
       const { sessionId } = await queue('@Nova please do PF-1');
-      const out = await runTicketWork(deps({ evidence }), { orgId: ctx.orgId, sessionId });
+      // Nova's Drive allows files but the Workspace forbids sharing them.
+      const kept: { run: string; files: string[] }[] = [];
+      const drive = {
+        save: async (_a: unknown, i: { run: string; files: { name: string }[] }) => {
+          kept.push({ run: i.run, files: i.files.map((f) => f.name) });
+          return {
+            folderId: 'f',
+            folderUrl: 'https://drive.google.com/drive/folders/f',
+            shared: false,
+            files: i.files.length,
+          };
+        },
+      };
+      const out = await runTicketWork(deps({ evidence, drive }), { orgId: ctx.orgId, sessionId });
       expect(out.status).toBe('done');
       expect(agent.prompts[0]).toContain('In pages, name up to 4 paths of the running app');
+      // A copy of the pictures and the comment in Nova's Drive, linked above the signature.
+      expect(kept).toEqual([
+        {
+          run: expect.stringMatching(/UTC screenshots$/) as unknown as string,
+          files: ['PF-1-1-dashboard.png', 'PF-1-2-account.png', 'PF-1-dev-evidence.txt'],
+        },
+      ]);
 
       // The app: served with the project's dev script, no network; stopped afterwards.
       expect(containers.started).toHaveLength(1);
@@ -1427,6 +1527,20 @@ describe.skipIf(!url)('ticket work', () => {
         { name: 'PF-1-2-account.png', data: 'png of /account' },
       ]);
       expect(posted.wiki).toMatch(/^h3\. dev evidence/);
+      expect(posted.wiki).toContain(
+        '*All evidence:* [Google Drive folder|https://drive.google.com/drive/folders/f] (only Nova can open it',
+      );
+      expect(
+        (
+          await withTenant(db, ctx.orgId, (trx) =>
+            trx
+              .selectFrom('conversations.code_sessions')
+              .select('evidence_url')
+              .where('id', '=', sessionId)
+              .executeTakeFirstOrThrow(),
+          )
+        ).evidence_url,
+      ).toBe('https://drive.google.com/drive/folders/f');
       expect(posted.wiki).toContain(
         '[pull request|https://bitbucket.org/htds/web/pull-requests/80]',
       );
@@ -1555,13 +1669,7 @@ describe.skipIf(!url)('ticket work', () => {
     expect(r).toEqual({ reason: 'you reached your limit of 2 pieces of ticket work a day' });
   });
 
-  it('runs no more sessions at once than its limit, and frees the slot when one ends', async () => {
-    const profile = (values: { max_concurrency?: number; max_open_tasks?: number }) =>
-      db
-        .updateTable('workforce.ai_profiles')
-        .set(values)
-        .where('member_id', '=', nova.id)
-        .execute();
+  it('works on one thing at a time: later work waits its turn, oldest first, and says what it is busy with', async () => {
     const status = (id: string) =>
       withTenant(db, ctx.orgId, (trx) =>
         trx
@@ -1583,11 +1691,23 @@ describe.skipIf(!url)('ticket work', () => {
       .where('employee_id', '=', nova.id)
       .where('status', 'in', ['queued', 'running', 'waiting'])
       .execute();
-    await profile({ max_concurrency: 1 });
+    // Its old concurrency setting doesn't matter any more: one at a time.
+    await db
+      .updateTable('workforce.ai_profiles')
+      .set({ max_concurrency: 3 })
+      .where('member_id', '=', nova.id)
+      .execute();
     try {
       const a = await queue('@Nova please fix PF-1');
+      expect(a.behind).toBeUndefined();
       const b = await queue('@Nova and this part of PF-1 too');
+      const c = await queue('@Nova and one more thing on PF-1');
+      // Busy: queued, and the reply names what it is working on.
+      expect(b.behind).toBe('PF-1');
+      expect(c.behind).toBe('PF-1');
       const claim = (sessionId: string) => claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId });
+      // The newest asks first: not its turn yet.
+      expect(await claim(c.sessionId)).toBe('busy');
       expect(await claim(a.sessionId)).toBe('claimed');
       expect(await status(a.sessionId)).toBe('running');
       expect(await claim(b.sessionId)).toBe('busy');
@@ -1595,10 +1715,17 @@ describe.skipIf(!url)('ticket work', () => {
       // A session already claimed is simply run.
       expect(await claim(a.sessionId)).toBe('go');
       await end(a.sessionId);
+      expect(await claim(c.sessionId)).toBe('busy');
       expect(await claim(b.sessionId)).toBe('claimed');
       await end(b.sessionId);
+      expect(await claim(c.sessionId)).toBe('claimed');
+      await end(c.sessionId);
     } finally {
-      await profile({ max_concurrency: 2 });
+      await db
+        .updateTable('workforce.ai_profiles')
+        .set({ max_concurrency: 2 })
+        .where('member_id', '=', nova.id)
+        .execute();
     }
   });
 

@@ -63,6 +63,11 @@ export interface CodeHostClient {
   listBranches(owner: string, repo: string, limit: number): Promise<string[]>;
   /** The names at the repository's root and its package.json and pubspec, without cloning. */
   rootFiles(owner: string, repo: string, branch: string): Promise<RootFiles>;
+  /**
+   * Open pull requests for a ticket: its key in the title or the source branch ("PF-12"),
+   * most recently updated first. QA tests the ticket's pull request, whoever opened it.
+   */
+  ticketPullRequests?(owner: string, repo: string, key: string): Promise<OpenPullRequest[]>;
   /** Whether a pull request is still open; null when it cannot be found. */
   pullRequestState(owner: string, repo: string, id: string): Promise<PullRequestState | null>;
   /**
@@ -95,6 +100,8 @@ export interface PullRequestComment {
   /** "changes_requested" for a review asking for changes. */
   review: string | null;
   createdAt: string;
+  /** Written by an app or bot (deploy previews, CI, coverage), not a person. */
+  bot?: boolean;
 }
 
 export interface RepoInfo {
@@ -121,4 +128,18 @@ export interface NewPullRequest {
 export interface PullRequest {
   id: string;
   url: string;
+}
+
+/** An open pull request with its branches (for testing it). */
+export interface OpenPullRequest extends PullRequest {
+  title: string;
+  branch: string;
+  base: string;
+  author: string | null;
+}
+
+/** Whether a pull request's title or branch names the ticket (PF-12, not PF-120). */
+export function namesTicket(text: string, key: string): boolean {
+  const k = key.replace(/[^A-Za-z0-9-]/g, '');
+  return k.length > 0 && new RegExp(`(^|[^A-Za-z0-9])${k}($|[^0-9])`, 'i').test(text);
 }

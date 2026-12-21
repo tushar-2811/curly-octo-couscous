@@ -100,7 +100,7 @@ export interface RoleTemplate {
   /** False: shown as coming soon, cannot be hired yet. */
   available: boolean;
   /** Its dev evidence: screenshots need a preview and a test user; a report does not. */
-  evidence: 'screenshots' | 'report';
+  evidence: 'screenshots' | 'report' | 'e2e';
   base_instructions: string;
   capabilities: string[];
   integrations: { key: string; required: boolean }[];
@@ -263,6 +263,19 @@ export interface TicketWork {
   work_branch: string | null;
   pr_url: string | null;
   checks: { name: string; command: string; ok: boolean }[];
+  /** The employee's Google Drive folder with this work's evidence. */
+  evidence_url: string | null;
+  /** A QA engineer's run: what it tested and found (null for code changes). */
+  qa: {
+    verdict: 'passed' | 'failed' | 'blocked';
+    tested_url: string | null;
+    tested_branch: string;
+    passed: number;
+    failed: number;
+    flaky: number;
+    bugs: { title: string; severity: 'high' | 'medium' | 'low' }[];
+    blocked: string | null;
+  } | null;
   rounds: number;
   error: string | null;
   answer: string | null;

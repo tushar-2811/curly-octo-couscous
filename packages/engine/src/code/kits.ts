@@ -7,11 +7,16 @@
 import { findRoleTemplate } from '@aiw/workforce';
 import { FIGMA_TOOL } from '../design/mcp-server';
 
-export type EvidenceKind = 'screenshots' | 'report';
+export type EvidenceKind = 'screenshots' | 'report' | 'e2e';
 
 export interface RoleKit {
   /** The dev evidence it posts on the ticket. */
   evidence: EvidenceKind;
+  /**
+   * What ticket work means for the role: 'change' writes the code and opens a pull request;
+   * 'qa' tests the ticket's pull request end to end and posts a QA report (code/qa.ts).
+   */
+  work: 'change' | 'qa';
   /** Its own rules in the coding agent's prompt. */
   rules(input: { figma: boolean }): string[];
 }
@@ -53,7 +58,8 @@ const RULES: Record<string, RoleKit['rules']> = {
   frontend_engineer: FRONTEND_RULES,
   backend_engineer: BACKEND_RULES,
   fullstack_engineer: ({ figma }) => [...designRules(figma), PAGES_RULE, TESTS_RULE, API_RULE],
-  qa_engineer: () => [TESTS_RULE, NO_API_RULE, NO_PAGES_RULE],
+  // QA writes no app code: its own prompt is in code/qa.ts.
+  qa_engineer: () => [NO_API_RULE, NO_PAGES_RULE],
 };
 
 /** The kit for a role; an unknown role works like a frontend engineer, as before kits. */
@@ -61,5 +67,6 @@ export function roleKit(roleKey: string | null | undefined): RoleKit {
   const template = roleKey ? findRoleTemplate(roleKey) : undefined;
   const rules = (roleKey && RULES[roleKey]) || FRONTEND_RULES;
   // The role template says what its dev evidence is (the dashboard reads the same).
-  return { evidence: template?.evidence ?? 'screenshots', rules };
+  const evidence = template?.evidence ?? 'screenshots';
+  return { evidence, work: evidence === 'e2e' ? 'qa' : 'change', rules };
 }

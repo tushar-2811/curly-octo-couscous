@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -207,6 +209,20 @@ export async function changedSinceHead(
     });
   }
   return files;
+}
+
+/**
+ * Put back every change outside `folder` (QA may write its tests only there): changed and
+ * deleted files come back from the last commit, new files are removed. Returns the paths.
+ */
+export async function discardOutside(dir: string, home: string, folder: string): Promise<string[]> {
+  const prefix = folder.replace(/\/+$/, '') + '/';
+  const outside = (await changedSinceHead(dir, home)).filter((f) => !f.path.startsWith(prefix));
+  for (const f of outside) {
+    if (f.status === 'added') await rm(join(dir, f.path), { force: true, recursive: true });
+    else await git(dir, home, ['checkout', 'HEAD', '--', f.path]);
+  }
+  return outside.map((f) => f.path);
 }
 
 /** A file's content in the last commit; null when it was not there. */

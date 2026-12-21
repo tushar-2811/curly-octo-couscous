@@ -388,6 +388,29 @@ describe.skipIf(!url)('jira actions', () => {
     expect(queued).toHaveLength(1);
   });
 
+  it('a QA engineer tests the ticket: told what work means for it, and reports it as testing', async () => {
+    writer = new FakeWriter();
+    const queued: Parameters<NonNullable<TicketActionDeps['work']>>[0][] = [];
+    const work: TicketActionDeps['work'] = async (input) => {
+      queued.push(input);
+      return { sessionId: '00000000-0000-7000-8000-0000000000aa' };
+    };
+    const message = await ask('@Nova can you test PF-1?');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to test it',
+      actions: [step({ kind: 'work' })],
+    });
+    const r = await runTicketActions(deps({ work }), { ...request(message), work: 'qa' });
+    const input = llm.requests.at(-1)!.input;
+    expect(input).toContain(', a QA engineer.');
+    expect(input).toContain('do not assign it to yourself and do not move it');
+    expect(writer.calls).toEqual([]);
+    expect(queued).toHaveLength(1);
+    expect(r.notes[0]).toContain('started testing PF-1: end-to-end tests on its pull request');
+  });
+
   it('says why when it cannot write code, and leaves the ticket as it was', async () => {
     writer = new FakeWriter();
     const message = await ask('@Nova please fix PF-1');
@@ -416,7 +439,7 @@ describe.skipIf(!url)('jira actions', () => {
       ['comment', 'skipped'],
     ]);
     expect(none.notes.join(' ')).toContain('do PF-1 (write the code) (you cannot write code yet');
-    expect(none.notes.join(' ')).toContain('You did NOT start the code for PF-1');
+    expect(none.notes.join(' ')).toContain('You did NOT start the work on PF-1');
 
     // Docker down: the queue says so, and the reason reaches the reply.
     const message3 = await ask('@Nova please fix PF-1 now');
@@ -450,5 +473,25 @@ describe.skipIf(!url)('jira actions', () => {
       request(message2),
     );
     expect(limited.notes.join(' ')).toContain('limit of 5 pieces of ticket work a day');
+
+    // Busy with another ticket: queued, and the reply says so instead of claiming it started.
+    const message4 = await ask('@Nova can you do PF-1 next?');
+    llm.next.push({
+      act: true,
+      confidence: 0.9,
+      reason: 'Asked to do it',
+      actions: [step({ kind: 'work' })],
+    });
+    const busy = await runTicketActions(
+      deps({
+        work: async () => ({ sessionId: '00000000-0000-7000-8000-0000000000bb', behind: 'PF-9' }),
+      }),
+      request(message4),
+    );
+    expect(busy.workIds).toEqual(['00000000-0000-7000-8000-0000000000bb']);
+    const said = busy.notes.join(' ');
+    expect(said).toContain('queued PF-1: you are working on PF-9 right now');
+    expect(said).toContain("you'll pick PF-1 up as soon as that's done");
+    expect(said).not.toContain('started the work on PF-1');
   });
 });

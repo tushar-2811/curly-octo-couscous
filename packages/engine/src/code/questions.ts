@@ -217,8 +217,9 @@ export async function answerCodeQuestion(
         .onConflict((oc) =>
           oc
             .columns(['message_id', 'kind', 'repo'])
-            // The unique index leaves out pull request revisions.
+            // The unique index leaves out pull request revisions and sessions that continue another.
             .where('pull_request_id', 'is', null)
+            .where('continues', 'is', null)
             .doUpdateSet({
               status: 'running',
               error: null,
@@ -235,9 +236,32 @@ export async function answerCodeQuestion(
     const urls = cloneUrls(account, repo);
     let checkout;
     try {
-      // A ticket's own branch first, then the organization's default branch.
+      // A ticket's own branch first: the branch work on it is changing (its open pull request,
+      // or work not yet pushed for review), then the usual names, then the default branch.
+      const keys = input.ticketKeys ?? [];
+      const working =
+        keys.length > 0
+          ? await withTenant(deps.db, input.orgId, (trx) =>
+              trx
+                .selectFrom('conversations.code_sessions')
+                .select('work_branch')
+                .where('repo', '=', repo)
+                .where('issue_key', 'in', keys)
+                .where('work_branch', 'is not', null)
+                .where('kind', '=', 'change')
+                .orderBy('created_at', 'desc')
+                .limit(5)
+                .execute(),
+            ).catch((err: unknown) => {
+              log.warn({ err }, 'could not look up the ticket work branches');
+              return [];
+            })
+          : [];
       const branches = [
-        ...(input.ticketKeys ?? []).flatMap((k) => [`feature/${k}`, k, `bugfix/${k}`]),
+        ...new Set([
+          ...working.map((w) => w.work_branch!),
+          ...keys.flatMap((k) => [`feature/${k}`, k, `bugfix/${k}`]),
+        ]),
         ...(account.branches[repo] ? [account.branches[repo]] : []),
         ...(account.branch ? [account.branch] : []),
       ];

@@ -1,8 +1,10 @@
 import {
   CodeHostError,
+  namesTicket,
   type CodeHostAccount,
   type CodeHostClient,
   type NewPullRequest,
+  type OpenPullRequest,
   type PullRequest,
   type PullRequestComment,
   type PullRequestState,
@@ -99,6 +101,28 @@ export class BitbucketClient implements CodeHostClient {
     );
     const pr = r?.values?.[0];
     return pr ? toPullRequest(pr) : null;
+  }
+
+  async ticketPullRequests(
+    workspace: string,
+    repo: string,
+    key: string,
+  ): Promise<OpenPullRequest[]> {
+    const r = await this.get<{ values?: BitbucketPr[] }>(
+      `${repoPath(workspace, repo)}/pullrequests?state=OPEN&sort=-updated_on&pagelen=50`,
+    );
+    return (r?.values ?? [])
+      .filter(
+        (pr) => namesTicket(pr.title ?? '', key) || namesTicket(pr.source?.branch?.name ?? '', key),
+      )
+      .filter((pr) => pr.source?.branch?.name && pr.destination?.branch?.name)
+      .map((pr) => ({
+        ...toPullRequest(pr),
+        title: pr.title ?? '',
+        branch: pr.source!.branch!.name!,
+        base: pr.destination!.branch!.name!,
+        author: pr.author?.display_name ?? null,
+      }));
   }
 
   async openPullRequest(workspace: string, repo: string, pr: NewPullRequest) {
@@ -207,7 +231,13 @@ export class BitbucketClient implements CodeHostClient {
       values?: {
         id: number;
         content?: { raw?: string };
-        user?: { account_id?: string; uuid?: string; display_name?: string; nickname?: string };
+        user?: {
+          account_id?: string;
+          uuid?: string;
+          display_name?: string;
+          nickname?: string;
+          type?: string;
+        };
         inline?: { path?: string; to?: number | null; from?: number | null };
         created_on: string;
         deleted?: boolean;
@@ -229,6 +259,7 @@ export class BitbucketClient implements CodeHostClient {
           line: c.inline?.to ?? c.inline?.from ?? null,
           review: null,
           createdAt: c.created_on,
+          bot: c.user?.type === 'app_user' || /\[bot\]$/.test(c.user?.nickname ?? ''),
         };
       })
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -325,6 +356,10 @@ interface Write {
 interface BitbucketPr {
   id: number;
   links?: { html?: { href?: string } };
+  title?: string;
+  source?: { branch?: { name?: string } };
+  destination?: { branch?: { name?: string } };
+  author?: { display_name?: string } | null;
 }
 
 const repoPath = (workspace: string, repo: string) =>
