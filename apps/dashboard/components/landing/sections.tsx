@@ -335,6 +335,11 @@ export function Footer() {
                   Roles
                 </Link>
               </li>
+              <li>
+                <Link href="/pricing" className={FOOTER_LINK}>
+                  Pricing
+                </Link>
+              </li>
             </FooterColumn>
           </nav>
           <nav aria-label="Company">

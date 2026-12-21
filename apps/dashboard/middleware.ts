@@ -25,7 +25,7 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except the landing page (/), the legal pages, the API proxy, Next internals
+  // Everything except the landing page (/), pricing, the legal pages, the API proxy, Next internals
   // and static files. Sign-in is matched only so the website-only deployment can hide it.
-  matcher: ['/((?!terms$|privacy$|api/|_next/|favicon.ico|.*\\..*).+)'],
+  matcher: ['/((?!terms$|privacy$|pricing$|api/|_next/|favicon.ico|.*\\..*).+)'],
 };

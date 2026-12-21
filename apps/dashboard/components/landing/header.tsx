@@ -18,7 +18,9 @@ const SECTIONS = [
 export function LandingHeader({ signedIn }: { signedIn: boolean }) {
   const [open, setOpen] = useState(false);
   // Section links point at the landing page from other pages (the legal pages).
-  const base = usePathname() === '/' ? '' : '/';
+  const pathname = usePathname();
+  const base = pathname === '/' ? '' : '/';
+  const onPricing = pathname === '/pricing';
   const [active, setActive] = useState('');
   const [scrolled, setScrolled] = useState(false);
 
@@ -79,6 +81,17 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
               {s.label}
             </a>
           ))}
+          <Link
+            href="/pricing"
+            aria-current={onPricing ? 'page' : undefined}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
+              onPricing
+                ? 'border-gray-300 bg-white text-black shadow-xs'
+                : 'border-transparent text-gray-600 hover:text-black'
+            }`}
+          >
+            Pricing
+          </Link>
         </nav>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -124,6 +137,14 @@ export function LandingHeader({ signedIn }: { signedIn: boolean }) {
               {s.label}
             </a>
           ))}
+          <Link
+            href="/pricing"
+            onClick={() => setOpen(false)}
+            aria-current={onPricing ? 'page' : undefined}
+            className="block rounded-lg px-3 py-2 text-sm font-medium text-gray-600 hover:bg-[#fafafa] hover:text-black"
+          >
+            Pricing
+          </Link>
           {!signedIn && !LANDING_ONLY && (
             <Link
               href="/sign-in"
