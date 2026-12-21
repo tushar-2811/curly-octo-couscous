@@ -333,6 +333,7 @@ describe.skipIf(!url)('ticket work', () => {
     body: string,
     source: 'google_chat' | 'simulated' = 'google_chat',
     fresh = true,
+    issueKey = 'PF-1',
   ) {
     if (fresh) {
       await withTenant(db, ctx.orgId, (trx) =>
@@ -366,7 +367,7 @@ describe.skipIf(!url)('ticket work', () => {
       orgId: ctx.orgId,
       employeeId: nova.id,
       messageId: message.id,
-      issueKey: 'PF-1',
+      issueKey,
       request: `Mia Wong (the request): ${body}`,
       repoHints: [],
     });
@@ -375,6 +376,7 @@ describe.skipIf(!url)('ticket work', () => {
       message,
       sessionId: r.sessionId,
       afterCurrent: r.afterCurrent ?? false,
+      joined: r.joined ?? false,
       ...(r.behind ? { behind: r.behind } : {}),
     };
   }
@@ -1694,8 +1696,8 @@ describe.skipIf(!url)('ticket work', () => {
 
     const a = await queue('@Nova please fix PF-1');
     expect(a.behind).toBeUndefined();
-    const b = await queue('@Nova and this part of PF-1 too');
-    const c = await queue('@Nova and one more thing on PF-1');
+    const b = await queue('@Nova please fix PF-2', 'google_chat', true, 'PF-2');
+    const c = await queue('@Nova please fix PF-3', 'google_chat', true, 'PF-3');
     // Busy: queued, and the reply names what it is working on.
     expect(b.behind).toBe('PF-1');
     expect(c.behind).toBe('PF-1');
@@ -1714,6 +1716,110 @@ describe.skipIf(!url)('ticket work', () => {
     await end(b.sessionId);
     expect(await claim(c.sessionId)).toBe('claimed');
     await end(c.sessionId);
+  });
+
+  it('does a ticket once when it is asked for twice before the work starts', async () => {
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'failed' })
+      .where('employee_id', '=', nova.id)
+      .where('status', 'in', ['queued', 'running', 'waiting'])
+      .execute();
+    const request = (id: string) =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select('request')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow(),
+      ).then((r) => r.request ?? '');
+    const sessions = () =>
+      withTenant(db, ctx.orgId, (trx) =>
+        trx
+          .selectFrom('conversations.code_sessions')
+          .select('id')
+          .where('employee_id', '=', nova.id)
+          .where('issue_key', '=', 'PF-1')
+          .where('status', '=', 'queued')
+          .execute(),
+      );
+
+    const first = await queue('@Nova please do PF-1');
+    expect(first.joined).toBe(false);
+    // From a second place (an email, a ticket comment) before it started: the same work.
+    const second = await queue('@Nova PF-1 needs a dark mode too', 'google_chat', false);
+    expect(second.joined).toBe(true);
+    expect(second.sessionId).toBe(first.sessionId);
+    expect(await request(first.sessionId)).toContain('PF-1 needs a dark mode too');
+    // The very same ask again adds nothing.
+    await queue('@Nova PF-1 needs a dark mode too', 'google_chat', false);
+    const asked = await request(first.sessionId);
+    expect(asked.split('PF-1 needs a dark mode too')).toHaveLength(2);
+    expect(await sessions()).toHaveLength(1);
+
+    // Once it is running, a new ask waits its turn as work of its own…
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'running', updated_at: new Date() })
+      .where('id', '=', first.sessionId)
+      .execute();
+    const later = await queue('@Nova and the badge on PF-1 too', 'google_chat', false);
+    expect(later.joined).toBe(false);
+    expect(later.sessionId).not.toBe(first.sessionId);
+    expect(later.behind).toBe('PF-1');
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'failed' })
+      .where('id', 'in', [first.sessionId, later.sessionId])
+      .execute();
+  });
+
+  it('builds on the pull request the ticket got while it waited, instead of starting over', async () => {
+    containers = new FakeContainers();
+    agent = new FakeAgent();
+    tracker = new FakeTracker();
+    host = new FakeHost();
+    host.nextPr = '88';
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'failed' })
+      .where('employee_id', '=', nova.id)
+      .where('status', 'in', ['queued', 'running', 'waiting'])
+      .execute();
+    const first = await queue('@Nova please do PF-1');
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'running', updated_at: new Date() })
+      .where('id', '=', first.sessionId)
+      .execute();
+    // Asked again while the first run works, before its pull request exists.
+    const again = await queue('@Nova also make PF-1 return 4', 'google_chat', false);
+    expect(again.sessionId).not.toBe(first.sessionId);
+    await db
+      .updateTable('conversations.code_sessions')
+      .set({ status: 'queued' })
+      .where('id', '=', first.sessionId)
+      .execute();
+    expect(
+      await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: first.sessionId }),
+    ).toMatchObject({ status: 'done' });
+    const opened = sh(bare, 'rev-parse', 'refs/heads/feature/PF-1-nova');
+    expect(host.opened).toHaveLength(1);
+
+    // Its turn: the pull request is open now, so it updates it on the same branch.
+    agent.turn = (dir) => {
+      writeFileSync(join(dir, 'widget.ts'), 'export const widget = () => 4;\n');
+      return { summary: '- `widget` returns 4 now', done: true, files: ['widget.ts'] };
+    };
+    const out = await runTicketWork(deps(), { orgId: ctx.orgId, sessionId: again.sessionId });
+    expect(out).toMatchObject({
+      status: 'done',
+      prUrl: 'https://bitbucket.org/htds/web/pull-requests/88',
+    });
+    expect(agent.prompts.at(-1)).toContain('build on it, never start over');
+    const head = sh(bare, 'rev-parse', 'refs/heads/feature/PF-1-nova');
+    expect(sh(bare, 'rev-parse', `${head}^`)).toBe(opened);
+    expect(host.opened).toHaveLength(1);
   });
 
   it('takes no new ticket past its open ticket limit, but keeps working on the ones it has', async () => {

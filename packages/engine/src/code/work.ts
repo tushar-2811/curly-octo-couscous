@@ -111,6 +111,11 @@ export type QueueResult =
        * employee works on one thing at a time.
        */
       behind?: string;
+      /**
+       * The ticket was already waiting its turn: this request joined that work instead of
+       * becoming a second piece of work on the same ticket.
+       */
+      joined?: boolean;
     }
   | { reason: string };
 
@@ -327,6 +332,61 @@ export async function queueTicketWork(
       )
       .executeTakeFirst();
     if (existing) return { sessionId: existing.id };
+    // The same ticket is already waiting its turn (asked twice, or from two places, before
+    // the work started): this request joins it, so the ticket is done once, with both asks.
+    if (!openPr) {
+      const queued = await trx
+        .selectFrom('conversations.code_sessions')
+        .select(['id', 'request'])
+        .where('employee_id', '=', input.employeeId)
+        .where('kind', '=', 'change')
+        .where('repo', '=', choice.repo)
+        .where('issue_key', '=', input.issueKey)
+        .where('status', '=', 'queued')
+        .where('pull_request_id', 'is', null)
+        .where('qa_for', 'is', null)
+        .where('created_at', '>', sql<Date>`now() - make_interval(hours => ${STALE_QUEUED_HOURS})`)
+        .orderBy('created_at')
+        .forUpdate()
+        .executeTakeFirst();
+      if (queued) {
+        const asked = input.request.trim();
+        if (!(queued.request ?? '').includes(asked)) {
+          await trx
+            .updateTable('conversations.code_sessions')
+            .set({
+              request: `${queued.request ?? ''}\n\nAlso asked, before you started:\n${asked}`.slice(
+                0,
+                8000,
+              ),
+              updated_at: new Date(),
+            })
+            .where('id', '=', queued.id)
+            .execute();
+        }
+        const running = await trx
+          .selectFrom('conversations.code_sessions')
+          .select('issue_key')
+          .where('employee_id', '=', input.employeeId)
+          .where('kind', '=', 'change')
+          .where('status', '=', 'running')
+          .where(
+            'updated_at',
+            '>',
+            sql<Date>`now() - make_interval(mins => ${STALE_RUNNING_MINUTES})`,
+          )
+          .executeTakeFirst();
+        deps.logger.info(
+          { key: input.issueKey, session_id: queued.id, message_id: input.messageId },
+          'asked again before the work started: joined the work already queued for the ticket',
+        );
+        return {
+          sessionId: queued.id,
+          joined: true,
+          ...(running ? { behind: running.issue_key ?? 'another task' } : {}),
+        };
+      }
+    }
     // An update to the pull request already queued or running (a review revision, an earlier
     // request): this one waits for it (claimWorkSlot), then builds on what it pushed.
     const busy = openPr
@@ -747,6 +807,43 @@ export async function runTicketWork(
           .executeTakeFirst(),
       )
     : null;
+  // Queued while earlier work on the same ticket was still running, before its pull request
+  // existed: that pull request is open now, so this builds on it, on its branch, instead of
+  // doing the ticket again from the start.
+  if (!session.pull_request_id && !session.qa_for) {
+    const open = await withTenant(deps.db, input.orgId, (trx) =>
+      trx
+        .selectFrom('conversations.pull_requests')
+        .selectAll()
+        .where('employee_id', '=', session.employee_id)
+        .where('repo', '=', session.repo)
+        .where('issue_key', '=', key)
+        .where('state', '=', 'open')
+        // Not one this session opened itself (a retried run after a crash).
+        .where('session_id', '<>', session.id)
+        .orderBy('created_at', 'desc')
+        .executeTakeFirst(),
+    );
+    if (open) {
+      await withTenant(deps.db, input.orgId, (trx) =>
+        trx
+          .updateTable('conversations.code_sessions')
+          .set({
+            pull_request_id: open.id,
+            base_branch: open.base_branch,
+            work_branch: open.branch,
+            updated_at: new Date(),
+          })
+          .where('id', '=', input.sessionId)
+          .execute(),
+      );
+      log.info(
+        { key, pr: open.url },
+        'the ticket got its pull request while this waited: updating it, not starting over',
+      );
+      pullRequest = open;
+    }
+  }
   /** Changes asked for in a conversation on its open pull request (not review comments). */
   const askedBy =
     pullRequest && session.message_id !== pullRequest.message_id
