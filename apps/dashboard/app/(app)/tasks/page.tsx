@@ -257,6 +257,9 @@ function TaskItem({ task: t }: { task: TaskRow }) {
             {pr.revisions > 0
               ? ` · ${pr.revisions} ${pr.revisions === 1 ? 'change' : 'changes'} after opening`
               : ''}
+            {pr.qa_fixes > 0
+              ? ` · ${pr.qa_fixes} ${pr.qa_fixes === 1 ? 'fix' : 'fixes'} after QA`
+              : ''}
             {t.pull_requests > 1 ? ` · ${t.pull_requests} pull requests for this ticket` : ''}
           </span>
         </p>

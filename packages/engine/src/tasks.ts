@@ -15,6 +15,8 @@ export interface TaskPullRequest {
   state: PullRequestState;
   /** Changes made after it opened: review comments and later requests. */
   revisions: number;
+  /** Fixes for problems a QA engineer found (not counted as revisions). */
+  qa_fixes: number;
   opened_at: Date;
   closed_at: Date | null;
 }
@@ -89,6 +91,7 @@ export async function listTasks(
       's.checks',
       's.duration_ms',
       's.pull_request_id',
+      's.qa_for',
       's.created_at',
       's.updated_at',
     ])
@@ -118,17 +121,21 @@ export async function listTasks(
     (a, b) =>
       b.created_at.getTime() - a.created_at.getTime() || Number(b.number) - Number(a.number),
   );
-  // Revisions: runs that changed an open pull request.
+  // Revisions: runs that changed an open pull request. Fixes for a QA report are counted
+  // on their own: they come from testing, not from review.
   const revisions = new Map<string, number>();
+  const qaFixes = new Map<string, number>();
   for (const r of runs) {
-    if (r.pull_request_id)
-      revisions.set(r.pull_request_id, (revisions.get(r.pull_request_id) ?? 0) + 1);
+    if (!r.pull_request_id) continue;
+    const counts = r.qa_for ? qaFixes : revisions;
+    counts.set(r.pull_request_id, (counts.get(r.pull_request_id) ?? 0) + 1);
   }
   const prOf = (p: (typeof prs)[number]): TaskPullRequest => ({
     number: p.number,
     url: p.url,
     state: p.state,
     revisions: revisions.get(p.id) ?? 0,
+    qa_fixes: qaFixes.get(p.id) ?? 0,
     opened_at: p.created_at,
     closed_at: p.closed_at,
   });

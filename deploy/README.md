@@ -1,7 +1,7 @@
 # Running Ontenure for the private beta
 
 One server with Docker, behind a Cloudflare Tunnel. Nothing on the server is open to the
-internet except SSH. Cloudflare sends `https://ontenure.com` through the tunnel to the
+internet except SSH. Cloudflare sends `https://ontenure.tech` through the tunnel to the
 dashboard, which forwards `/api` to the API inside Docker.
 
 ```
@@ -16,9 +16,9 @@ Cloudflare (DNS, TLS, tunnel)
   KVM 4 (4 vCPU, 16 GB RAM, 200 GB NVMe): choose plain Ubuntu 24.04 and add an SSH key.
   Each piece of ticket work runs containers with 2 CPUs and 4 GB, so this fits about two at
   a time.
-- `ontenure.com` on Cloudflare (nameservers moved to Cloudflare).
+- `ontenure.tech` on Cloudflare (nameservers moved to Cloudflare).
 - A Google OAuth client (Web application) with this redirect URI:
-  `https://ontenure.com/api/v1/oauth/google/callback`.
+  `https://ontenure.tech/api/v1/oauth/google/callback`.
   In the same Google Cloud project, enable the Google Drive API and add the
   `https://www.googleapis.com/auth/drive.file` scope to the OAuth consent screen: employees
   keep their work evidence (screenshots, reports, QA tests) in their own Drive.
@@ -45,7 +45,7 @@ private networks or the cloud metadata address. It also turns on `ufw` with only
 1. Cloudflare dashboard → Zero Trust → Networks → Tunnels → Create a tunnel →
    Cloudflared. Name it `ontenure`.
 2. Copy the token from the Docker command it shows (the long value after `--token`).
-3. Public hostnames: add `ontenure.com` → `HTTP` → `dashboard:3000`. Add `www.ontenure.com`
+3. Public hostnames: add `ontenure.tech` → `HTTP` → `dashboard:3000`. Add `www.ontenure.tech`
    the same way, or redirect it with a rule.
 4. SSL/TLS → set to Full. Turn on "Always Use HTTPS".
 
@@ -70,8 +70,19 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env ps
 ```
 
-Migrations run first, on every `up`. Open `https://ontenure.com`: the website with the
-waitlist. `https://ontenure.com/sign-in` shows "Continue with Google".
+Migrations run first, on every `up`. Open `https://ontenure.tech`: the website with the
+waitlist. `https://ontenure.tech/sign-in` shows "Continue with Google".
+
+Check that the coding agent can start its sandbox inside the worker (it needs the user
+namespaces `setup.sh` allows; without them every piece of ticket work fails):
+
+```bash
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env exec -T worker sh -c \
+  'c=$(ls /app/node_modules/@openai/codex-linux-*/vendor/*/bin/codex | head -1); mkdir -p /tmp/sbx && cd /tmp/sbx && "$c" sandbox -- true && echo "sandbox ok"'
+```
+
+It prints `sandbox ok`. If it says `bwrap: No permissions to create a new namespace`, run
+`sudo sysctl --system` (or reboot) and try again.
 
 Updating later:
 
@@ -93,7 +104,7 @@ ops decline spam@example.com
 ```
 
 Approving doesn't send an email. Write to them yourself: "You're in. Sign in at
-https://ontenure.com/sign-in with your work Google account."
+https://ontenure.tech/sign-in with your work Google account."
 
 ## 6. Guardrails: off switch and spend
 
@@ -153,8 +164,8 @@ container keeps 100 MB of logs.
 Optional: without it, product events are still stored (`pnpm beta events`). The full event
 list is in [docs/analytics.md](../docs/analytics.md).
 
-1. In [Google Analytics](https://analytics.google.com), create a property for ontenure.com and
-   a **Web** data stream for `https://ontenure.com`. Copy its measurement id (`G-…`).
+1. In [Google Analytics](https://analytics.google.com), create a property for ontenure.tech and
+   a **Web** data stream for `https://ontenure.tech`. Copy its measurement id (`G-…`).
 2. In the data stream: **Measurement Protocol API secrets → Create**. Copy the secret.
 3. Put both in `deploy/.env` (`GA_MEASUREMENT_ID`, `GA_API_SECRET`). Then rebuild the dashboard,
    because the id is built in, and restart the worker:

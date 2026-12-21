@@ -108,12 +108,14 @@ describe.skipIf(!url)('AI employees API', () => {
       email: `nova@${domain}`,
     });
 
-    const patched = await call(admin, 'PATCH', `/v1/employees/${nova.id}`, { max_concurrency: 11 });
+    const patched = await call(admin, 'PATCH', `/v1/employees/${nova.id}`, { max_open_tasks: 51 });
     expect(patched.statusCode).toBe(400);
-    expect(
-      (await call(admin, 'PATCH', `/v1/employees/${nova.id}`, { max_concurrency: 3 })).json()
-        .employee.max_concurrency,
-    ).toBe(3);
+    const limited = (
+      await call(admin, 'PATCH', `/v1/employees/${nova.id}`, { max_open_tasks: 3 })
+    ).json().employee;
+    expect(limited.max_open_tasks).toBe(3);
+    // Every employee works on one task at a time: there is no concurrency setting.
+    expect(limited).not.toHaveProperty('max_concurrency');
 
     // Not active yet, so it can't be suspended; it can be terminated.
     expect((await call(admin, 'POST', `/v1/employees/${nova.id}/suspend`, {})).statusCode).toBe(

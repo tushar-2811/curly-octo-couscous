@@ -52,10 +52,20 @@ services:
     # Single-node Temporal with its own SQLite file: enough for the private beta.
     image: temporalio/temporal:1.10.1
     restart: unless-stopped
+    # The image runs as the "temporal" user: the volume sits on its home folder, which a new
+    # volume copies with that owner (a new folder such as /data would be root's: no writes).
     command:
-      ['server', 'start-dev', '--ip', '0.0.0.0', '--db-filename', '/data/temporal.db', '--headless']
+      [
+        'server',
+        'start-dev',
+        '--ip',
+        '0.0.0.0',
+        '--db-filename',
+        '/home/temporal/temporal.db',
+        '--headless',
+      ]
     volumes:
-      - temporal-data:/data
+      - temporal-data:/home/temporal
     networks: [internal]
     logging: *logging
 
@@ -107,6 +117,14 @@ services:
       WORK_NETWORK: aiw-work
     group_add:
       - ${DOCKER_GID:?set DOCKER_GID in deploy/.env (getent group docker)}
+    # The coding agent (Codex) runs each step in its own sandbox (bubblewrap: read-only or
+    # checkout-only writes, no network), which needs user namespaces. Docker's default
+    # seccomp and AppArmor profiles forbid them, so the worker runs without those two
+    # filters. It already holds the Docker socket, so this adds little; the agent's own
+    # sandbox is what confines the code it runs. setup.sh allows the namespaces on the host.
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /srv/ontenure/work:/srv/ontenure/work

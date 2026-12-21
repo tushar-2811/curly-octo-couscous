@@ -18,7 +18,7 @@ export interface RoleTemplate {
   baseInstructions: string;
   capabilities: string[];
   integrations: { key: IntegrationKey; required: boolean }[];
-  defaults: { maxConcurrency: number; maxOpenTasks: number };
+  defaults: { maxOpenTasks: number };
   /**
    * The kinds of projects it works on (stack keys from the engine's stack detection). Ticket
    * work and repository setup only accept these. Absent: any project.
@@ -106,7 +106,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'design.read',
     ],
     integrations: [...ENGINEERING_INTEGRATIONS, { key: 'figma', required: false }],
-    defaults: { maxConcurrency: 2, maxOpenTasks: 6 },
+    defaults: { maxOpenTasks: 6 },
     voice: {
       family: 'engineering',
       focus:
@@ -126,7 +126,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'Work on services, APIs and data. Write or update tests for every change. Keep APIs backward compatible: add fields and endpoints rather than changing or removing them, and update the API docs (such as an OpenAPI file) when an endpoint changes. Migrations are additive only. In your summary, explain any schema or API change and anything to know when rolling it out.',
     capabilities: ['code.read', 'code.write', 'pull_requests', 'tests.run', 'jira.update'],
     integrations: ENGINEERING_INTEGRATIONS,
-    defaults: { maxConcurrency: 2, maxOpenTasks: 6 },
+    defaults: { maxOpenTasks: 6 },
     voice: {
       family: 'engineering',
       focus:
@@ -153,7 +153,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'design.read',
     ],
     integrations: [...ENGINEERING_INTEGRATIONS, { key: 'figma', required: false }],
-    defaults: { maxConcurrency: 2, maxOpenTasks: 6 },
+    defaults: { maxOpenTasks: 6 },
     voice: {
       family: 'engineering',
       focus:
@@ -172,7 +172,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "Test what the ticket asks for, on its pull request, the way a user would: the main path, the edge cases the ticket implies and the nearby features it could break. Write end-to-end tests with Playwright, never change the app's code, and report each problem with exact steps, what you expected and what happened.",
     capabilities: ['code.read', 'tests.run', 'browser.e2e', 'jira.update'],
     integrations: ENGINEERING_INTEGRATIONS,
-    defaults: { maxConcurrency: 2, maxOpenTasks: 6 },
+    defaults: { maxOpenTasks: 6 },
     voice: {
       family: 'engineering',
       focus:

@@ -14,6 +14,14 @@ mkdir -p /srv/ontenure/work /srv/ontenure/backups
 chown 1000:1000 /srv/ontenure/work  # the image's "node" user
 chmod 700 /srv/ontenure/work /srv/ontenure/backups
 
+# The coding agent's sandbox (bubblewrap) needs unprivileged user namespaces. Ubuntu 24.04
+# limits them by default for unconfined programs such as the worker; allow them.
+cat > /etc/sysctl.d/60-ontenure-userns.conf <<SYSCTL
+kernel.unprivileged_userns_clone = 1
+kernel.apparmor_restrict_unprivileged_userns = 0
+SYSCTL
+sysctl --system >/dev/null 2>&1 || true
+
 # The work containers' network: internet only (see firewall.sh).
 docker network inspect aiw-work >/dev/null 2>&1 || docker network create \
   --driver bridge --subnet 172.30.0.0/24 \

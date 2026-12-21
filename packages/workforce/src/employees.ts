@@ -11,14 +11,13 @@ import { toolAvailable } from './tools';
 export interface EmployeeRow extends MemberRow {
   role_key: string;
   instructions: string;
-  max_concurrency: number;
   max_open_tasks: number;
 }
 
 function employeeRowsQuery(trx: Tx) {
   return memberRowsQuery(trx)
     .innerJoin('workforce.ai_profiles as p', 'p.member_id', 'm.id')
-    .select(['p.role_key', 'p.instructions', 'p.max_concurrency', 'p.max_open_tasks'])
+    .select(['p.role_key', 'p.instructions', 'p.max_open_tasks'])
     .where('m.type', '=', 'ai');
 }
 
@@ -81,7 +80,6 @@ export interface HireInput {
   orgUnitId: string | null;
   managerId: string | null;
   instructions: string;
-  maxConcurrency?: number;
   /** The company-created Google account; can also be entered later. */
   email?: string | null;
 }
@@ -130,7 +128,6 @@ export async function hireEmployee(
       role_key: template.key,
       instructions: input.instructions.trim(),
       capabilities: JSON.stringify(template.capabilities),
-      max_concurrency: input.maxConcurrency ?? template.defaults.maxConcurrency,
       max_open_tasks: template.defaults.maxOpenTasks,
     })
     .returningAll()
@@ -148,7 +145,7 @@ export async function hireEmployee(
         display_name: member.display_name,
         title: member.title,
         org_unit_id: member.org_unit_id,
-        max_concurrency: profile.max_concurrency,
+        max_open_tasks: profile.max_open_tasks,
       },
     },
     {
@@ -223,7 +220,6 @@ export interface EmployeePatch {
   orgUnitId?: string | null;
   managerId?: string | null;
   instructions?: string;
-  maxConcurrency?: number;
   maxOpenTasks?: number;
 }
 
@@ -250,7 +246,6 @@ export async function updateEmployee(
 
   const profilePatch = {
     ...(patch.instructions !== undefined ? { instructions: patch.instructions.trim() } : {}),
-    ...(patch.maxConcurrency !== undefined ? { max_concurrency: patch.maxConcurrency } : {}),
     ...(patch.maxOpenTasks !== undefined ? { max_open_tasks: patch.maxOpenTasks } : {}),
   };
   if (Object.keys(profilePatch).length === 0) return;
@@ -267,7 +262,6 @@ export async function updateEmployee(
     .executeTakeFirstOrThrow();
   const pick = (p: AiProfile) => ({
     instructions: p.instructions,
-    max_concurrency: p.max_concurrency,
     max_open_tasks: p.max_open_tasks,
   });
   await recordChange(

@@ -6,10 +6,10 @@ export const LEGAL = {
   /** The company that provides the service. */
   company: 'Ontenure',
   /** Where people write about these terms, their data or a deletion request. */
-  contactEmail: 'legal@ontenure.com',
-  privacyEmail: 'privacy@ontenure.com',
+  contactEmail: 'legal@ontenure.tech',
+  privacyEmail: 'privacy@ontenure.tech',
   /** The date both documents last changed, shown at the top of each. */
-  lastUpdated: '14 December 2026',
+  lastUpdated: '21 December 2026',
   /** Whose laws govern the terms, and whose courts hear disputes. */
   governingLaw: 'India',
   courts: 'the courts of New Delhi, India',
