@@ -17,7 +17,10 @@ RUN pnpm install --frozen-lockfile --ignore-scripts --filter @aiw/dashboard... \
  && pnpm --filter @aiw/dashboard build
 
 FROM node:22-slim AS runtime
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+# Server-rendered pages call the API directly at API_URL, read at runtime (the /api proxy
+# for the browser is fixed at build time): both must point at the same place.
+ARG API_URL=http://web:4000
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0 API_URL=${API_URL}
 WORKDIR /app
 COPY --from=build --chown=node:node /app/apps/dashboard/.next/standalone ./
 COPY --from=build --chown=node:node /app/apps/dashboard/.next/static apps/dashboard/.next/static
