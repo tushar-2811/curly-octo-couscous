@@ -101,3 +101,11 @@ export function computeFacts(
 export function directlyAddressed(f: AddressingFacts): boolean {
   return f.explicitly_mentioned || f.direct_message || f.recipient_role === 'to';
 }
+
+/**
+ * An email it is only copied on (Cc), not named in, and not already part of: kept for
+ * memory, not answered. People Cc colleagues to keep them informed.
+ */
+export function copiedOnly(f: AddressingFacts): boolean {
+  return f.recipient_role === 'cc' && !f.name_in_text && !f.in_my_thread;
+}

@@ -294,6 +294,7 @@ const REPLY_STATUS: Record<InboxReply['status'], string> = {
   queued: 'Waiting to send',
   sent: 'Sent',
   failed: 'Failed',
+  held: 'Not sent: they wrote again, one reply covers both',
 };
 
 const ANSWERED: Record<'yes' | 'partly' | 'no', string> = {

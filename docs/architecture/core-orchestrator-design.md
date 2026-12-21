@@ -165,11 +165,14 @@ sequenceDiagram
   GR->>PS: acknowledge after storing
   GR->>T: start message-{messageId}
   T->>MW: run
-  MW->>ENG: processInboundMessage
+  MW->>MW: wait for quiet (10 s Chat, 2 min email)
+  MW->>ENG: standDownForNewer: a newer message from them? read with it, stop here
+  MW->>ENG: processInboundMessage (with the messages merged into it)
   ENG->>ENG: addressing facts, AI allowance, classify, decide
   ENG-->>GC: "Looking into it…" (when slow lookups follow)
   ENG->>ENG: ticket actions: comment, move, assign, queue work
   ENG->>ENG: draft the reply with memory and evidence
+  MW->>ENG: holdForNewer: they wrote again meanwhile? hold the reply
   MW->>GC: sendReplies
   MW->>TW: start child ticket-work-{sessionId} (abandoned on close)
 ```
@@ -186,6 +189,20 @@ sequenceDiagram
   returns the intent, whether it is addressed to the employee, urgency, the sources it
   needs and references (ticket keys, repositories). Facts from the channel can correct it.
   The rules in `decide.ts` then pick the action.
+- **Bursts.** People write several short messages in a row. Each message waits for the
+  sender to stop typing: 10 seconds in Chat, 2 minutes for email (`engine/src/bursts.ts`,
+  a durable timer in the workflow). When the same person wrote again in the same
+  conversation, the earlier message is merged into the newer one
+  (`inbound_messages.merged_into`, decided as `ignore` with the reason) and the newer one is
+  read as all of them together: one classification, one reply, at most one piece of work.
+  When they write again while the reply is being written, and that message has not been read
+  yet, the reply is held (`outbound_messages.status = 'held'`) and the newer message's reply
+  covers both; ticket changes already made are listed for it, so they are not made twice.
+- **Repeats.** The same text from the same person in the same conversation within 10
+  minutes, already answered, is kept with no second reply (`repeatOf`). Short texts such as
+  "yes" are never counted as repeats.
+- **Copied only.** An email the employee is only in Cc on, not named in and not part of the
+  thread is kept for memory, without a model call or a reply (`copiedOnly` in `facts.ts`).
 - **Edits and deletions** of messages are not handled. Planned, not built yet.
 
 ---
@@ -234,15 +251,16 @@ for the Tasks page (`engine/src/tasks.ts`). Messages reach work like this:
 Context is gathered for each message or run, in memory. There are no context bundles and no
 object storage.
 
-| Source       | For replies                                                                                                                      | For ticket work                                                               |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Conversation | The thread or conversation (`engine/src/context.ts`)                                                                             | The request with the conversation before it                                   |
-| Memory       | Search over `knowledge.memory_items` with pgvector embeddings (Voyage) and words. Only items whose audience includes the readers | Not used                                                                      |
-| Jira         | Tickets named in the conversation, read with the employee's own account (`tickets/evidence.ts`)                                  | The ticket text, read again at the start of each run                          |
-| Code         | A read-only Codex run on a fresh checkout answers code questions (`code/questions.ts`)                                           | The agent reads the code in its checkout                                      |
-| Figma        | Not used                                                                                                                         | A read-only Figma tool (an MCP server) when the employee's Figma is connected |
-| Organization | People, teams and reporting lines (`org-chart.ts`)                                                                               | Not used                                                                      |
-| Persona      | House voice, role family, role, the employee's instructions (`voice/persona.ts`)                                                 | The same, plus the role kit's rules (`code/kits.ts`)                          |
+| Source       | For replies                                                                                                                                                                                                                         | For ticket work                                                               |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Conversation | The last 40 messages of the last day in the thread or conversation, with the employee's sent replies, framed as its conversation with real colleagues (`engine/src/context.ts`); also for classification and the ticket action plan | The request with the 12 latest lines of the conversation before it            |
+| Current work | Its ticket work queued, running or waiting, and its open pull requests (`code/current.ts`), so a request it already has is answered as "already on it"                                                                              | Not used                                                                      |
+| Memory       | Search over `knowledge.memory_items` with pgvector embeddings (Voyage) and words. Only items whose audience includes the readers. The top 5 also go to the ticket action plan                                                       | Not used                                                                      |
+| Jira         | Tickets named in the conversation, read with the employee's own account (`tickets/evidence.ts`)                                                                                                                                     | The ticket text, read again at the start of each run                          |
+| Code         | A read-only Codex run on a fresh checkout answers code questions (`code/questions.ts`)                                                                                                                                              | The agent reads the code in its checkout                                      |
+| Figma        | Not used                                                                                                                                                                                                                            | A read-only Figma tool (an MCP server) when the employee's Figma is connected |
+| Organization | People, teams and reporting lines (`org-chart.ts`)                                                                                                                                                                                  | Not used                                                                      |
+| Persona      | House voice, role family, role, the employee's instructions (`voice/persona.ts`)                                                                                                                                                    | The same, plus the role kit's rules (`code/kits.ts`)                          |
 
 Ticket, request and repository content is marked as data in prompts.
 
@@ -491,6 +509,9 @@ The classifier's intent and the rules in `decide.ts` pick one action per message
 | Situation                                 | Action                                                                   |
 | ----------------------------------------- | ------------------------------------------------------------------------ |
 | The employee's own message                | `ignore`                                                                 |
+| Merged into a newer message from them     | `ignore`; the newer message answers for both                             |
+| The same text again, answered already     | `remember`, no model call                                                |
+| An email it is only copied on             | `remember`, no model call                                                |
 | From outside the organization             | `decline` if addressed to it, else `ignore`                              |
 | No classification (model off or failed)   | `reply` asking to clarify if addressed, else `remember`                  |
 | Not addressed to it, or not clearly       | `remember`                                                               |
@@ -510,7 +531,7 @@ over its token limit, messages are decided without the model.
 
 ## 14. Database entities [Built]
 
-Postgres 18 with pgvector. Migrations `0001` to `0038` in `packages/db/src/migrations`. One
+Postgres 18 with pgvector. Migrations `0001` to `0039` in `packages/db/src/migrations`. One
 schema per module. Row-level security limits every query to one organization:
 `withTenant(db, orgId, fn)` sets `app.org_id` for the transaction; `asApp` is for
 cross-organization jobs (sweeps, pollers).
@@ -526,7 +547,7 @@ cross-organization jobs (sweeps, pollers).
 
 Columns added since 0033: `colleague_questions.reminder_outbound_id` and `reminded_at`
 (0034), `code_sessions.qa_report` (0035), `code_sessions.evidence_url` (0036) and
-`code_sessions.qa_for` (0037). Dropped: `ai_profiles.max_concurrency` (0038).
+`code_sessions.qa_for` (0037), `inbound_messages.merged_into` and the `held` reply status (0039). Dropped: `ai_profiles.max_concurrency` (0038).
 
 None of the design's orchestration tables exist: `tasks`, `task_links`, `approvals`,
 `side_effects`, `executions`, `agent_sessions`, `task_workspaces`, `repositories`,

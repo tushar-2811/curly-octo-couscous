@@ -3,6 +3,7 @@ import type { Logger } from '@aiw/logger';
 import { recordChange } from '@aiw/platform';
 import { z } from 'zod';
 import { LlmError, type StructuredLlm, type StructuredResult } from '../llm';
+import { conversationBlock, type PromptLine } from '../context';
 import {
   ticketText,
   TicketError,
@@ -27,11 +28,13 @@ import {
  *   the reply. Test messages plan the same way but change nothing.
  */
 
-export const TICKET_ACTIONS_PROMPT_VERSION = 'ticket-actions-v2';
+export const TICKET_ACTIONS_PROMPT_VERSION = 'ticket-actions-v3';
 const CONFIDENCE_FLOOR = 0.7;
 const MAX_ACTIONS = 4;
 const MAX_TICKETS = 3;
 const MAX_COMMENT = 2000;
+/** Lines of the conversation that go into a ticket work request (the agent's prompt). */
+const WORK_CONTEXT_LINES = 12;
 
 const KINDS = ['comment', 'transition', 'assign_to_me', 'work'] as const;
 // The work is queued first: when it cannot start, nothing on the ticket claims otherwise.
@@ -143,7 +146,13 @@ export interface TicketActionRequest {
   orgId: string;
   employee: { id: string; name: string };
   message: InboundMessage;
-  thread: { sender: string; text: string }[];
+  thread: PromptLine[];
+  /** What the employee remembers that may bear on this (memory search), newest first. */
+  memory?: string[];
+  /** What the employee is working on now (code/current.ts), one line each. */
+  currentWork?: string[];
+  /** Ticket changes already made for earlier messages read with this one: not to repeat. */
+  alreadyDone?: string[];
   /** Tickets named in the conversation (not found by a search). */
   tickets: Ticket[];
   /** Where the request came from, for the comment's signature: "Google Chat". */
@@ -297,7 +306,6 @@ function planPrompt(
       }\n</ticket>`;
     })
     .join('\n');
-  const thread = request.thread.map((t) => `- ${t.sender}: ${t.text}`).join('\n');
   const who = request.message.sender_name ?? request.message.sender_email ?? 'Someone';
   const repos = request.repos ?? [];
   const qa = request.work === 'qa';
@@ -311,7 +319,16 @@ function planPrompt(
       : '',
     `Tickets:\n${tickets}`,
     `People who can be mentioned:\n${candidates.map((c) => `- ${c.name} (${c.role})`).join('\n') || '- none'}`,
-    thread ? `Earlier in this conversation (oldest first):\n<thread>\n${thread}\n</thread>` : '',
+    request.memory && request.memory.length > 0
+      ? `What you remember (older conversations and facts; may be out of date):\n<memory>\n${request.memory.map((m) => `- ${m.slice(0, 600)}`).join('\n')}\n</memory>`
+      : '',
+    request.currentWork && request.currentWork.length > 0
+      ? `What you are working on now:\n${request.currentWork.map((w) => `- ${w}`).join('\n')}\nWork already queued, running or in a pull request for a ticket is not queued again for the same ask; a new ask about it (a change, more scope) is.`
+      : '',
+    request.alreadyDone && request.alreadyDone.length > 0
+      ? `Already done for their earlier messages in this conversation (do not do these again):\n${request.alreadyDone.map((d) => `- ${d}`).join('\n')}`
+      : '',
+    conversationBlock(request.employee.name, request.thread),
     request.earlierRequest
       ? `Earlier, ${request.earlierRequest.sender} asked you to do this work, and you asked for its ticket:\n<earlier_request>\n${request.earlierRequest.text.slice(0, 3000)}\n</earlier_request>\nThe message below names that ticket: do the work on it (take it, move it to in progress, and work when you can write code).`
       : '',
@@ -703,7 +720,8 @@ async function perform(
               ...(request.earlierRequest
                 ? [`${request.earlierRequest.sender} (the request): ${request.earlierRequest.text}`]
                 : []),
-              ...request.thread.map((t) => `${t.sender}: ${t.text}`),
+              // The latest of the conversation: enough to work from, without a day of chat.
+              ...request.thread.slice(-WORK_CONTEXT_LINES).map((t) => `${t.sender}: ${t.text}`),
               `${ctx.requester} (the request): ${[request.message.subject, request.message.body].filter(Boolean).join('\n')}`,
             ].join('\n'),
             repoHints: request.repoHints ?? [],

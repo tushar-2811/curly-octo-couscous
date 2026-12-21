@@ -38,6 +38,9 @@ export {
 } from './messages';
 export { createModels, type ModelSettings } from './models';
 export { EngineError, processMessage, type EngineDeps, type ProcessResult } from './process';
+export { holdForNewer, quietMs, settleWait, standDownForNewer } from './bursts';
+export { currentWork } from './code/current';
+export { conversationBlock, MAX_MESSAGES } from './context';
 export {
   ackText,
   ANSWER_JSON_SCHEMA,

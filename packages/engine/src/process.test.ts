@@ -91,7 +91,8 @@ describe.skipIf(!url)('processing messages', () => {
         senderEmail: `mia@${domain}`,
         senderName: 'Mia',
         subject: null,
-        body: 'Nova, what is the status of WEB-12?',
+        // Numbered: the same text twice in a row would be a repeat (bursts.ts).
+        body: `Nova, what is the status of WEB-12? (${n})`,
         mentions: [],
         to: [],
         cc: [],
@@ -615,7 +616,7 @@ describe.skipIf(!url)('processing messages', () => {
     expect(result.facts.in_my_thread).toBe(true);
     const classifierPrompt = llm.requests.at(-2)!.input;
     expect(classifierPrompt).toContain('Mia: who is working on PF-7614?');
-    expect(classifierPrompt).toContain('Nova: @Mia PF-7614 is assigned to Chirag.');
+    expect(classifierPrompt).toContain('Nova (you): @Mia PF-7614 is assigned to Chirag.');
     expect(asked.at(-1)).toBe('PF-7614');
     expect(llm.requests.at(-1)!.input).toContain('PF-7614 was mentioned just before');
   });
@@ -727,7 +728,8 @@ describe.skipIf(!url)('processing messages', () => {
         .execute(),
     );
 
-    const asked = await question('When does WEB-12 ship?');
+    // Worded differently: the same text again would be a repeat, answered already.
+    const asked = await question('So when will WEB-12 ship, any idea?');
     llm.next.push(classified);
     llm.replies.push(asks('Mia is asking when WEB-12 ships. Do you know?'));
     const r1 = await processMessage({ db, llm, logger: silent }, ctx.orgId, asked.message.id);

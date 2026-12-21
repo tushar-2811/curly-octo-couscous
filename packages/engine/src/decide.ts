@@ -1,6 +1,6 @@
 import type { DecisionAction } from '@aiw/db';
 import type { Classification, Need } from './classification';
-import { directlyAddressed, type AddressingFacts } from './facts';
+import { copiedOnly, directlyAddressed, type AddressingFacts } from './facts';
 
 export interface Decision {
   action: DecisionAction;
@@ -50,6 +50,10 @@ export function decide(
     return direct
       ? decision('decline', 'The sender is outside the organization')
       : decision('ignore', 'From outside the organization and not addressed to the employee');
+  }
+
+  if (copiedOnly(facts)) {
+    return decision('remember', 'Only copied (Cc) and not named: kept for memory, no reply');
   }
 
   // Never hand a message to a person: when it can't tell what is wanted, it asks.
