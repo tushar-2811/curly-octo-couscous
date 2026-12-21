@@ -37,17 +37,18 @@ section_view / cta_click → waitlist_start → generate_lead (waitlist_joined)
 Every page sends `page_view`. The page path has ids replaced by `:id`, and the URL keeps only
 the `utm_*`, `ref` and `gclid` query parameters.
 
-| Event              | When                                                      | Parameters                                                                  |
-| ------------------ | --------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `cta_click`        | A call-to-action button on the website                    | `location` (hero, header, roles_frontend, roles_backend, closing), `label`  |
-| `section_view`     | A landing page section is 40% visible, once per page view | `section` (hero, tools, how_it_works, guardrails, roles, waitlist, closing) |
-| `waitlist_start`   | First click into the waitlist form                        |                                                                             |
-| `generate_lead`    | Waitlist request sent                                     | `team_size`, `source`                                                       |
-| `login_start`      | "Continue with Google"                                    | `method`                                                                    |
-| `login_failed`     | Sign-in came back with an error                           | `error_code`                                                                |
-| `login` / `logout` | Developer sign-in, sign-out                               | `method`                                                                    |
-| `sign_up`          | Organization created in setup                             | `method`                                                                    |
-| `exception`        | A page crashed (error boundary)                           | `description` (the error type only)                                         |
+| Event              | When                                                      | Parameters                                                                                          |
+| ------------------ | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `cta_click`        | A call-to-action button on the website                    | `location` (hero, header, roles_frontend, roles_backend, closing, pricing, pricing_bottom), `label` |
+| `section_view`     | A landing page section is 40% visible, once per page view | `section` (hero, tools, how_it_works, guardrails, roles, waitlist, closing, pricing, pricing_faq)   |
+| `pricing_currency` | The currency switch on the pricing page                   | `currency` (USD, INR)                                                                               |
+| `waitlist_start`   | First click into the waitlist form                        |                                                                                                     |
+| `generate_lead`    | Waitlist request sent                                     | `team_size`, `source`                                                                               |
+| `login_start`      | "Continue with Google"                                    | `method`                                                                                            |
+| `login_failed`     | Sign-in came back with an error                           | `error_code`                                                                                        |
+| `login` / `logout` | Developer sign-in, sign-out                               | `method`                                                                                            |
+| `sign_up`          | Organization created in setup                             | `method`                                                                                            |
+| `exception`        | A page crashed (error boundary)                           | `description` (the error type only)                                                                 |
 
 Each dashboard action that changes something (any API call that isn't a GET) sends one event:
 
