@@ -13,8 +13,9 @@ import {
   Palette,
 } from 'lucide-react';
 import Link from 'next/link';
+import type { ReactNode } from 'react';
 import { CookieSettingsLink } from '@/components/analytics/cookie-settings-link';
-import { LANDING_ONLY } from '@/lib/site';
+import { CONTACT_EMAIL, LANDING_ONLY } from '@/lib/site';
 import { LiveDot } from './header';
 import { BRAND, Logo } from './icons';
 import { Reveal } from './reveal';
@@ -282,45 +283,99 @@ export function ClosingCta({ signedIn }: { signedIn: boolean }) {
   );
 }
 
+const FOOTER_LINK = 'text-left text-sm text-gray-600 transition-colors hover:text-black';
+
+function FooterColumn({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div>
+      <h2 className="font-mono text-[11px] font-medium uppercase tracking-wider text-gray-600">
+        {title}
+      </h2>
+      <ul className="mt-4 space-y-3">{children}</ul>
+    </div>
+  );
+}
+
 export function Footer() {
   return (
-    <footer className="bg-white py-12">
-      <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-6 px-4 sm:flex-row sm:px-6">
-        <div className="flex items-center gap-3">
-          <Logo />
-          <span className="text-xs text-gray-600">AI employees for your team</span>
-        </div>
-        <nav
-          aria-label="Footer"
-          className="flex flex-wrap items-center gap-6 text-xs font-medium text-gray-600"
-        >
-          <Link href="/#tools" className="hover:text-black">
-            Your tools
-          </Link>
-          <Link href="/#how-it-works" className="hover:text-black">
-            How it works
-          </Link>
-          <Link href="/#guardrails" className="hover:text-black">
-            Guardrails
-          </Link>
-          <Link href="/#roles" className="hover:text-black">
-            Roles
-          </Link>
-          {!LANDING_ONLY && (
-            <Link href="/sign-in" className="hover:text-black">
-              Sign in
+    <footer className="border-t border-gray-300 bg-white">
+      <div className="mx-auto max-w-5xl px-4 pb-8 pt-14 sm:px-6">
+        <div className="grid grid-cols-3 gap-x-6 gap-y-10 lg:grid-cols-[1.6fr_1fr_1fr_1fr]">
+          <div className="col-span-3 max-w-xs lg:col-span-1">
+            <Logo />
+            <p className="mt-4 text-sm leading-relaxed text-gray-600">
+              AI employees that work inside your team: in Jira, GitHub, Gmail and Google Chat.
+            </p>
+            <Link
+              href="/#waitlist"
+              className="mt-5 inline-flex items-center rounded-full border border-gray-300 px-4 py-1.5 text-sm font-medium text-black transition-colors hover:border-black"
+            >
+              Join the beta
             </Link>
-          )}
-          <Link href="/terms" className="hover:text-black">
-            Terms
-          </Link>
-          <Link href="/privacy" className="hover:text-black">
-            Privacy
-          </Link>
-          <CookieSettingsLink className="hover:text-black" label="Cookie settings" />
-        </nav>
-        <div className="text-xs text-gray-600">
-          © {new Date().getFullYear()} {BRAND}
+          </div>
+          <nav aria-label="Product">
+            <FooterColumn title="Product">
+              <li>
+                <Link href="/#tools" className={FOOTER_LINK}>
+                  Your tools
+                </Link>
+              </li>
+              <li>
+                <Link href="/#how-it-works" className={FOOTER_LINK}>
+                  How it works
+                </Link>
+              </li>
+              <li>
+                <Link href="/#guardrails" className={FOOTER_LINK}>
+                  Guardrails
+                </Link>
+              </li>
+              <li>
+                <Link href="/#roles" className={FOOTER_LINK}>
+                  Roles
+                </Link>
+              </li>
+            </FooterColumn>
+          </nav>
+          <nav aria-label="Company">
+            <FooterColumn title="Company">
+              {!LANDING_ONLY && (
+                <li>
+                  <Link href="/sign-in" className={FOOTER_LINK}>
+                    Sign in
+                  </Link>
+                </li>
+              )}
+              <li>
+                <a href={`mailto:${CONTACT_EMAIL}`} className={FOOTER_LINK}>
+                  Contact
+                </a>
+              </li>
+            </FooterColumn>
+          </nav>
+          <nav aria-label="Legal">
+            <FooterColumn title="Legal">
+              <li>
+                <Link href="/terms" className={FOOTER_LINK}>
+                  Terms
+                </Link>
+              </li>
+              <li>
+                <Link href="/privacy" className={FOOTER_LINK}>
+                  Privacy
+                </Link>
+              </li>
+              <li className="empty:hidden">
+                <CookieSettingsLink className={FOOTER_LINK} label="Cookie settings" />
+              </li>
+            </FooterColumn>
+          </nav>
+        </div>
+        <div className="mt-12 flex flex-col gap-2 border-t border-gray-300 pt-6 text-xs text-gray-600 sm:flex-row sm:items-center sm:justify-between">
+          <p>
+            © {new Date().getFullYear()} {BRAND}. All rights reserved.
+          </p>
+          <p className="font-mono">Private beta</p>
         </div>
       </div>
     </footer>
