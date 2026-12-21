@@ -90,13 +90,22 @@ export function Guardrails() {
   );
 }
 
-const NEXT_ROLES = [
+const AVAILABLE_ROLES = [
+  {
+    Icon: Server,
+    key: 'backend',
+    title: 'Vinay · Backend engineer',
+    text: 'Node.js APIs, data and services. Writes the tests, keeps migrations safe and posts the test results on the ticket.',
+  },
   {
     Icon: TestTube2,
+    key: 'qa',
     title: 'QA engineer',
-    text: 'Tests each pull request in a real browser.',
-    badge: 'PLANNED',
+    text: 'Tests the pull request in a real browser, posts a QA report, and sends failed work back to the developer.',
   },
+];
+
+const NEXT_ROLES = [
   {
     Icon: Palette,
     title: 'Product designer',
@@ -118,7 +127,7 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
             Roles
           </span>
           <h2 className="mt-3 text-3xl font-bold tracking-tight text-balance sm:text-4xl">
-            Two hires today. A whole team soon.
+            Three hires today. A whole team soon.
           </h2>
         </Reveal>
 
@@ -171,42 +180,41 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
           </Reveal>
 
           <div className="grid gap-4">
-            <Reveal delay={80}>
-              <div className="flex h-full flex-col gap-4 rounded-2xl border border-black bg-white p-6">
-                <div className="flex items-start gap-4">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-black text-white">
-                    <Server className="size-4" aria-hidden />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-base font-semibold">Vinay · Backend engineer</h3>
-                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-black px-2 py-0.5 font-mono text-[9px] font-semibold text-white">
-                        <LiveDot size="size-1.5" /> AVAILABLE NOW
-                      </span>
+            {AVAILABLE_ROLES.map((r, i) => (
+              <Reveal key={r.key} delay={80 + i * 60}>
+                <div className="flex h-full flex-col gap-4 rounded-2xl border border-black bg-white p-6">
+                  <div className="flex items-start gap-4">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-black text-white">
+                      <r.Icon className="size-4" aria-hidden />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-base font-semibold">{r.title}</h3>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-black px-2 py-0.5 font-mono text-[9px] font-semibold text-white">
+                          <LiveDot size="size-1.5" /> AVAILABLE NOW
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm text-gray-600">{r.text}</p>
                     </div>
-                    <p className="mt-1 text-sm text-gray-600">
-                      Node.js APIs, data and services. Writes the tests, keeps migrations safe and
-                      posts the test results on the ticket.
-                    </p>
                   </div>
+                  <Link
+                    href={signedIn ? '/employees' : '#waitlist'}
+                    data-track="cta_click"
+                    data-track-location={`roles_${r.key}`}
+                    data-track-label={signedIn ? 'open_employees' : 'join_beta'}
+                    className="group inline-flex w-fit items-center gap-1.5 text-sm font-semibold text-black"
+                  >
+                    {signedIn ? 'Open your AI employees' : 'Join the beta'}
+                    <ArrowRight
+                      className="size-4 transition-transform group-hover:translate-x-0.5"
+                      aria-hidden
+                    />
+                  </Link>
                 </div>
-                <Link
-                  href={signedIn ? '/employees' : '#waitlist'}
-                  data-track="cta_click"
-                  data-track-location="roles_backend"
-                  data-track-label={signedIn ? 'open_employees' : 'join_beta'}
-                  className="group inline-flex w-fit items-center gap-1.5 text-sm font-semibold text-black"
-                >
-                  {signedIn ? 'Open your AI employees' : 'Join the beta'}
-                  <ArrowRight
-                    className="size-4 transition-transform group-hover:translate-x-0.5"
-                    aria-hidden
-                  />
-                </Link>
-              </div>
-            </Reveal>
+              </Reveal>
+            ))}
             {NEXT_ROLES.map((r, i) => (
-              <Reveal key={r.title} delay={140 + i * 60}>
+              <Reveal key={r.title} delay={200 + i * 60}>
                 <div className="flex h-full items-start gap-4 rounded-2xl border border-gray-300 bg-white p-5 transition-colors hover:border-gray-600">
                   <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-gray-100">
                     <r.Icon className="size-4" aria-hidden />

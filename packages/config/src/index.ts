@@ -142,7 +142,12 @@ export function loadConfig<S extends z.ZodTypeAny>(
   schema: S,
   env: Record<string, string | undefined> = process.env,
 ): z.infer<S> {
-  const result = schema.safeParse(env);
+  // An empty setting (`CHAT_EVENTS_TOPIC=` in an .env file) means "not set", like a missing
+  // one, so optional settings stay off and defaults apply.
+  const set = Object.fromEntries(
+    Object.entries(env).filter(([, v]) => v === undefined || v.trim() !== ''),
+  );
+  const result = schema.safeParse(set);
   if (!result.success) {
     const issues = result.error.issues.map(
       (issue) => `${issue.path.map(String).join('.') || '(root)'}: ${issue.message}`,

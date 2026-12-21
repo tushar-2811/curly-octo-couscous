@@ -59,9 +59,12 @@ Services, APIs and data. Correctness, tests, migrations, and what a change means
 people and systems that call it. Describe a change by its effect ("orders now load in one
 request") before the code behind it.
 
-The QA engineer can be hired: its report and result messages are in `voice/engineering.ts`
-(`qaResultComment`, `qaResultUpdate`, `qaBlocked`). The full-stack engineer role is not
-available to hire yet.
+## QA (layer 3)
+
+Quality: reproducing bugs and proving fixes. Exact steps, what you expected and what actually
+happened. Precise and calm, never alarmist.
+
+The full-stack engineer role is not available to hire yet.
 
 ## Fixed messages
 
@@ -73,15 +76,26 @@ So they don't read like a robot, most have two or three phrasings. The one used 
 the ticket or message, so the same piece of work always gets the same wording (and tests stay
 stable), while different tickets read a little differently.
 
-| Moment                                                                       | Where it goes                                                                         |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Pull request ready                                                           | Ticket comment, chat update                                                           |
-| Review comments addressed / answered                                         | Pull request comment                                                                  |
-| Needs one answer to go on                                                    | Ticket comment, chat update, pull request comment                                     |
-| Couldn't finish                                                              | Ticket comment, chat update, pull request comment                                     |
-| Pull request closed while revising                                           | Pull request comment                                                                  |
-| Dev evidence (in `code/evidence.ts`, for Jira markup)                        | Ticket comment: screenshots (frontend) or a report of tests and API changes (backend) |
-| "On it" before slow lookups, and the fallback when no reply could be written | Chat                                                                                  |
+| Moment                                                                            | Where it goes                                                                                                            |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Pull request ready                                                                | Ticket comment, chat update                                                                                              |
+| Review comments addressed / answered                                              | Pull request comment                                                                                                     |
+| Needs one answer to go on                                                         | Ticket comment, chat update, pull request comment                                                                        |
+| Couldn't finish                                                                   | Ticket comment, chat update, pull request comment                                                                        |
+| Pull request closed while revising                                                | Pull request comment                                                                                                     |
+| Dev evidence (in `code/evidence.ts`, for Jira markup)                             | Ticket comment: screenshots (frontend) or a report of tests and API changes (backend), with the Google Drive folder link |
+| QA report (`qaReportComment` in `code/qa.ts`, for Jira markup)                    | Ticket comment: verdict, each test with its steps, each bug with steps, expected and actual                              |
+| QA result (`qaResultComment`, `qaResultLine`, `qaResultUpdate`)                   | Ticket comment @mentioning the people on it, chat update                                                                 |
+| QA blocked (`qaBlocked`): the app could not be tested                             | Ticket comment, chat update                                                                                              |
+| QA sent back (`qaSendBackLine`, `qaSentBackUpdate`): who has it now, round N of 3 | Added to the QA result comment, chat update                                                                              |
+| QA failed 3 times (`qaEscalateLine`): asks for a decision                         | Added to the QA result comment, chat update                                                                              |
+| Reminder to a colleague after 2 hours (in `colleagues.ts`)                        | The direct chat the question went to                                                                                     |
+| "On it" before slow lookups, and the fallback when no reply could be written      | Chat                                                                                                                     |
+
+Not a template: when an employee is asked for work while it is busy with another ticket, the
+reply is written by the model from the ticket action's result, which tells it to say plainly
+what it is working on and that it picks this up next, never that it started
+(`tickets/actions.ts`).
 
 Example, a pull request ready on the ticket:
 
@@ -109,13 +123,15 @@ Questions are one short, specific question.
    soon and the API refuses it).
 2. Reuse an existing family, or add one to `ROLE_FAMILIES` (for example `design`).
 3. Give it a kit in `engine/src/code/kits.ts`: its own prompt rules for the coding agent, and
-   its dev evidence (`screenshots` for a frontend, `report` for a backend).
-4. If the role has its own moments (a QA engineer's test report), add them next to
-   `voice/engineering.ts`, with the same shape and a test.
+   its dev evidence (`screenshots` for a frontend, `report` for a backend, `e2e` for QA,
+   which makes its work a QA run instead of a change).
+4. If the role has its own moments (like the QA engineer's report and send-back lines), add
+   them next to `voice/engineering.ts`, with the same shape and a test.
 
 ## Guarded by tests
 
 `voice/voice.test.ts` checks every fixed message for the banned phrases and emojis, keeps chat
 updates short, and checks that the persona includes each layer. When you change the wording,
-bump the prompt version (`ANSWER_PROMPT_VERSION`, `TICKET_WORK_PROMPT_VERSION`) so the logs
+bump the prompt version (`ANSWER_PROMPT_VERSION`, `TICKET_WORK_PROMPT_VERSION`,
+`QA_PROMPT_VERSION`) so the logs
 show which version wrote a reply.

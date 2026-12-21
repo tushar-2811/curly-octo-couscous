@@ -41,11 +41,6 @@ const title = z.string().trim().max(120, 'Use at most 120 characters').nullable(
 const optionalId = z.uuid('Invalid id').nullable();
 const instructions = z.string().max(8000, 'Use at most 8,000 characters');
 const email = z.email('Enter a valid email address').max(254);
-const concurrency = z
-  .number({ error: 'Enter a number' })
-  .int('Use a whole number')
-  .min(1, 'At least 1')
-  .max(10, 'At most 10');
 const openTasks = z
   .number({ error: 'Enter a number' })
   .int('Use a whole number')
@@ -59,7 +54,6 @@ const hireBody = z.object({
   org_unit_id: optionalId.default(null),
   manager_id: optionalId.default(null),
   instructions: instructions.default(''),
-  max_concurrency: concurrency.optional(),
   // Empty string means "enter it later".
   email: z
     .union([z.literal(''), email])
@@ -74,7 +68,6 @@ const updateBody = z
     org_unit_id: optionalId.optional(),
     manager_id: optionalId.optional(),
     instructions: instructions.optional(),
-    max_concurrency: concurrency.optional(),
     max_open_tasks: openTasks.optional(),
   })
   .refine((b) => Object.keys(b).length > 0, 'Nothing to change');
@@ -116,7 +109,6 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
         orgUnitId: body.org_unit_id,
         managerId: body.manager_id,
         instructions: body.instructions,
-        ...(body.max_concurrency !== undefined ? { maxConcurrency: body.max_concurrency } : {}),
         email: body.email || null,
       });
       return getEmployee(trx, hired.id);
@@ -244,7 +236,6 @@ export function registerEmployeeRoutes(app: FastifyInstance, deps: AuthDeps): vo
         ...(body.org_unit_id !== undefined ? { orgUnitId: body.org_unit_id } : {}),
         ...(body.manager_id !== undefined ? { managerId: body.manager_id } : {}),
         ...(body.instructions !== undefined ? { instructions: body.instructions } : {}),
-        ...(body.max_concurrency !== undefined ? { maxConcurrency: body.max_concurrency } : {}),
         ...(body.max_open_tasks !== undefined ? { maxOpenTasks: body.max_open_tasks } : {}),
       });
       return getEmployee(trx, id);

@@ -110,6 +110,18 @@ GA every minute:
 Every product event also carries `event_source`, `org_id` and, when it is about an AI
 employee, `employee_id`.
 
+Notes on what these cover today:
+
+- `ticket_work_finished` is recorded for a QA engineer's runs too. `kind` is read from the
+  run: a first QA run is `new`, a QA retest is `answered` and a developer's fix after failed
+  QA is `revision`. There is no QA verdict parameter; the verdict is on the run
+  (`code_sessions.qa_report`).
+- Reconnecting an employee's Google account (to add Drive) records `account_link_started`
+  but not `account_linked`.
+- On the website-only deployment (`NEXT_PUBLIC_LANDING_ONLY=true`, deploy/README.md §10)
+  there is no product database: the waitlist saves to its own table and records no
+  `waitlist_joined`. The browser's `generate_lead` still counts it.
+
 **How GA counts them:** an event a person caused is sent with their member id as `user_id`.
 GA joins it to their browser visits by that id. An event the AI employee caused on its own is
 keyed to the organization.

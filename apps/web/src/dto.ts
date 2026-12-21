@@ -63,7 +63,6 @@ export function roleTemplateDto(t: RoleTemplate) {
     capabilities: t.capabilities,
     integrations: t.integrations,
     defaults: {
-      max_concurrency: t.defaults.maxConcurrency,
       max_open_tasks: t.defaults.maxOpenTasks,
     },
   };
@@ -75,7 +74,6 @@ export function employeeDto(row: EmployeeRow) {
     ...memberRowDto(row),
     role_key: row.role_key,
     instructions: row.instructions,
-    max_concurrency: row.max_concurrency,
     max_open_tasks: row.max_open_tasks,
     suspension_reason: row.suspension_reason,
     last_error: row.last_error,

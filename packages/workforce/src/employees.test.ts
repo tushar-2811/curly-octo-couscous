@@ -92,7 +92,7 @@ describe.skipIf(!url)('hiring AI employees', () => {
         title: 'Frontend Software Engineer',
         role_key: 'frontend_engineer',
         instructions: 'Use Tailwind.',
-        max_concurrency: 2,
+        max_open_tasks: 6,
         manager_id: admin.id,
         org_unit_name: 'Web',
       });
@@ -235,11 +235,11 @@ describe.skipIf(!url)('hiring AI employees', () => {
         code: 'invalid_state',
       });
       await updateEmployee(trx, ctx, admin, qa.id, {
-        maxConcurrency: 4,
+        maxOpenTasks: 4,
         instructions: 'Be thorough',
       });
       expect(await getEmployee(trx, qa.id)).toMatchObject({
-        max_concurrency: 4,
+        max_open_tasks: 4,
         instructions: 'Be thorough',
         title: 'Test lead',
       });

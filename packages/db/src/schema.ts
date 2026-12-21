@@ -91,7 +91,6 @@ export interface AiProfilesTable {
   instructions: Generated<string>;
   /** JSON array; insert or update with a JSON string. */
   capabilities: ColumnType<string[], string | undefined, string>;
-  max_concurrency: Generated<number>;
   max_open_tasks: Generated<number>;
   model_policy: ColumnType<Record<string, unknown>, string | undefined, string>;
   created_at: Timestamp;

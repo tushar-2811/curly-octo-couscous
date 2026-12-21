@@ -1,6 +1,6 @@
 # Human Collaboration Flow
 
-Updated 16 Dec 2026 to match the code.
+Updated 21 Dec 2026 to match the code.
 
 Part of the Core Orchestrator design set. The first version of this document (approved
 23 Nov 2026) designed one ConsultationWorkflow for every question, with recipient routing,
@@ -267,7 +267,11 @@ a question or a pull request before it happens. Instead, automatic guardrails ap
   tickets) and `answer_comments` (read and answer ticket comments);
 - a cap of `TICKET_ACTIONS_PER_HOUR` (default 20) ticket changes per employee;
 - the limits on ticket work and colleague questions in this document and in
-  [task-lifecycle.md](task-lifecycle.md);
+  [task-lifecycle.md](task-lifecycle.md): one piece of ticket work at a time per employee,
+  `max_open_tasks` tickets in progress, `WORK_PER_DAY` runs a day;
+- failed QA goes back to the developer automatically; at the third failed round on a branch
+  (`MAX_QA_ROUNDS`) it stops and @mentions the product managers to decide, so an AI developer
+  and an AI QA engineer never loop;
 - the organization's pause switch and monthly token limit;
 - an audit entry for every change;
 - people review and merge the pull requests in their normal code review.
@@ -289,6 +293,7 @@ a question or a pull request before it happens. Instead, automatic guardrails ap
 | Couldn't finish           | Ticket comment, conversation update, pull request comment (revisions)                 | When the run fails                |
 | Review comments addressed | Pull request comment                                                                  | Yes                               |
 | Revision limit reached    | Pull request comment                                                                  | Once                              |
+| Reminder to a colleague   | The direct chat the question went to                                                  | Once, after 2 hours               |
 | Colleague did not answer  | The waiting person's conversation                                                     | After 4 hours                     |
 
 The wording is in [docs/voice.md](../voice.md). Progress updates during long runs and a
@@ -302,8 +307,9 @@ completion summary are planned, not built yet.
 | ----------------------------------- | ------------------------------------------------------------------- |
 | `conversations.inbound_messages`    | Every message received, with `conversation_key`                     |
 | `conversations.outbound_messages`   | Replies, acknowledgements, updates and `ask` messages to colleagues |
-| `conversations.colleague_questions` | Questions to colleagues: who, where, status, answer                 |
+| `conversations.colleague_questions` | Questions to colleagues: who, where, status, answer, reminder       |
 | `conversations.code_sessions`       | Ticket work runs, with `question`, `continues`, `continued_by`      |
+| `code_sessions.qa_report`, `qa_for` | A QA run's report, and the fix run that answers it                  |
 | `conversations.ticket_requests`     | Work asked for without a ticket, `waiting` or `started`             |
 
 Not built: `consultations`, `pending_questions`, `approvals`, `members.contact_preferences`,
@@ -329,14 +335,16 @@ consultation and approval events of the design are not built.
 ## 14. Phase notes
 
 - Built: questions from people to AI employees and back, colleague questions to people and
-  to other AI employees.
-- Planned, not built yet: delegation of work from one AI employee to another, and task
-  dependencies.
+  to other AI employees, and one hand-off between AI employees: a QA engineer sends failed
+  work back to the AI developer whose pull request it tested, and retests when the fix is
+  pushed.
+- Planned, not built yet: other delegation of work from one AI employee to another, and
+  task dependencies.
 
 ## 15. Decisions
 
 - Every question as a ConsultationWorkflow: not built. Four simpler paths instead (§2).
 - Approvals: decided against. AI employees act on their own with automatic guardrails.
-- Contact policy: fixed limits in code (3 open questions, 5 per colleague per day, 4 hours
-  to answer). Configurable policies, quiet hours and working hours are planned, not built
-  yet.
+- Contact policy: fixed limits in code (3 open questions, 5 per colleague per day, one
+  reminder after 2 hours, 4 hours to answer). Configurable policies, quiet hours and working
+  hours are planned, not built yet.

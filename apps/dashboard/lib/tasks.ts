@@ -18,6 +18,8 @@ export interface TaskRow {
     url: string;
     state: 'open' | 'merged' | 'closed';
     revisions: number;
+    /** Fixes for problems a QA engineer found. */
+    qa_fixes: number;
     opened_at: string;
     closed_at: string | null;
   } | null;

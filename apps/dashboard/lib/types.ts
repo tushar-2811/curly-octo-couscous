@@ -104,14 +104,13 @@ export interface RoleTemplate {
   base_instructions: string;
   capabilities: string[];
   integrations: { key: string; required: boolean }[];
-  defaults: { max_concurrency: number; max_open_tasks: number };
+  defaults: { max_open_tasks: number };
 }
 
 export interface Employee extends MemberRow {
   status: AiState;
   role_key: string;
   instructions: string;
-  max_concurrency: number;
   max_open_tasks: number;
   suspension_reason: string | null;
   last_error: string | null;

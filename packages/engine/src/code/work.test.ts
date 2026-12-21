@@ -1691,42 +1691,29 @@ describe.skipIf(!url)('ticket work', () => {
       .where('employee_id', '=', nova.id)
       .where('status', 'in', ['queued', 'running', 'waiting'])
       .execute();
-    // Its old concurrency setting doesn't matter any more: one at a time.
-    await db
-      .updateTable('workforce.ai_profiles')
-      .set({ max_concurrency: 3 })
-      .where('member_id', '=', nova.id)
-      .execute();
-    try {
-      const a = await queue('@Nova please fix PF-1');
-      expect(a.behind).toBeUndefined();
-      const b = await queue('@Nova and this part of PF-1 too');
-      const c = await queue('@Nova and one more thing on PF-1');
-      // Busy: queued, and the reply names what it is working on.
-      expect(b.behind).toBe('PF-1');
-      expect(c.behind).toBe('PF-1');
-      const claim = (sessionId: string) => claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId });
-      // The newest asks first: not its turn yet.
-      expect(await claim(c.sessionId)).toBe('busy');
-      expect(await claim(a.sessionId)).toBe('claimed');
-      expect(await status(a.sessionId)).toBe('running');
-      expect(await claim(b.sessionId)).toBe('busy');
-      expect(await status(b.sessionId)).toBe('queued');
-      // A session already claimed is simply run.
-      expect(await claim(a.sessionId)).toBe('go');
-      await end(a.sessionId);
-      expect(await claim(c.sessionId)).toBe('busy');
-      expect(await claim(b.sessionId)).toBe('claimed');
-      await end(b.sessionId);
-      expect(await claim(c.sessionId)).toBe('claimed');
-      await end(c.sessionId);
-    } finally {
-      await db
-        .updateTable('workforce.ai_profiles')
-        .set({ max_concurrency: 2 })
-        .where('member_id', '=', nova.id)
-        .execute();
-    }
+
+    const a = await queue('@Nova please fix PF-1');
+    expect(a.behind).toBeUndefined();
+    const b = await queue('@Nova and this part of PF-1 too');
+    const c = await queue('@Nova and one more thing on PF-1');
+    // Busy: queued, and the reply names what it is working on.
+    expect(b.behind).toBe('PF-1');
+    expect(c.behind).toBe('PF-1');
+    const claim = (sessionId: string) => claimWorkSlot(deps(), { orgId: ctx.orgId, sessionId });
+    // The newest asks first: not its turn yet.
+    expect(await claim(c.sessionId)).toBe('busy');
+    expect(await claim(a.sessionId)).toBe('claimed');
+    expect(await status(a.sessionId)).toBe('running');
+    expect(await claim(b.sessionId)).toBe('busy');
+    expect(await status(b.sessionId)).toBe('queued');
+    // A session already claimed is simply run.
+    expect(await claim(a.sessionId)).toBe('go');
+    await end(a.sessionId);
+    expect(await claim(c.sessionId)).toBe('busy');
+    expect(await claim(b.sessionId)).toBe('claimed');
+    await end(b.sessionId);
+    expect(await claim(c.sessionId)).toBe('claimed');
+    await end(c.sessionId);
   });
 
   it('takes no new ticket past its open ticket limit, but keeps working on the ones it has', async () => {

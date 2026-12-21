@@ -7,6 +7,8 @@
 import {
   ActivityFailure,
   ApplicationFailure,
+  ContinueAsNew,
+  continueAsNew,
   log,
   ParentClosePolicy,
   patched,
@@ -32,7 +34,10 @@ const { claimWorkSlot } = proxyActivities<Activities>({
   retry: { initialInterval: '5 seconds', backoffCoefficient: 2, maximumAttempts: 5 },
 });
 
-/** How often a session waiting for a free slot asks again, and how long it waits at most. */
+/**
+ * How often a session waiting for its turn asks again, and after how many tries the
+ * workflow continues as new (it keeps waiting; this only keeps its history small).
+ */
 const SLOT_POLL = '1 minute';
 const SLOT_MAX_WAITS = 24 * 60;
 
@@ -57,16 +62,19 @@ export async function ticketWorkWorkflow(
   input: TicketWorkInput,
 ): Promise<{ status: string; prUrl: string | null } | { failed: true; reason: string }> {
   try {
-    // No more sessions running at once than the employee's limit (max_concurrency): wait for
-    // a free slot. Workflows started before this check run without it.
+    // One task at a time per employee: wait for its turn. It never starts beside other
+    // work; a stuck run stops holding the slot after 90 minutes (claimWorkSlot). Workflows
+    // started before this check run without it.
     if (patched('work-slot')) {
       let waits = 0;
       while ((await claimWorkSlot(input)) === 'busy') {
         if (waits === 0)
-          log.info('ticket work waiting for a free slot', { session_id: input.sessionId });
+          log.info('ticket work waiting for its turn', { session_id: input.sessionId });
         if (++waits >= SLOT_MAX_WAITS) {
-          log.warn('no free slot after a day; starting anyway', { session_id: input.sessionId });
-          break;
+          log.info('ticket work still waiting after a day; continuing as new', {
+            session_id: input.sessionId,
+          });
+          await continueAsNew<typeof ticketWorkWorkflow>(input);
         }
         await sleep(SLOT_POLL);
       }
@@ -94,6 +102,7 @@ export async function ticketWorkWorkflow(
     }
     return { status: outcome.status, prUrl: outcome.prUrl };
   } catch (err) {
+    if (err instanceof ContinueAsNew) throw err;
     const cause = err instanceof ActivityFailure ? err.cause : err;
     const reason =
       cause instanceof ApplicationFailure
