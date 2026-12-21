@@ -73,6 +73,28 @@ export default tseslint.config(
     },
   },
   {
+    // The one exception: the website-only deployment (Vercel, NEXT_PUBLIC_LANDING_ONLY) has no
+    // API behind it, so its waitlist writes to its own Postgres. Only `pg`, only these files.
+    files: [
+      'apps/dashboard/lib/waitlist.ts',
+      'apps/dashboard/lib/waitlist.test.ts',
+      'apps/dashboard/app/api/waitlist/route.ts',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@aiw/db', '@aiw/web', '@aiw/worker', '@aiw/egress', 'kysely'],
+              message: 'The dashboard talks to the API, never to the database or backend code.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Workflow code runs in Temporal's deterministic sandbox: no I/O or shared packages.
     files: ['apps/worker/src/workflows/**/*.ts'],
     rules: {

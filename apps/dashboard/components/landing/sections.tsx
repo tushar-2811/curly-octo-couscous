@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { CookieSettingsLink } from '@/components/analytics/cookie-settings-link';
+import { LANDING_ONLY } from '@/lib/site';
 import { LiveDot } from './header';
 import { BRAND, Logo } from './icons';
 import { Reveal } from './reveal';
@@ -297,9 +298,11 @@ export function Footer() {
           <Link href="/#roles" className="hover:text-black">
             Roles
           </Link>
-          <Link href="/sign-in" className="hover:text-black">
-            Sign in
-          </Link>
+          {!LANDING_ONLY && (
+            <Link href="/sign-in" className="hover:text-black">
+              Sign in
+            </Link>
+          )}
           <Link href="/terms" className="hover:text-black">
             Terms
           </Link>

@@ -10,6 +10,7 @@ import { SelectField } from '@/components/ui/select-field';
 import { TextareaField } from '@/components/ui/textarea-field';
 import { track } from '@/lib/analytics';
 import { clientFetch } from '@/lib/client-api';
+import { LANDING_ONLY } from '@/lib/site';
 import { useFormErrors } from '@/lib/use-form-errors';
 
 const TEAM_SIZES = [
@@ -45,7 +46,8 @@ export function Waitlist() {
     errors.clear();
     setSending(true);
     try {
-      await clientFetch('/v1/beta/waitlist', {
+      // The website-only deployment saves the request itself (app/api/waitlist).
+      await clientFetch(LANDING_ONLY ? '/waitlist' : '/v1/beta/waitlist', {
         method: 'POST',
         body: {
           email: value('email') ?? '',
