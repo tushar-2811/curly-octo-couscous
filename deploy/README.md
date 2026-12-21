@@ -54,7 +54,8 @@ private networks or the cloud metadata address. It also turns on `ufw` with only
 Fill in `deploy/.env` (setup.sh copied it from `deploy/.env.example`; it is git-ignored):
 
 ```bash
-openssl rand -base64 48   # POSTGRES_PASSWORD, SESSION_SECRET
+openssl rand -hex 24      # POSTGRES_PASSWORD (hex: it goes into a database URL, where / and + break)
+openssl rand -hex 32      # SESSION_SECRET
 openssl rand -base64 32   # TOKEN_ENCRYPTION_KEY
 getent group docker | cut -d: -f3   # DOCKER_GID
 ```
@@ -131,12 +132,13 @@ sudo crontab -e
 ```
 
 ```
-15 3 * * *  sh /srv/ontenure/app/deploy/backup.sh
+15 * * * *  sh /srv/ontenure/app/deploy/backup.sh
 */5 * * * * sh /srv/ontenure/app/deploy/check.sh
 ```
 
-- `backup.sh`: a nightly database dump, kept 14 days on the server and copied to R2. Set a
-  30-day lifecycle rule on the bucket.
+- `backup.sh`: an hourly database dump (at most an hour of data lost), kept 14 days on the
+  server and copied to R2. Set a 30-day lifecycle rule on the bucket. Restore one to a
+  scratch database once, to know the backups work.
 - `check.sh`: every 5 minutes, checks that the site answers, that every service is running
   and healthy, and that the worker isn't logging many errors. It alerts once when something
   breaks and once when it recovers.

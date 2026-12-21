@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nightly database backup to Cloudflare R2 (cron, see README). Keeps 14 days locally; R2 keeps
+# Hourly database backup to Cloudflare R2 (cron, see README). Keeps 14 days locally; R2 keeps
 # what its lifecycle rule says (30 days suggested). Needs rclone with a remote named "r2".
 set -eu
 cd "$(dirname "$0")/.."

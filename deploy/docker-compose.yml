@@ -139,6 +139,10 @@ services:
         NEXT_PUBLIC_GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-}
     image: ontenure/dashboard:latest
     restart: unless-stopped
+    environment:
+      # Server-rendered pages call the API here (the browser's /api proxy is built in).
+      API_URL: http://web:4000
+      APP_ENV: prod
     depends_on:
       web: { condition: service_healthy }
     networks: [internal]
