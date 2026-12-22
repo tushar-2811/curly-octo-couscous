@@ -12,7 +12,7 @@ import { LANDING_ONLY } from '@/lib/site';
 export const metadata: Metadata = {
   title: { absolute: `${BRAND} · AI employees that work inside your team` },
   description:
-    'Hire Nova, an AI frontend engineer: it takes Jira tickets, reads Figma, opens pull requests, answers reviews and posts screenshots as proof.',
+    'Hire AI employees that work inside your team. Engineering today: they take Jira tickets, open pull requests and answer reviews. Finance is next.',
 };
 
 /**

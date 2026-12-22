@@ -61,9 +61,7 @@ export function Hero({ signedIn }: { signedIn: boolean }) {
           <span className="hidden text-gray-300 sm:inline" aria-hidden>
             |
           </span>
-          <span className="hidden text-xs font-medium text-gray-600 sm:inline">
-            New: Vinay, backend engineer
-          </span>
+          <span className="hidden text-xs font-medium text-gray-600 sm:inline">Next: finance</span>
         </div>
 
         <h1

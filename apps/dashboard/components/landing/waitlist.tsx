@@ -88,9 +88,10 @@ export function Waitlist() {
             and we&apos;ll email you when your company is in.
           </p>
           <ul className="mt-6 space-y-2 text-sm">
-            <li>AI frontend and backend engineers that work your Jira tickets</li>
+            <li>AI frontend, backend and QA engineers that work your Jira tickets</li>
             <li>Pull requests with checks and evidence, in your own repositories</li>
             <li>They work in Google Chat with your team, and ask when they need to</li>
+            <li>Coming next: an AI accounts executive for your finance team</li>
           </ul>
         </div>
         <div className="rounded-2xl border border-gray-300 bg-white p-6 sm:p-8">

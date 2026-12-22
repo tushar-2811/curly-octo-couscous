@@ -11,6 +11,7 @@ import {
   TestTube2,
   UserRound,
   Palette,
+  Receipt,
 } from 'lucide-react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
@@ -108,6 +109,12 @@ const AVAILABLE_ROLES = [
 
 const NEXT_ROLES = [
   {
+    Icon: Receipt,
+    title: 'Accounts executive',
+    text: 'For your finance team: collects bills, matches bank entries and follows up on payments.',
+    badge: 'COMING NEXT',
+  },
+  {
     Icon: Palette,
     title: 'Product designer',
     text: 'Turns tickets into Figma frames.',
@@ -128,7 +135,7 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
             Roles
           </span>
           <h2 className="mt-3 text-3xl font-bold tracking-tight text-balance sm:text-4xl">
-            Three hires today. A whole team soon.
+            Engineering today. Finance next.
           </h2>
         </Reveal>
 
@@ -223,7 +230,7 @@ export function Roles({ signedIn }: { signedIn: boolean }) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold">{r.title}</h3>
-                      <span className="rounded-full border border-gray-300 px-2 py-0.5 font-mono text-[9px] font-semibold text-gray-600">
+                      <span className="shrink-0 rounded-full border border-gray-300 px-2 py-0.5 font-mono text-[9px] font-semibold text-gray-600">
                         {r.badge}
                       </span>
                     </div>
